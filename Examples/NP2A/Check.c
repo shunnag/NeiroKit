@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT
+// Link NP2A's real MPU-98II and mixer with just enough host services for a
+// deterministic UART check. This file is test-only and never goes in NP2Core.
+#define NP2A_PORT_SOURCE 1
+#include "NeiroPort.h"
+#include <cpucore.h>
+#include <pccore.h>
+#include <io/iocore.h>
+#include <cbus/mpu98ii.h>
+#include <sound/fmboard.h>
+#include <sound/sound.h>
+#include <sound/beep.h>
+#include <soundmng.h>
+#include <common/wavefile.h>
+#include <assert.h>
+#include <stdio.h>
+
+PCCORE pccore;
+NP2CFG np2cfg;
+I386CORE i386core;
+SOUNDID g_nSoundID;
+_CS4231 cs4231;
+static NeiroPort midi;
+
+COMMNG commng_create(UINT device, BOOL onReset) {
+    (void)onReset;
+    assert(device == COMCREATE_MPU98II);
+    return neiro_port_open(&midi);
+}
+void commng_destroy(COMMNG device) { if (device) device->release(device); }
+
+enum { frames = 256 };
+UINT soundmng_create(UINT rate, UINT ms) { (void)rate; (void)ms; return frames; }
+void soundmng_destroy(void) {}
+void soundmng_stop(void) {}
+void soundmng_reset(void) {}
+void soundmng_sync(void) {}
+void beep_eventreset(void) {}
+void pic_setirq(REG8 irq) { (void)irq; }
+void pic_resetirq(REG8 irq) { (void)irq; }
+void nevent_set(NEVENTID id, SINT32 clocks, NEVENTCB callback, NEVENTPOSITION pos) {
+    (void)id; (void)clocks; (void)callback; (void)pos;
+}
+BOOL nevent_iswork(NEVENTID id) { (void)id; return FALSE; }
+void nevent_reset(NEVENTID id) { (void)id; }
+BRESULT iocore_attachout(UINT p, IOOUT fn) { (void)p; (void)fn; return SUCCESS; }
+BRESULT iocore_attachinp(UINT p, IOINP fn) { (void)p; (void)fn; return SUCCESS; }
+WAVEFILEH wavefile_create(const OEMCHAR *name, UINT hz, UINT bits, UINT channels) {
+    (void)name; (void)hz; (void)bits; (void)channels; return NULL;
+}
+UINT wavefile_write(WAVEFILEH h, const void *buf, UINT bytes) {
+    (void)h; (void)buf; (void)bytes; return 0;
+}
+void wavefile_close(WAVEFILEH h) { (void)h; }
+
+// A known contribution from a second source verifies that MIDI is additive.
+static void SOUNDCALL other_source(void *unused, SINT32 *pcm, UINT count) {
+    (void)unused;
+    for (UINT i = 0; i < count * 2; ++i) pcm[i] += 123;
+}
+
+static int pull(unsigned batches) {
+    int peak = 0;
+    for (unsigned i = 0; i < batches; ++i) {
+        const SINT32 *buffer = sound_pcmlock();
+        assert(buffer);
+        for (int j = 0; j < frames * 2; ++j) {
+            int value = abs(buffer[j] - 123);
+            if (value > peak) peak = value;
+        }
+        sound_pcmunlock(buffer);
+    }
+    return peak;
+}
+
+static void verify(unsigned rate, const NeiroBank *bank) {
+    assert(sound_create(rate, 20) == SUCCESS);
+    sound_changeclock();
+    assert(neiro_port_configure(&midi, bank, rate));
+    assert(!neiro_port_configure(&midi, bank, 0));
+    assert(midi.synth);
+    mpu98ii_construct();
+    for (int pass = 0; pass < 2; ++pass) {
+        sound_reset();
+        sound_streamregist(NULL, other_source);
+        neiro_port_register(&midi);
+        mpu98ii_reset(&np2cfg);
+        mpu98ii_bind();
+        mpu98ii_o2(mpu98.port + 2, 0x3f); // UART mode
+        assert(mpu98.mode);
+        assert(pull(2) == 0);
+        // Let 2.5 ms of guest time pass before the first byte. A write must
+        // preserve samples already due, even within one 256-frame buffer.
+        CPU_CLOCK += pccore.realclock / 400;
+        UINT8 bytes[] = {0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
+        for (size_t j = 0; j < sizeof bytes; ++j) mpu98ii_o0(mpu98.port, bytes[j]);
+        const SINT32 *first = sound_pcmlock();
+        assert(first);
+        for (unsigned j = 0; j < 2 * (rate / 400); ++j) assert(first[j] == 123);
+        sound_pcmunlock(first);
+        int peak = pull(rate / frames / 4);
+        printf("MPU-98II UART -> COMMNG -> mixer: %u Hz, pass %d, peak %d\n", rate, pass + 1, peak);
+        assert(peak > 0);
+        mpu98ii_midipanic();
+        assert(pull(2) == 0);
+    }
+    mpu98ii_destruct();
+    assert(pull(2) == 0);
+    sound_destroy();
+    neiro_port_dispose(&midi);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) return 2;
+    char error[256];
+    NeiroBank *bank = neiro_bank_open(argv[1], error, sizeof error);
+    if (!bank) { fprintf(stderr, "%s\n", error); return 1; }
+    pccore.realclock = 8000000;
+    np2cfg.mpuenable = 1;
+    verify(44100, bank);
+    verify(48000, bank);
+    neiro_bank_free(bank);
+    return 0;
+}
