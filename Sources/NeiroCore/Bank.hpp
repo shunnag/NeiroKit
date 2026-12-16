@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include "NeiroCore.h"
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace neiro {
+
+// The indices are sfGenerator numbers from SoundFont 2.04 section 8.1.
+enum Generator {
+    startOffset = 0, endOffset, loopStartOffset, loopEndOffset, startCoarse,
+    modLFOPitch, vibLFOPitch, modEnvPitch, filterCutoff, filterQ,
+    modLFOFilter, modEnvFilter, endCoarse, modLFOVolume,
+    chorus = 15, reverb, pan,
+    modLFODelay = 21, modLFOFrequency, vibLFODelay, vibLFOFrequency,
+    modDelay, modAttack, modHold, modDecay, modSustain, modRelease, modKeyHold, modKeyDecay,
+    volDelay, volAttack, volHold, volDecay, volSustain, volRelease, volKeyHold, volKeyDecay,
+    instrument, keyRange = 43, velRange, loopStartCoarse, forcedKey, forcedVelocity,
+    attenuation, loopEndCoarse = 50, coarseTune, fineTune, sampleID, modes,
+    scaleTuning = 56, exclusiveClass, rootKey, generatorCount
+};
+
+struct Modulator {
+    uint16_t source, destination;
+    int16_t amount;
+    uint16_t amountSource, transform;
+
+    bool matches(const Modulator &m) const {
+        return source == m.source && destination == m.destination &&
+               amountSource == m.amountSource && transform == m.transform;
+    }
+};
+
+struct Region {
+    uint8_t lowKey = 0, highKey = 127, lowVelocity = 0, highVelocity = 127;
+    uint32_t begin = 0, end = 0, loopBegin = 0, loopEnd = 0, sampleRate = 0;
+    int correction = 0;
+    std::array<int, generatorCount> gen{};
+    std::vector<Modulator> modulators;
+};
+
+struct Preset {
+    std::string name;
+    uint16_t bank, program;
+    std::vector<Region> regions;
+};
+
+class MappedFile {
+public:
+    explicit MappedFile(const char *path);
+    ~MappedFile();
+    MappedFile(const MappedFile &) = delete;
+    MappedFile &operator=(const MappedFile &) = delete;
+
+    const uint8_t *bytes = nullptr;
+    size_t length = 0;
+};
+
+struct Bank {
+    explicit Bank(const char *path);
+    const Preset *find(unsigned bank, unsigned program) const;
+    float sample(size_t index) const {
+        // High 16 bits are signed little endian. sm24 contains unsigned low bytes.
+        const uint8_t *p = high + index * 2;
+        int value = static_cast<int16_t>(p[0] | (p[1] << 8));
+        return (value * 256 + (low ? low[index] : 0)) * (1.0f / 8388608.0f);
+    }
+
+    MappedFile file;
+    const uint8_t *high = nullptr, *low = nullptr;
+    std::string name;
+    std::vector<Preset> presets;
+};
+
+} // namespace neiro
+
+struct NeiroBank {
+    std::shared_ptr<const neiro::Bank> data;
+};

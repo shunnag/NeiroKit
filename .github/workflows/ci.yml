@@ -1,0 +1,27 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check for bundled banks or test recordings
+        run: |
+          if git ls-files | grep -Ei '\.(sf2|sf3|dls|7z|mid|midi|wav|aiff|caf|zip)$'; then
+            echo 'Keep external sound banks, songs and renders outside the repository.'
+            exit 1
+          fi
+      - run: swift --version
+      - run: swift test
+      - run: swift build -c release
