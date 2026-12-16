@@ -32,6 +32,8 @@ public struct MIDIFile: Sendable {
 
     public init(contentsOf url: URL) throws {
         guard url.isFileURL else { throw NeiroError.invalidMIDI("Choose a local MIDI file.") }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
         try self.init(data: Data(contentsOf: url, options: .mappedIfSafe))
     }
 

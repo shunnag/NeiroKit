@@ -80,3 +80,22 @@ import Testing
         #expect(abs(frequency(synth.render(frames: 4400)) - 440) < 1)
     }
 }
+
+#if os(macOS)
+@Test func bookmarkRoundTripFollowsRenameAndKeepsSelectionID() throws {
+    try Fixture.withFile(Fixture.sf2(depth: 24)) { url in
+        let ref = try SoundFontReference(url: url)
+        let saved = try JSONEncoder().encode(ref)
+        let newURL = url.deletingLastPathComponent().appendingPathComponent("音色-\(UUID().uuidString).sf2")
+        try FileManager.default.moveItem(at: url, to: newURL)
+        defer { try? FileManager.default.removeItem(at: newURL) }
+        var restored = try JSONDecoder().decode(SoundFontReference.self, from: saved)
+        let bank = try restored.open()
+        #expect(bank.bitDepth == 24)
+        #expect(restored.id == ref.id)
+        #expect(restored.filename == newURL.lastPathComponent)
+        #expect(try restored.resolve().lastPathComponent == newURL.lastPathComponent)
+        #expect(FileManager.default.fileExists(atPath: newURL.path))
+    }
+}
+#endif

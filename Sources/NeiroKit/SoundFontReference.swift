@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import Foundation
+
+/// A serializable reference to a user-selected SF2 file, with no samples inside.
+/// Keep these references in the app's local settings, outside shared documents.
+public struct SoundFontReference: Identifiable, Codable, Equatable, Sendable {
+    public let id: UUID
+    public let filename: String
+    private let bookmark: Data
+    private let securityScoped: Bool
+
+    /// Sandboxed hosts with app-scoped bookmarks should pass securityScoped: true
+    /// while the file URL from their open panel is accessible.
+    public init(url: URL, id: UUID = UUID(), securityScoped: Bool = false) throws {
+        guard url.isFileURL else { throw NeiroError.invalidSoundFont("Choose a local .sf2 file.") }
+        self.id = id
+        self.filename = url.lastPathComponent
+        self.securityScoped = securityScoped
+        let options: URL.BookmarkCreationOptions = securityScoped
+            ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : []
+        bookmark = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+    }
+
+    private func resolve(stale: inout Bool) throws -> URL {
+        var options: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
+        if securityScoped { options.insert(.withSecurityScope) }
+        return try URL(resolvingBookmarkData: bookmark, options: options,
+                       relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
+    /// Resolves without prompting, for instance to identify duplicate entries.
+    public func resolve() throws -> URL {
+        var stale = false
+        return try resolve(stale: &stale)
+    }
+
+    /// Opens the mapped bank and refreshes a stale bookmark, preserving the ID.
+    /// Persist this value again if it changed after opening.
+    public mutating func open() throws -> SoundFont {
+        var stale = false
+        let url = try resolve(stale: &stale)
+        let font = try SoundFont(url: url)
+        if stale || url.lastPathComponent != filename {
+            self = try SoundFontReference(url: url, id: id, securityScoped: securityScoped)
+        }
+        return font
+    }
+}
+#endif

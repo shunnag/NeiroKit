@@ -4,27 +4,8 @@ import NeiroKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Files stay in their original locations. Forgetting one only removes its bookmark.
-struct BankReference: Identifiable, Codable {
-    let id: UUID
-    let filename: String
-    let bookmark: Data
-
-    init(_ url: URL, id: UUID = UUID()) throws {
-        self.id = id
-        filename = url.lastPathComponent
-        bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-    }
-
-    func resolve() throws -> URL {
-        var stale = false
-        return try URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                       relativeTo: nil, bookmarkDataIsStale: &stale)
-    }
-}
-
 @MainActor final class Library: ObservableObject {
-    @Published private(set) var references: [BankReference] = []
+    @Published private(set) var references: [SoundFontReference] = []
     @Published private(set) var selected: UUID?
     @Published private(set) var bank: SoundFont?
     @Published private(set) var song: MIDIFile?
@@ -48,7 +29,7 @@ struct BankReference: Identifiable, Codable {
     init() {
         player.volume = Float(volume)
         if let data = defaults.data(forKey: entriesKey),
-           let entries = try? JSONDecoder().decode([BankReference].self, from: data) {
+           let entries = try? JSONDecoder().decode([SoundFontReference].self, from: data) {
             references = entries
             let previous = defaults.string(forKey: selectionKey)
             select(entries.first { $0.id.uuidString == previous }?.id ?? entries.first?.id)
@@ -71,7 +52,7 @@ struct BankReference: Identifiable, Codable {
                 switch url.pathExtension.lowercased() {
                 case "sf2":
                     let existing = references.firstIndex { (try? $0.resolve().standardizedFileURL) == url.standardizedFileURL }
-                    let new = try BankReference(url, id: existing.map { references[$0].id } ?? UUID())
+                    let new = try SoundFontReference(url: url, id: existing.map { references[$0].id } ?? UUID())
                     if let existing { references[existing] = new }
                     else { references.append(new) }
                     first = first ?? new.id
@@ -106,10 +87,16 @@ struct BankReference: Identifiable, Codable {
         loadBank = Task {
             defer { if !Task.isCancelled { loading = false } }
             do {
-                let file = try await Task.detached(priority: .userInitiated) {
-                    try SoundFont(url: ref.resolve())
+                let (file, refreshed) = try await Task.detached(priority: .userInitiated) {
+                    var entry = ref
+                    let font = try entry.open()
+                    return (font, entry)
                 }.value
                 guard !Task.isCancelled else { return }
+                if refreshed != ref, let index = references.firstIndex(where: { $0.id == ref.id }) {
+                    references[index] = refreshed
+                    save()
+                }
                 bank = file
             } catch {
                 if !Task.isCancelled { self.error = "\(ref.filename)\n\(error.localizedDescription)" }
