@@ -29,3 +29,17 @@ func nativePlayback() async throws {
     #expect(player.state == .finished)
     #expect(abs(player.currentTime - 0.2) < 0.0001)
 }
+
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1" &&
+    ProcessInfo.processInfo.environment["NEIRO_SF2"] != nil))
+func nativeExternalPlayback() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["NEIRO_SF2"])
+    let bank = try SoundFont(url: URL(fileURLWithPath: path))
+    let file = try MIDIFile(data: Fixture.song)
+    let player = MIDIPlayer()
+    player.volume = 0
+    try await player.play(file, soundFont: bank, tail: 0.1)
+    #expect(player.state == .finished)
+    #expect(abs(player.currentTime - 2.1) < 0.001)
+}
