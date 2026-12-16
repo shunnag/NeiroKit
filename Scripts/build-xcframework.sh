@@ -1,36 +1,55 @@
 #!/bin/bash
-# Build a self-contained universal dynamic framework without an Xcode project.
+# Build a self-contained dynamic framework for macOS, iOS and iOS Simulator.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
 work=$(mktemp -d "$PWD/.build/framework.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-sdk=$(xcrun --sdk macosx --show-sdk-path)
-framework="$work/NeiroKit.framework"
-version="$framework/Versions/A"
-modules="$version/Modules/NeiroKit.swiftmodule"
-mkdir -p "$version/Headers" "$version/Resources" "$modules"
-cp Sources/NeiroCore/include/NeiroCore.h "$version/Headers/"
-cp LICENSE "$version/Resources/LICENSE"
-ln -s A "$framework/Versions/Current"
-for name in Headers Modules Resources NeiroKit; do
-    ln -s "Versions/Current/$name" "$framework/$name"
-done
-cat > "$version/Modules/module.modulemap" <<'MAP'
-framework module NeiroKit {
-    umbrella header "NeiroCore.h"
-    export *
-}
-MAP
-# The C++ implementation is private. Only the public C ABI goes into the framework.
-cp Sources/NeiroCore/include/NeiroCore.h "$work"
-cat > "$work/module.modulemap" <<'MAP'
+bundle="$work/NeiroKit.xcframework"
+
+# The C++ implementation is private. Only the public C ABI goes into each slice.
+mkdir "$work/core"
+cp Sources/NeiroCore/include/NeiroCore.h "$work/core"
+cat > "$work/core/module.modulemap" <<'MAP'
 module NeiroCore {
     header "NeiroCore.h"
     export *
 }
 MAP
-cat > "$version/Resources/Info.plist" <<'PLIST'
+
+build_variant() {
+    local sdk_name=$1 platform=$2 triple=$3 module=$4 minimum=$5
+    shift 5
+    local sdk root framework version resources modules info_key arch dir src
+    local -a binaries=()
+    sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
+    root="$work/$sdk_name"
+    framework="$root/NeiroKit.framework"
+    if [[ $sdk_name == macosx ]]; then
+        version="$framework/Versions/A"
+        resources="$version/Resources"
+        info_key=LSMinimumSystemVersion
+        mkdir -p "$resources"
+        ln -s A "$framework/Versions/Current"
+        for name in Headers Modules Resources NeiroKit; do
+            ln -s "Versions/Current/$name" "$framework/$name"
+        done
+    else
+        version="$framework"
+        resources="$framework"
+        info_key=MinimumOSVersion
+    fi
+    modules="$version/Modules/NeiroKit.swiftmodule"
+    mkdir -p "$version/Headers" "$modules"
+    cp "$work/core/NeiroCore.h" "$version/Headers/"
+    cp LICENSE "$resources/LICENSE"
+    cat > "$version/Modules/module.modulemap" <<'MAP'
+framework module NeiroKit {
+    umbrella header "NeiroCore.h"
+    export *
+}
+MAP
+    cat > "$resources/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -38,35 +57,46 @@ cat > "$version/Resources/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>2</string>
-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
-    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
+    <key>$info_key</key><string>$minimum</string>
 </dict></plist>
 PLIST
-for arch in arm64 x86_64; do
-    echo "Building $arch"
-    target="$arch-apple-macosx13.0"
-    dir="$work/$arch"
-    mkdir "$dir"
-    for src in Sources/NeiroCore/*.cpp; do
-        xcrun clang++ -target "$target" -isysroot "$sdk" -O3 -std=c++17 \
-            -ISources/NeiroCore/include -c "$src" -o "$dir/$(basename "$src").o"
+    plutil -lint "$resources/Info.plist"
+    for arch in "$@"; do
+        echo "Building $sdk_name $arch"
+        dir="$root/$arch"
+        mkdir "$dir"
+        for src in Sources/NeiroCore/*.cpp; do
+            xcrun --sdk "$sdk_name" clang++ -target "$arch-apple-$triple" -isysroot "$sdk" -O3 -std=c++17 \
+                -ISources/NeiroCore/include -c "$src" -o "$dir/$(basename "$src").o"
+        done
+        xcrun --sdk "$sdk_name" swiftc -target "$arch-apple-$triple" -sdk "$sdk" -I "$work/core" -swift-version 6 -O \
+            -parse-as-library -whole-module-optimization -enable-library-evolution \
+            -module-name NeiroKit -emit-module -emit-module-path "$dir/NeiroKit.swiftmodule" \
+            -emit-module-interface-path "$modules/$arch-apple-$module.swiftinterface" \
+            -emit-library -Xlinker -install_name -Xlinker "@rpath/${version#"$root/"}"/NeiroKit \
+            Sources/NeiroKit/*.swift "$dir"/*.o -lc++ -o "$dir/NeiroKit"
+        binaries+=("$dir/NeiroKit")
     done
-    xcrun swiftc -target "$target" -sdk "$sdk" -I "$work" -swift-version 6 -O \
-        -parse-as-library -whole-module-optimization -enable-library-evolution \
-        -module-name NeiroKit -emit-module -emit-module-path "$dir/NeiroKit.swiftmodule" \
-        -emit-module-interface-path "$modules/$arch-apple-macos.swiftinterface" \
-        -emit-library -Xlinker -install_name -Xlinker '@rpath/NeiroKit.framework/Versions/A/NeiroKit' \
-        Sources/NeiroKit/*.swift "$dir"/*.o -lc++ -o "$dir/NeiroKit"
-done
-xcrun lipo -create "$work/arm64/NeiroKit" "$work/x86_64/NeiroKit" -output "$version/NeiroKit"
-codesign --force --sign - --timestamp=none "$framework"
-xcodebuild -create-xcframework -framework "$framework" -output "$work/NeiroKit.xcframework"
-# Verify both APIs from the packaged files before replacing the previous build.
-slice=$(find "$work/NeiroKit.xcframework" -name NeiroKit.framework -type d -print -quit)
-search=$(dirname "$slice")
+    xcrun lipo -create "${binaries[@]}" -output "$version/NeiroKit"
+    codesign --force --sign - --timestamp=none "$framework"
+}
+
+# Never combine device and simulator binaries with lipo, even on Apple silicon.
+build_variant macosx MacOSX macosx13.0 macos 13.0 arm64 x86_64
+build_variant iphoneos iPhoneOS ios16.0 ios 16.0 arm64
+build_variant iphonesimulator iPhoneSimulator ios16.0-simulator ios-simulator 16.0 arm64 x86_64
+xcodebuild -create-xcframework \
+    -framework "$work/macosx/NeiroKit.framework" \
+    -framework "$work/iphoneos/NeiroKit.framework" \
+    -framework "$work/iphonesimulator/NeiroKit.framework" \
+    -output "$bundle"
+
+# Check public interfaces from the packaged slices, without our build module map.
 cat > "$work/client.swift" <<'SWIFT'
+import AVFAudio
 import Foundation
 import NeiroKit
 let song = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 60, 100], port: 1)], duration: 1)
@@ -77,6 +107,11 @@ let options = MIDIConfiguration(profile: .sc88Pro, mappings: [
 let saved = try JSONEncoder().encode(options)
 let restored = try JSONDecoder().decode(MIDIConfiguration.self, from: saved)
 precondition(restored == options)
+func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) throws {
+    let renderer = try MIDIRenderer(file: song, soundFont: reference.open())
+    try renderer.render(into: buffer)
+    try renderer.synthesizer.mix(into: buffer)
+}
 SWIFT
 cat > "$work/client.c" <<'C'
 #include <NeiroKit/NeiroCore.h>
@@ -86,15 +121,36 @@ int main(void) {
     if (neiro_synth_configure(NULL, NEIRO_SC55, 0, NULL, 0)) return 1;
     if (neiro_synth_selection(NULL, 16, &out)) return 1;
     neiro_synth_write_port(NULL, 1, 0xff);
+    neiro_synth_render_planar(NULL, NULL, NULL, 0);
+    neiro_synth_mix_planar(NULL, NULL, NULL, 0);
+    neiro_synth_mix_f32(NULL, NULL, 0);
     return neiro_bank_open(NULL, error, sizeof error) != NULL || error[0] == 0;
 }
 C
-xcrun swiftc -F "$search" -framework NeiroKit -Xlinker -rpath -Xlinker "$search" \
-    "$work/client.swift" -o "$work/swift-client"
-xcrun clang -F "$search" -framework NeiroKit -Wl,-rpath,"$search" \
-    "$work/client.c" -o "$work/c-client"
-"$work/swift-client"
-"$work/c-client"
+check_variant() {
+    local search="$bundle/$1" sdk_name=$2 sdk triple=$3 arch target
+    sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
+    shift 3
+    codesign --verify --strict "$search/NeiroKit.framework"
+    for arch in "$@"; do
+        target="$arch-apple-$triple"
+        echo "Linking clients for $target"
+        xcrun --sdk "$sdk_name" swiftc -target "$target" -sdk "$sdk" -F "$search" -framework NeiroKit \
+            -Xlinker -rpath -Xlinker "$search" "$work/client.swift" -o "$work/swift-client"
+        xcrun --sdk "$sdk_name" clang -target "$target" -isysroot "$sdk" -F "$search" -framework NeiroKit \
+            -Xlinker -rpath -Xlinker "$search" "$work/client.c" -o "$work/c-client"
+        if [[ $target == "$(uname -m)-apple-macosx"* ]]; then
+            "$work/swift-client"
+            "$work/c-client"
+        elif [[ $sdk_name == iphoneos ]]; then
+            xcrun --sdk "$sdk_name" swiftc -target "$target" -sdk "$sdk" -F "$search" -swift-version 6 \
+                -typecheck Examples/iOS/SoundFontPlayerView.swift
+        fi
+    done
+}
+check_variant macos-arm64_x86_64 macosx macosx13.0 arm64 x86_64
+check_variant ios-arm64 iphoneos ios16.0 arm64
+check_variant ios-arm64_x86_64-simulator iphonesimulator ios16.0-simulator arm64 x86_64
 rm -rf .build/NeiroKit.xcframework
-mv "$work/NeiroKit.xcframework" .build/
+mv "$bundle" .build/
 echo "$PWD/.build/NeiroKit.xcframework"

@@ -1,4 +1,4 @@
-name: macOS
+name: macOS and iOS
 on:
   push:
     branches: [main]
@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   test:
+    name: macOS and XCFramework
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -27,3 +28,13 @@ jobs:
       - run: swift build -c release
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
+
+  ios:
+    name: iOS library client
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: Scripts/test-ios.sh --simulator
