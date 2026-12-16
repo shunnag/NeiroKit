@@ -1,9 +1,170 @@
 # NeiroKit 音色
 
-NeiroKit is a native MIDI and SoundFont 2 playback framework for macOS.
-It is designed for Swift applications and C hosts such as PC-98 emulators.
-The host supplies a local SoundFont. No instruments, MIDI files or recordings
-are bundled or downloaded by the library.
+[![macOS](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml/badge.svg)](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-The source code is available under the [MIT license](LICENSE).
-SoundFonts remain subject to their own terms.
+**macOS 用の MIDI 再生フレームワークです。** MIDI ファイルの再生、外部 SoundFont 2 の音色選択、エミュレーターから受け取る MIDI バイト列のステレオ PCM 合成に対応します。
+
+[English guide](Docs/English.md) · [NP2A 接続例](Examples/NP2A/) · [C API](Sources/NeiroCore/include/NeiroCore.h)
+
+MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。デバイスへの再生には macOS の AVAudioEngine を使います。サードパーティーのライブラリへの依存はありません。
+
+**音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
+
+## Mac で試す
+
+macOS 13 以降と Swift 6.2 以降を使用します。アプリと XCFramework のビルドには Xcode が必要です。
+
+```sh
+git clone https://github.com/shunnag/NeiroKit.git
+cd NeiroKit
+Scripts/build-player.sh
+open .build/NeiroPlayer.app
+```
+
+1. **SoundFont を追加**（⇧⌘O）で 1 個以上の `.sf2` を選択します。`.7z` や `.zip` は先に展開してください。
+2. サイドバーで音源を選びます。名前、バンク番号、プログラム番号で音色を検索し、ダブルクリックで試聴できます。
+3. **MIDI を開く**（⌘O）で `.mid` または `.midi` を選び、スペースキーで再生・一時停止します。曲中の音色は MIDI のプログラムチェンジに従います。
+
+アプリはファイルへのブックマークと選択中の音源 ID を Mac に保存します。音源の切り替え時は再生を停止します。一覧から外しても元ファイルは残ります。音源を差し替えるときは、先に再生を止めて一覧から外してください。
+
+### コマンドライン
+
+```sh
+swift run -c release neiro inspect "/path/to/bank.sf2"
+swift run -c release neiro probe   "/path/to/bank.sf2"
+swift run -c release neiro play    "/path/to/bank.sf2" "/path/to/song.mid"
+swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/path/to/new.wav"
+```
+
+`inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
+
+## プロジェクトに追加する
+
+### Swift Package Manager
+
+`Package.swift` の `dependencies` にパッケージを追加します。
+
+```swift
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.1.0")
+```
+
+ホストのターゲットに必要なプロダクトを指定します。
+
+| プロダクト | 用途 |
+| --- | --- |
+| `.product(name: "NeiroKit", package: "NeiroKit")` | Swift からのファイル再生、音源管理、PCM 合成 |
+| `.product(name: "NeiroCore", package: "NeiroKit")` | C／C++ からの逐次 MIDI 入力とミキサーへの加算 |
+
+### Xcode 用 XCFramework
+
+```sh
+Scripts/build-xcframework.sh
+```
+
+生成された `.build/NeiroKit.xcframework` を Xcode のターゲットに追加し、アプリ側で **Embed & Sign** を選びます。macOS 向けの arm64 と x86_64 を含みます。Swift は `import NeiroKit`、C は `#include <NeiroKit/NeiroCore.h>` で使えます。SwiftPM 版と XCFramework 版は同じターゲットに重複してリンクしないでください。
+
+## Swift から再生する
+
+```swift
+import Foundation
+import NeiroKit
+
+@MainActor
+func play(songURL: URL, bankURL: URL) async throws {
+    let bank = try SoundFont(url: bankURL)
+    let song = try MIDIFile(contentsOf: songURL)
+    let player = MIDIPlayer()
+    try await player.play(song, soundFont: bank)
+}
+```
+
+`play` は曲の終了または停止まで待ちます。音量調整、一時停止、再開、停止には同じ `MIDIPlayer` を保持して `volume`、`pause()`、`resume()`、`stop()` を使います。`state`、`currentTime`、`duration` を SwiftUI から監視できます。大きなファイルの解析は UI スレッドの外で行うと、読み込み中も操作できます。
+
+### 追加した音源を次回も開く
+
+`SoundFontReference` は `Codable` に対応し、複数の参照をアプリのローカル設定に保存できます。サンドボックス付きのホストでは、ユーザーが開くパネルで選んだ URL から読み取り専用の参照を作成します。
+
+```swift
+var entry = try SoundFontReference(url: selectedURL, securityScoped: true)
+let bank = try entry.open()
+let saved = try JSONEncoder().encode(entry)
+```
+
+`open()` は古くなったブックマークを更新するので、更新後の値を保存してください。アプリには [Apple のファイルアクセス設定](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox) が必要です。サンドボックスを使わない場合は `securityScoped` を省略できます。実装例は [NeiroPlayer の音源管理](Sources/NeiroPlayer/Library.swift) にあります。
+
+### MIDI バイト列を合成する
+
+```swift
+let synth = try Synthesizer(soundFont: bank, sampleRate: 48_000)
+synth.send([0xC0, 0])           // 1 チャンネル目の音色
+synth.send([0x90, 60, 100])     // C4 を発音
+let pcm = synth.render(frames: 24_000)
+synth.send([0x80, 60, 0])       // 離鍵
+let tail = synth.render(frames: 48_000)
+```
+
+PCM は左右交互の Float32 です。`render(into:)` は既存のバッファを再利用できます。`MIDIRenderer` は MIDI ファイル中のイベントをサンプル位置に合わせて合成します。`writeWave(to:)` で曲全体を書き出せます。
+
+## C と NP2A
+
+SwiftPM の `NeiroCore` に依存する C ターゲットでは `#include <NeiroCore.h>` を使います。1 バイトずつの入力に対応し、ランニングステータスやシステムリアルタイムの挿入も処理します。
+
+```c
+#include <NeiroCore.h>
+
+NeiroSynth *open_midi(const char *path, unsigned rate, char *error, size_t capacity) {
+    NeiroBank *bank = neiro_bank_open(path, error, capacity);
+    if (!bank) return NULL;
+    NeiroSynth *synth = neiro_synth_create(bank, rate, 256);
+    neiro_bank_free(bank);
+    return synth;
+}
+
+void write_midi(NeiroSynth *synth, uint8_t byte) {
+    neiro_synth_write(synth, byte);
+}
+
+void mix_audio(NeiroSynth *synth, int32_t *stereo, size_t frames) {
+    neiro_synth_mix_i32(synth, stereo, frames);
+}
+```
+
+終了時に `neiro_synth_free` で解放します。NP2A の場合は各 MIDI 入力の前に `sound_sync()` でゲスト時刻を合わせ、ミキサーのコールバックで既存の PCM に加算します。[接続例と検証手順](Examples/NP2A/) には MPU-98II の UART と NP2kai のミキサーを直接使うテストがあります。NP2A 本体の変更は含みません。
+
+## 対応範囲
+
+| 項目 | 実装内容 |
+| --- | --- |
+| MIDI ファイル | SMF 形式 0・1、複数トラック、テンポ変更、PPQ・SMPTE、SysEx の継続 |
+| MIDI ストリーム | 16 チャンネル、バンク・音色選択、打楽器、ピッチベンド、RPN、音量、パン、エクスプレッション、サステイン、ソステヌート、アフタータッチ |
+| システムメッセージ | GM System On、GS Reset、XG System On、マスター音量などの一部 |
+| SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
+| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ。既定 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
+| 出力 | AVAudioEngine、Float32 ステレオ、16 ビット相当の信号を加算する Int32 ミキサー、PCM WAV |
+
+SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2、外部 MIDI デバイスの列挙・入力には未対応です。音色は選択した SF2 に依存します。GS／XG の全パラメーター、機種ごとのエフェクトや音源ハードウェアの完全な再現は対象外です。
+
+`SoundFont` は複数のシンセで共有できます。`Synthesizer` と `MIDIRenderer` はそれぞれ 1 本の直列実行経路で操作してください。SF2 は読み取り専用でメモリマップするため、使用中のファイルを直接書き換えたり切り詰めたりしないでください。ページの読み込みが発生するため、合成はハードウェアのリアルタイムコールバックの外で行います。プレーヤーと WAV 出力にはステレオリミッターがあります。生の PCM はホスト側で音量調整できるようにヘッドルームを保持します。
+
+## テスト
+
+```sh
+swift test
+swift test -c release
+```
+
+通常のテストと GitHub Actions は波形と MIDI をメモリ上で生成します。追加のローカル検証は環境変数で個別に有効にできます。
+
+```sh
+NEIRO_SF2="/path/to/bank.sf2" \
+NEIRO_NP2_ROOT="$HOME/Github/NP2_mac" \
+NEIRO_AUDIO_TEST=1 \
+swift test -c release
+```
+
+`NEIRO_SF2` は各プリセットに代表的なキーとベロシティを送り、有限の音声が得られるか検査します。特殊な鍵域や意図的な無音のプリセットでは検査に失敗することがあります。`NEIRO_AUDIO_TEST` はアプリ側を消音して実際の出力デバイスで再生と停止を検証します。音色の主観的な評価は含みません。
+
+## ライセンスと資料
+
+NeiroKit のコードは [MIT](LICENSE) です。実装時には [SoundFont 2.04 技術仕様](https://www.synthfont.com/sfspec24.pdf) と [MIDI Association の Standard MIDI Files 資料](https://midi.org/standard-midi-files) を参照しました。外部の音源、楽曲、ホスト側のソフトウェアにはそれぞれの利用条件が適用されます。
