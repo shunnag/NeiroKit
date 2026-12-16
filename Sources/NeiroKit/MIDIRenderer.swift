@@ -93,10 +93,15 @@ public final class MIDIRenderer {
         try output.seekToEnd()
         rewind()
         var samples = [Float](repeating: 0, count: 8192)
+        var limiter = StereoLimiter(sampleRate: synthesizer.sampleRate)
         var pcm = [Int16](repeating: 0, count: samples.count)
         while !isFinished {
             try Task.checkCancellation()
-            let frames = samples.withUnsafeMutableBufferPointer { render(into: $0) }
+            let frames = samples.withUnsafeMutableBufferPointer { buffer in
+                let count = render(into: buffer)
+                limiter.process(UnsafeMutableBufferPointer(rebasing: buffer.prefix(count * 2)))
+                return count
+            }
             for i in 0..<(frames * 2) {
                 let clipped = min(32767, max(-32768, (samples[i] * 32768).rounded()))
                 pcm[i] = Int16(clipped).littleEndian

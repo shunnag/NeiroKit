@@ -43,3 +43,31 @@ func nativeExternalPlayback() async throws {
     #expect(player.state == .finished)
     #expect(abs(player.currentTime - 2.1) < 0.001)
 }
+
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1"))
+func cancelledOrReplacedPlaybackCannotStopNewSong() async throws {
+    let bank = try Fixture.bank()
+    let song = try MIDIFile(data: Fixture.song)
+    let short = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 65, 99])], duration: 0.18)
+    let player = MIDIPlayer()
+    player.volume = 0
+    let first = Task { try await player.play(song, soundFont: bank) }
+    try await Task.sleep(for: .milliseconds(150))
+    player.pause()
+    try await player.play(short, soundFont: bank, tail: 0)
+    try await first.value
+    #expect(player.state == .finished)
+    #expect(abs(player.currentTime - 0.18) < 0.001)
+    let second = Task { try await player.play(song, soundFont: bank) }
+    try await Task.sleep(for: .milliseconds(150))
+    player.pause()
+    second.cancel()
+    do {
+        try await second.value
+        Issue.record("Cancellation must interrupt a paused player.")
+    } catch is CancellationError {
+        #expect(player.state == .stopped)
+        #expect(player.currentTime == 0)
+    }
+}

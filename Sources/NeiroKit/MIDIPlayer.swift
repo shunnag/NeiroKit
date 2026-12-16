@@ -38,20 +38,35 @@ public final class MIDIPlayer: ObservableObject {
         if let preset, !renderer.synthesizer.select(bank: preset.bank, program: preset.program) {
             throw NeiroError.invalidSoundFont("Preset unavailable.")
         }
-        stop()
         try Task.checkCancellation()
+        stop()
         let token = generation
         duration = Double(renderer.totalFrames) / format.sampleRate
         let producer = BufferProducer(renderer)
         let (stream, continuation) = AsyncStream<Int>.makeStream()
         signal = continuation
+        // Hardware reconfiguration can stop AVAudioEngine before a pending
+        // buffer completion fires. Wake the consumer instead of waiting forever.
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == token, !self.engine.isRunning else { return }
+                continuation.finish()
+            }
+        }
         defer {
+            NotificationCenter.default.removeObserver(observer)
             continuation.finish()
             if generation == token {
                 node.stop()
                 engine.stop()
                 signal = nil
-                if state != .finished { state = .stopped }
+                if state != .finished {
+                    state = .stopped
+                    currentTime = 0
+                    duration = 0
+                }
             }
         }
         try engine.start()
@@ -86,10 +101,13 @@ public final class MIDIPlayer: ObservableObject {
                 currentTime = duration
                 return
             }
+            guard engine.isRunning else { throw NeiroError.output("The audio output device changed.") }
             if !started && state == .playing { node.play(); started = true }
-            guard let count = await completion.next(), generation == token else {
-                try Task.checkCancellation()
-                return
+            let completed = await completion.next()
+            try Task.checkCancellation()
+            guard generation == token else { return }
+            guard let count = completed, engine.isRunning else {
+                throw NeiroError.output("The audio output device changed.")
             }
             played += count
             currentTime = Double(played) / format.sampleRate
@@ -104,7 +122,7 @@ public final class MIDIPlayer: ObservableObject {
     }
 
     public func resume() {
-        guard state == .paused else { return }
+        guard state == .paused, engine.isRunning else { return }
         node.play()
         state = .playing
     }
@@ -126,12 +144,20 @@ public final class MIDIPlayer: ObservableObject {
 private actor BufferProducer {
     let renderer: MIDIRenderer
 
-    init(_ renderer: sending MIDIRenderer) { self.renderer = renderer }
+    private var limiter: StereoLimiter
+
+    init(_ renderer: sending MIDIRenderer) {
+        limiter = StereoLimiter(sampleRate: renderer.synthesizer.sampleRate)
+        self.renderer = renderer
+    }
 
     func next() -> [Float] {
         let count = min(2048, renderer.totalFrames - renderer.position)
         var samples = [Float](repeating: 0, count: count * 2)
-        samples.withUnsafeMutableBufferPointer { _ = renderer.render(into: $0) }
+        samples.withUnsafeMutableBufferPointer {
+            renderer.render(into: $0)
+            limiter.process($0)
+        }
         return samples
     }
 }
