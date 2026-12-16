@@ -1,12 +1,18 @@
 # NeiroKit
 
-[日本語](../README.md) · [GS and XG reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
+[日本語](../README.md) · [SwiftUI for iOS](../Examples/iOS/) · [GS and XG reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
 
-NeiroKit plays Standard MIDI Files and turns a stream of MIDI bytes into stereo PCM on macOS. The Swift and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. AVAudioEngine handles output to the Mac's audio device. The package has no third-party dependencies.
+NeiroKit plays Standard MIDI Files and turns a stream of MIDI bytes into stereo PCM on macOS 13+ and iOS 16+. The Swift and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. `MIDIPlayer` uses AVAudioEngine. Apps with their own audio graphs can render directly to buffers. The package has no third-party dependencies.
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-## Try the player
+## Try the iOS example
+
+Link the Swift library below, add [SoundFontPlayerView.swift](../Examples/iOS/SoundFontPlayerView.swift) to an iPhone or iPad SwiftUI app, and use `WindowGroup { SoundFontPlayerView() }`. Select a bank and a song in Files. The view saves the bank reference in local app storage. It reads both files off the main actor.
+
+The host controls the audio session category, activation and background behavior. The player stops on an interruption or media service loss. Decide when to start a new playback request in your app. See Apple's [audio interruption guide](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions). For continuous transport across interruptions, keep a `MIDIRenderer` and manage the playback queue in your app.
+
+## Try the Mac player
 
 Use macOS 13 or later, Swift 6.2 or later and Xcode.
 
@@ -40,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.2.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.3.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -50,7 +56,7 @@ Choose a product in your target's dependencies.
 | Swift | `.product(name: "NeiroKit", package: "NeiroKit")` |
 | C or C++ | `.product(name: "NeiroCore", package: "NeiroKit")` |
 
-For a prebuilt dynamic framework, run `Scripts/build-xcframework.sh` and add `.build/NeiroKit.xcframework` to the app target with **Embed & Sign**. It contains arm64 and x86_64 macOS slices. Use `import NeiroKit` in Swift or `#include <NeiroKit/NeiroCore.h>` in C. Link only one copy of the library.
+Both library products support macOS and iOS with Swift 6.2+. The desktop player and CLI are Mac applications. For a dynamic framework, run `Scripts/build-xcframework.sh` and add `.build/NeiroKit.xcframework` to the app target with **Embed & Sign**. It contains macOS (arm64 and x86_64), iOS (arm64) and iOS Simulator (arm64 and x86_64) variants. Use `import NeiroKit` in Swift or `#include <NeiroKit/NeiroCore.h>` in C. Link only one copy of the library.
 
 ## Swift playback
 
@@ -69,7 +75,7 @@ func play(songURL: URL, bankURL: URL) async throws {
 
 For interactive playback, keep the player on your view model. The async call returns when the song finishes or stops. Observe `state`, `currentTime` and `duration`, set `volume`, and call `pause()`, `resume()` or `stop()`. Parse large files off the main actor as in the [sample app](../Sources/NeiroPlayer/Library.swift).
 
-To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. Sandboxed apps should pass `securityScoped: true` when creating the reference and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
 ## MIDI profiles and mappings
 
@@ -98,7 +104,9 @@ synth.send([0x80, 60, 0])
 let tail = synth.render(frames: 48_000)
 ```
 
-Each frame contains two Float32 samples in left, right order. Use `render(into:)` to reuse a buffer. For a sequence, `MIDIRenderer` schedules events at their sample positions and provides `writeWave(to:)` for offline export. The native player and WAV writer use a linked stereo limiter. The raw render API preserves mix headroom and can exceed ±1.
+Each array frame contains two Float32 samples in left, right order. Use `render(into:)` for interleaved PCM or `render(left:right:)` for separate channels. The corresponding `Synthesizer.mix` overloads add audio to an existing mix. For a sequence, `MIDIRenderer` schedules events at their sample positions and provides `writeWave(to:)` for offline export. The native player and WAV writer use a linked stereo limiter. The raw render API preserves mix headroom and can exceed ±1.
+
+For either channel layout, pass a stereo Float32 `AVAudioPCMBuffer` at the same rate as the synth or renderer. `try renderer.render(into: buffer)` fills up to the buffer's capacity, sets `frameLength` and returns the valid frame count. A short final block is normal. Stop scheduling when the count is zero. `try synth.mix(into: buffer)` adds to the current `frameLength`. Reuse each buffer after its consumer has finished with it.
 
 ## C host integration
 
@@ -113,7 +121,7 @@ void mix_then_send(NeiroSynth *synth, int32_t *stereo, size_t elapsed_frames, ui
 }
 ```
 
-The mixer adds a signal at 16-bit PCM scale to a signed 32-bit stereo buffer. Release the synth with `neiro_synth_free`. See [NeiroPort.c](../Examples/NP2A/NeiroPort.c) for a complete adapter with guest-clock synchronization, reset and disconnect handling.
+This mixer adds a signal at 16-bit PCM scale to a signed 32-bit stereo buffer. The Float32 equivalents are `neiro_synth_mix_f32` for interleaved PCM and `neiro_synth_mix_planar` for separate channels. To overwrite the destination, use `neiro_synth_render` or `neiro_synth_render_planar`. Release the synth with `neiro_synth_free`. See [NeiroPort.c](../Examples/NP2A/NeiroPort.c) for an adapter with guest-clock synchronization, reset and disconnect handling.
 
 A bank can be shared by independent synths. Serialize calls to each synth and renderer. Keep the mapped SF2 file unchanged while it is open. Reading samples can cause page faults. Synthesize on a producer or emulation thread, outside the hardware audio callback.
 
@@ -127,7 +135,7 @@ A bank can be shared by independent synths. Serialize calls to each synth and re
 
 ## Verification
 
-`swift test` and `swift test -c release` use mathematically generated samples and MIDI data. The following optional settings enable local tests individually.
+`swift test` and `swift test -c release` use mathematically generated samples and MIDI data. `Scripts/test-ios.sh --build-only` compiles the libraries, SwiftUI example and tests for iOS and iOS Simulator. With an iPhone runtime installed, `Scripts/test-ios.sh --simulator` runs the suite in a simulator. Set `NEIRO_SIMULATOR_ID` to select a specific simulator. The following optional settings enable local Mac tests individually.
 
 ```sh
 NEIRO_SF2="/path/to/bank.sf2" \

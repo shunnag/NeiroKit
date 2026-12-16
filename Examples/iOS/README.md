@@ -1,0 +1,50 @@
+# iPhone・iPad で音源を選んで再生する
+
+[SoundFontPlayerView.swift](SoundFontPlayerView.swift) は iOS 16 以降向けの SwiftUI 画面です。ユーザーが「ファイル」で選んだ SoundFont と MIDI ファイルを開き、再生・一時停止・再開・停止を行えます。音源の参照だけをアプリ内に保存します。サンプル音源や楽曲は含みません。
+
+## アプリに追加する
+
+1. Xcode で SwiftUI の iOS アプリを作成し、[NeiroKit](https://github.com/shunnag/NeiroKit.git) のライブラリ製品 `NeiroKit` をアプリのターゲットに追加します。ビルド済みの XCFramework を使う場合は [導入手順](../../README.md#xcode-用-xcframework) に従います。
+2. `SoundFontPlayerView.swift` を同じターゲットに追加します。
+3. アプリの `WindowGroup` で次の画面を表示します。
+
+```swift
+import SwiftUI
+
+@main
+struct PlayerApp: App {
+    var body: some Scene {
+        WindowGroup { SoundFontPlayerView() }
+    }
+}
+```
+
+4. 端末で **Choose a SoundFont** をタップし、展開済みの `.sf2` を選びます。**Choose a MIDI file** で `.mid` または `.midi` を開き、**Play** をタップします。最初の動作確認には、端末に保存した小さな音源がおすすめです。
+
+## ファイルを扱うとき
+
+- `SoundFontReference(url:)` に選択した URL をそのまま渡します。iOS ではアクセス可能な間に最小限のブックマークを作ります。パス文字列に変換すると、選択時のアクセス権を失う場合があります。
+- `open()` は古くなったブックマークを更新することがあります。開いた後の参照をローカルに保存します。権限を取り消した場合やファイルを移動した場合は、元のファイルを再選択してください。ブックマークのデータは他のユーザーと共有しないでください。
+- `SoundFont` は必要な範囲を読み込むため、使用中はファイルを読み取り専用でメモリマップします。演奏中にファイルを変更・切り詰めないでください。クラウド上で差し替わる音源は、安定したローカルファイルとして用意してから使ってください。大きなファイルを開けるかは端末のアドレス空間やストレージの状況にも依存します。
+- この例は同時発音数を 64 ボイスにしています。複数のサンプルを重ねる楽器は 1 音に複数ボイスを使用します。曲や端末に合わせて調整できます。
+
+[Apple のファイルアクセスとブックマークの説明](https://developer.apple.com/documentation/uikit/providing-access-to-directories) に、ファイル選択画面から受け取る URL の扱いがまとめられています。
+
+## 音声セッションと割り込み
+
+音声セッションのカテゴリ、ほかのアプリとの同時再生、バックグラウンド再生はホストアプリで決めます。この例はシステムの既定設定を使うため、消音モードを確認してください。`MIDIPlayer` は着信などの割り込みやメディアサービスの停止時に再生を終了します。再生を再び要求すると曲頭から始まります。[Apple の割り込み処理の説明](https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions) も参照してください。
+
+独自の音声グラフを使うアプリでは、`MIDIRenderer` や `Synthesizer` から直接 `AVAudioPCMBuffer` に書き込めます。先に別スレッドで合成し、使用中のバッファを上書きしないようにします。音声デバイスのコールバックで音源ファイルを読み込むと、音切れの原因になります。
+
+## 確認する
+
+リポジトリのルートで実行します。次のコマンドはテスト用の波形と MIDI を生成し、外部 SF2 は使いません。
+
+```sh
+Scripts/test-ios.sh --build-only
+Scripts/test-ios.sh --simulator
+```
+
+最初のコマンドは実機・シミュレータ用のビルドを確認します。次のコマンドはインストール済みの iPhone シミュレータでテストを実行します。端末を指定する場合は `NEIRO_SIMULATOR_ID` に UDID を設定します。
+
+実機では音量を控えめにして再生と一時停止を確認し、アプリを再起動して音源が再び開くことを確かめてください。再生中に割り込みが発生した場合の停止と、手動での再生も確認します。
