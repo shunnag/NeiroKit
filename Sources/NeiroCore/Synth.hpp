@@ -1,22 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "Bank.hpp"
+#include "Part.hpp"
 #include "Resampler.hpp"
+#include "Variation.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace neiro {
-
-struct Channel {
-    std::array<uint8_t, 128> cc{}, pressure{};
-    uint8_t aftertouch = 0, program = 0, rpnMSB = 127, rpnLSB = 127;
-    int bend = 8192, bendSemitones = 2, bendCents = 0, fine = 8192, coarse = 64;
-    bool drums = false;
-    const Preset *preset = nullptr;
-
-    Channel() { cc[7] = 100; cc[10] = 64; cc[11] = 127; }
-};
 
 struct Envelope {
     enum Stage { delay, attack, hold, decay, sustain, release, done };
@@ -26,6 +17,7 @@ struct Envelope {
     bool isVolume = false;
 
     void start(double rate, const float *gen, int key, bool volume);
+    void setRelease(double rate, float timecents);
     void finish(int fastFrames = 0);
     void advance();
     float next() {
@@ -69,6 +61,11 @@ struct Voice {
     bool pressed = false, sostenuto = false, dirtied = false, wrapped = false;
     double position = 0, stride = 1, cents = 0;
     float left = 0, right = 0, gain = 0, modGain = 1, reverbSend = 0, chorusSend = 0;
+    float delaySend = 0, dry = 1, randomPosition = 0;
+    double glideCents = 0;
+    uint64_t glideFrames = 0;
+    DrumKey drumKey;
+    bool percussion = false;
     float cutoff = 0, q = 0, filterLFO = 0, filterEnv = 0;
     float pitchEnv = 0, pitchVibrato = 0, pitchLFO = 0, volumeLFO = 0;
     Envelope volume, modulation;
@@ -97,45 +94,91 @@ class Effects {
     };
 
     std::array<Line, 4> room;
-    Line chorusLine;
+    Line chorusLine, delayLine;
+    size_t delayFilled = 0;
+    void clearShared();
+    float delayed(float input, float &left, float &right);
     double rate, phase = 0;
     unsigned tail = 0;
 public:
+    Variation variation;
+    struct Settings {
+        float roomLevel = 1, chorusLevel = 1, feedback = 1;
+        float chorusToRoom = 0, chorusToDelay = 0, delayToRoom = 0;
+        float chorusRate = 0.65f, chorusDepth = 0.003f, chorusDelay = 0.016f, chorusFeedback = 0;
+        float delayLevel = 1, delayTime = 0.34f, delayFeedback = 0.25f;
+        float leftRatio = 1.f / 24, rightRatio = 1.f / 24;
+        float centerLevel = 1, leftLevel = 0, rightLevel = 0;
+        float returnPan = 0, chorusPan = 0;
+        bool delayEnabled = false;
+        uint8_t reverbType = 1, chorusType = 0x41;
+    } settings;
+
     explicit Effects(double rate);
     void clear();
-    void apply(float reverbIn, float chorusIn, float &left, float &right);
+    void apply(float reverbIn, float chorusIn, float delayIn, float insertL, float insertR,
+               float &left, float &right);
+    void reset(unsigned profile, bool dual);
+    void gsParameter(unsigned address, unsigned value);
+    void xgParameter(unsigned address, unsigned value);
 };
 
 struct MIDIStream {
     uint8_t running = 0, first = 0;
     bool pending = false, exclusive = false, overflow = false;
-    std::array<uint8_t, 256> sysex{};
+    std::array<uint8_t, 1024> sysex{};
     size_t length = 0;
+};
+
+struct Module {
+    Effects effects;
+    uint8_t profile = NEIRO_AUTO;
+    float master = 1, attenuation = 1, pan = 0, tuning = 0;
+    int transpose = 0;
+    explicit Module(double rate) : effects(rate) {}
+    void reset(uint8_t profile, bool dual);
 };
 
 } // namespace neiro
 
 struct NeiroSynth {
     std::shared_ptr<const neiro::Bank> bank;
+    neiro::ToneMap mapping;
     double rate;
-    float gain = 0.5f, master = 1;
-    std::array<neiro::Channel, 16> channels;
+    float gain = 0.5f;
+    uint8_t preferred = NEIRO_AUTO, device = 0;
+    bool dual = false;
+    std::array<neiro::Channel, 32> channels;
+    std::array<neiro::Module, 2> modules;
+    std::array<neiro::MIDIStream, 2> streams;
+    std::array<neiro::DrumSetup, 4> sharedDrums;
+    std::array<neiro::DrumSetup, 32> localDrums;
     std::vector<neiro::Voice> voices;
-    neiro::Effects effects;
-    neiro::MIDIStream stream;
     uint64_t noteSerial = 0;
-    bool xg = false;
 
     NeiroSynth(const NeiroBank &source, double rate, unsigned polyphony);
+    unsigned bus(unsigned part) const { return dual ? part / 16 : 0; }
+    uint8_t mode(unsigned part) const { return modules[bus(part)].profile; }
     void reset();
+    void initialize(unsigned port, uint8_t profile, bool keepDefaults);
+    uint8_t gsProfile() const;
     void choose(unsigned part, unsigned program);
+    void setRhythm(unsigned part, unsigned rhythm);
+    void setInput(unsigned part, unsigned input);
+    void tune(unsigned port);
     void noteOn(unsigned part, int key, int velocity);
     void noteOff(unsigned part, int key);
     void controllers(unsigned part, unsigned cc, unsigned data);
+    void dataEntry(unsigned part, unsigned cc, unsigned data);
+    void drumParameter(neiro::DrumSetup &setup, unsigned note, unsigned id, unsigned value);
     void update(unsigned part);
     void release(unsigned part, bool ignorePedals);
-    void message(uint8_t status, uint8_t a, uint8_t b);
-    void systemExclusive();
-    void write(uint8_t byte);
+    void message(unsigned port, uint8_t status, uint8_t a, uint8_t b);
+    void systemExclusive(unsigned port);
+    void gsMessage(unsigned port, unsigned high, unsigned mid, unsigned low,
+                   const uint8_t *data, size_t length);
+    void xgMessage(unsigned port, unsigned high, unsigned mid, unsigned low,
+                   const uint8_t *data, size_t length);
+    void write(unsigned port, uint8_t byte);
     void render(float *pcm, size_t frames);
 };

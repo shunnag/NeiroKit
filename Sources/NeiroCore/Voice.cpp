@@ -45,9 +45,35 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
         if (m.source == 0x028a && m.destination == pan) value *= 0.5f;
         g[m.destination] += value * m.amount;
     }
+    // Controller offsets are relative to each SF2 region. The response
+    // curves are native synthesis choices, not measurements of hardware.
+    const auto &m = ch.modify;
+    g[filterCutoff] += (m[brightness] + drumKey.cutoff) * 100.f;
+    g[filterQ] += (m[resonance] + drumKey.resonance) * 2.f;
+    if (ch.cc[67] >= 64) { g[filterCutoff] -= 1200; g[attenuation] += 30; }
+    g[vibLFOFrequency] += m[vibratoRate] * 25.f;
+    g[vibLFOPitch] += m[vibratoDepth] * 2.f;
+    auto timeOffset = [&](Generator target, int amount) {
+        if (amount > 0 && g[target] <= -32768) g[target] = -12000;
+        g[target] += amount * 120.f;
+    };
+    timeOffset(vibLFODelay, m[vibratoDelay]);
+    timeOffset(volAttack, m[attackTime] + drumKey.attack);
+    timeOffset(volDecay, m[decayTime] + drumKey.decay);
+    timeOffset(volRelease, m[releaseTime] + drumKey.release);
+    timeOffset(modAttack, m[attackTime] + drumKey.attack);
+    timeOffset(modDecay, m[decayTime] + drumKey.decay);
+    timeOffset(modRelease, m[releaseTime] + drumKey.release);
+
     cents = (pitchKey - region->gen[rootKey]) * std::clamp(g[scaleTuning], 0.f, 1200.f)
             + region->correction + g[coarseTune] * 100 + g[fineTune]
-            + (ch.coarse - 64) * 100 + (ch.fine - 8192) * (100.0 / 8192);
+            + (ch.coarse - 64) * 100 + (ch.fine - 8192) * (100.0 / 8192)
+            + (percussion ? drumKey.coarse * 100 + drumKey.fine :
+               ch.masterCents + ch.shift * 100 + ch.scale[pitchKey % 12]);
+    if (ch.detuneHz) {
+        double hz = 440 * std::exp2((pitchKey - 69) / 12.);
+        cents += 1200 * std::log2(std::max(0.01, 1 + ch.detuneHz / hz));
+    }
     pitchVibrato = g[vibLFOPitch];
     pitchLFO = g[modLFOPitch];
     pitchEnv = g[modEnvPitch];
@@ -56,17 +82,28 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
     filterLFO = g[modLFOFilter];
     cutoff = g[filterCutoff];
     q = g[filterQ];
+    if (ch.randomPan || !drumKey.pan) g[pan] += randomPosition * 500;
+    else g[pan] += (drumKey.pan - 64) * (500.f / 63);
     float angle = (std::clamp(g[pan], -500.f, 500.f) + 500.f) * 0.00157079632679f;
     left = std::cos(angle);
     right = std::sin(angle);
     gain = std::pow(10.f, -std::clamp(g[attenuation], 0.f, 1440.f) / 200.f);
-    reverbSend = std::clamp(g[reverb] / 1000.f, 0.f, 1.f);
-    chorusSend = std::clamp(g[chorus] / 1000.f, 0.f, 1.f);
+    gain *= drumKey.level / 127.f;
+    if (!ch.cc[7] || !ch.cc[11]) gain = 0;
+    dry = ch.dry / 127.f;
+    reverbSend = std::clamp(g[reverb] / 1000.f, 0.f, 1.f) * (drumKey.reverb / 127.f);
+    chorusSend = std::clamp(g[chorus] / 1000.f, 0.f, 1.f) * (drumKey.chorus / 127.f);
+    delaySend = (ch.cc[94] / 127.f) * (drumKey.delay / 127.f);
     lfo.setup(rate, g[modLFODelay], g[modLFOFrequency]);
     vibrato.setup(rate, g[vibLFODelay], g[vibLFOFrequency]);
     if (initial) {
         volume.start(rate, g, pitchKey, true);
         modulation.start(rate, g, pitchKey, false);
+    } else if (!releasing()) {
+        // A release-time edit made while the key is held must apply to
+        // the upcoming Note Off without restarting the attack.
+        volume.setRelease(rate, g[volRelease]);
+        modulation.setRelease(rate, g[modRelease]);
     }
     dirtied = true;
 }
@@ -82,6 +119,15 @@ void Voice::start(const Channel &ch, const Region &r, int part, int k, int vel,
     key = k;
     pitchKey = (r.gen[forcedKey] >= 0 && r.gen[forcedKey] <= 127) ? r.gen[forcedKey] : k;
     velocity = (r.gen[forcedVelocity] >= 0 && r.gen[forcedVelocity] <= 127) ? r.gen[forcedVelocity] : vel;
+    percussion = ch.drum != nullptr;
+    if (percussion) drumKey = ch.drum->keys[key];
+    // Use the note serial so all layers pan together, even after rewind.
+    randomPosition = float(uint32_t(serial * 2654435761u) >> 8) / 8388608.f - 1.f;
+    int from = ch.portamentoSource >= 0 ? ch.portamentoSource : ch.lastKey;
+    if (!percussion && from >= 0 && (ch.cc[65] >= 64 || ch.portamentoSource >= 0) && ch.cc[5]) {
+        glideCents = (from - key) * 100.;
+        glideFrames = uint64_t(rate * 0.005 * std::exp2(ch.cc[5] / 12.));
+    }
     pressed = true;
     update(ch, rate, true);
 }
@@ -89,6 +135,7 @@ void Voice::start(const Channel &ch, const Region &r, int part, int k, int vel,
 void Voice::control(double rate, float env) {
     float mod = lfo.value(age);
     double pitch = cents + pitchVibrato * vibrato.value(age) + pitchLFO * mod + pitchEnv * env;
+    if (age < glideFrames) pitch += glideCents * (1.0 - double(age) / glideFrames);
     stride = (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
     resampler.setStride(stride);
     modGain = volumeLFO ? std::pow(10.f, std::clamp(mod * volumeLFO, -960.f, 120.f) / 200.f) : 1;

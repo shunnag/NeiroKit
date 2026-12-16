@@ -12,6 +12,42 @@ extern "C" {
 typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
 
+/* AUTO starts with a plain SF2 and follows mode changes on the wire. SC55
+ * models the original unit's fallback, SC55_MAP selects the later map. */
+enum NeiroProfile {
+    NEIRO_AUTO, NEIRO_GM, NEIRO_SC55, NEIRO_SC55_MAP, NEIRO_SC88, NEIRO_SC88_PRO, NEIRO_XG
+};
+enum NeiroToneKind {
+    NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT
+};
+enum NeiroResolution {
+    NEIRO_EXACT, NEIRO_RULE, NEIRO_ALIAS, NEIRO_FALLBACK, NEIRO_RETAINED, NEIRO_SILENT, NEIRO_DIRECT
+};
+/* Additional cause for substitutions, including a fallback that eventually
+ * resolved through a user rule. Zero for an ordinary selection. */
+enum NeiroSubstitutionReason {
+    NEIRO_NO_SUBSTITUTION, NEIRO_UNKNOWN_PROGRAM, NEIRO_UNKNOWN_BANK, NEIRO_MISSING_PRESET,
+    NEIRO_CONFLICTING_PRESET, NEIRO_UNUSED_MSB, NEIRO_DRUM_BANK
+};
+
+/* Match an effective map, kind, variation and program (all zero-based).
+ * Variation is GS CC0 or XG CC32, zero for kits. A silent rule mutes that
+ * address. Otherwise bank/preset is an exact address in the loaded SF2. */
+typedef struct {
+    uint8_t map, kind, variation, program;
+    uint16_t bank, preset;
+    uint8_t silent;
+} NeiroMappingRule;
+
+/* Last request, after a Program Change or explicit selection. When an
+ * undefined request was ignored, bank/preset is still the sounding patch.
+ * Always check has_preset before reading the SF2 fields. */
+typedef struct {
+    uint8_t map, kind, msb, lsb, program, resolution;
+    uint16_t bank, preset;
+    uint8_t has_preset, reason;
+} NeiroSelection;
+
 /* Opens a local, uncompressed SF2. The sample pool is mapped read-only.
  * Keep the file unmodified while any bank or synth using it exists.
  * On failure, returns NULL and optionally writes a NUL-terminated message. */
@@ -30,6 +66,13 @@ const char *neiro_bank_preset(const NeiroBank *bank, size_t index,
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony);
 void neiro_synth_free(NeiroSynth *synth);
 void neiro_synth_reset(NeiroSynth *synth);
+/* Prepare before streaming. Copies all rules, validates their destinations,
+ * then resets. Returns 0 without modifying the synth on failure. Device
+ * number 0..15 corresponds to Roland/Yamaha device byte 10h..1Fh.
+ * Resets keep the chosen profile, device number, rules and host gain. */
+int neiro_synth_configure(NeiroSynth *synth, unsigned profile, unsigned device,
+                          const NeiroMappingRule *rules, size_t count);
+int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection *out);
 /* Host gain is linear, clamped to 0..16, and initially 0.5. Resets preserve
  * this value. The host should limit the final mix when converting to PCM16. */
 void neiro_synth_set_gain(NeiroSynth *synth, float gain);
@@ -37,9 +80,12 @@ size_t neiro_synth_active_voices(const NeiroSynth *synth);
 
 /* Stream MIDI 1.0 bytes including running status, real-time bytes and SysEx.
  * Calls need not coincide with message boundaries. Render up to the event time
- * before writing. Channels passed directly to the API are zero-based. */
+ * before writing. The unqualified calls write port A. Each port (0/1) has
+ * independent parser state. Direct part indices are A:0..15 and B:16..31. */
 void neiro_synth_write(NeiroSynth *synth, uint8_t byte);
 void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count);
+void neiro_synth_write_port(NeiroSynth *synth, unsigned port, uint8_t byte);
+void neiro_synth_send_port(NeiroSynth *synth, unsigned port, const uint8_t *bytes, size_t count);
 int neiro_synth_select(NeiroSynth *synth, unsigned channel, unsigned bank, unsigned program);
 void neiro_synth_release_notes(NeiroSynth *synth);
 

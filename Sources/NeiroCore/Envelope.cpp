@@ -30,6 +30,10 @@ void Envelope::start(double rate, const float *g, int key, bool volume) {
     releaseFrames = timeFrames(rate, g[5]);
 }
 
+void Envelope::setRelease(double rate, float timecents) {
+    releaseFrames = timeFrames(rate, timecents);
+}
+
 void Envelope::advance() {
     multiplier = 1;
     delta = 0;

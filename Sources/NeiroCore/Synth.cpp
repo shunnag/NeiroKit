@@ -7,24 +7,42 @@ constexpr size_t blockSize = 64;
 }
 
 void NeiroSynth::render(float *pcm, size_t frames) {
+    struct Mix {
+        float left[blockSize]{}, right[blockSize]{};
+        float insertL[blockSize]{}, insertR[blockSize]{};
+        float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
+    };
     while (frames) {
         size_t count = std::min(blockSize, frames);
-        float room[blockSize]{}, chorus[blockSize]{};
-        std::fill_n(pcm, count * 2, 0.f);
+        Mix mix[2]{};
         for (auto &v : voices) {
             if (!v.region) continue;
+            auto &m = mix[bus(v.channel)];
+            bool insert = modules[bus(v.channel)].effects.variation.inserts(v.channel);
+            float *left = insert ? m.insertL : m.left;
+            float *right = insert ? m.insertR : m.right;
             for (size_t i = 0; i < count && v.region; ++i) {
                 float sample = v.next(*bank, rate);
-                pcm[2 * i] += sample * v.left;
-                pcm[2 * i + 1] += sample * v.right;
-                room[i] += sample * v.reverbSend;
-                chorus[i] += sample * v.chorusSend;
+                left[i] += sample * v.left * v.dry;
+                right[i] += sample * v.right * v.dry;
+                m.room[i] += sample * v.reverbSend;
+                m.chorus[i] += sample * v.chorusSend;
+                m.delay[i] += sample * v.delaySend;
             }
         }
-        for (size_t i = 0; i < count; ++i) {
-            effects.apply(room[i], chorus[i], pcm[2 * i], pcm[2 * i + 1]);
-            pcm[2 * i] *= gain * master;
-            pcm[2 * i + 1] *= gain * master;
+        std::fill_n(pcm, count * 2, 0.f);
+        for (unsigned b = 0; b <= unsigned(dual); ++b) {
+            auto &m = mix[b];
+            auto &module = modules[b];
+            const float scale = gain * module.master * module.attenuation;
+            const float left = scale * std::min(1.f, 1 - module.pan);
+            const float right = scale * std::min(1.f, 1 + module.pan);
+            for (size_t i = 0; i < count; ++i) {
+                module.effects.apply(m.room[i], m.chorus[i], m.delay[i], m.insertL[i], m.insertR[i],
+                                     m.left[i], m.right[i]);
+                pcm[2 * i] += m.left[i] * left;
+                pcm[2 * i + 1] += m.right[i] * right;
+            }
         }
         frames -= count;
         pcm += 2 * count;
@@ -46,24 +64,18 @@ size_t neiro_synth_active_voices(const NeiroSynth *synth) {
     if (!synth) return 0;
     return std::count_if(synth->voices.begin(), synth->voices.end(), [](const auto &v){ return v.region != nullptr; });
 }
-void neiro_synth_write(NeiroSynth *synth, uint8_t byte) { if (synth) synth->write(byte); }
-void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count) {
-    if (synth && bytes) for (size_t i = 0; i < count; ++i) synth->write(bytes[i]);
+void neiro_synth_write_port(NeiroSynth *synth, unsigned port, uint8_t byte) {
+    if (synth && port < 2) synth->write(port, byte);
 }
-int neiro_synth_select(NeiroSynth *synth, unsigned channel, unsigned bank, unsigned program) {
-    if (!synth || channel >= 16) return 0;
-    auto preset = synth->bank->find(bank, program);
-    if (!preset) return 0;
-    auto &ch = synth->channels[channel];
-    ch.preset = preset;
-    ch.program = program;
-    ch.drums = bank == 128;
-    ch.cc[0] = (bank < 128 && !synth->xg) ? bank : 0;
-    ch.cc[32] = (bank < 128 && synth->xg) ? bank : 0;
-    return 1;
+void neiro_synth_send_port(NeiroSynth *synth, unsigned port, const uint8_t *bytes, size_t count) {
+    if (synth && port < 2 && bytes) for (size_t i = 0; i < count; ++i) synth->write(port, bytes[i]);
+}
+void neiro_synth_write(NeiroSynth *synth, uint8_t byte) { neiro_synth_write_port(synth, 0, byte); }
+void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count) {
+    neiro_synth_send_port(synth, 0, bytes, count);
 }
 void neiro_synth_release_notes(NeiroSynth *synth) {
-    if (synth) for (unsigned i = 0; i < 16; ++i) synth->release(i, true);
+    if (synth) for (unsigned i = 0; i < synth->channels.size(); ++i) synth->release(i, true);
 }
 void neiro_synth_render(NeiroSynth *synth, float *pcm, size_t frames) {
     if (synth && pcm) synth->render(pcm, frames);

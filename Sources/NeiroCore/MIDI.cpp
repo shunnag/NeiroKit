@@ -4,48 +4,27 @@
 
 using namespace neiro;
 
-NeiroSynth::NeiroSynth(const NeiroBank &source, double sampleRate, unsigned polyphony)
-    : bank(source.data), rate(sampleRate), voices(polyphony), effects(rate) {
-    Resampler::prepare();
-    reset();
-}
-
-void NeiroSynth::reset() {
-    stream = {};
-    master = 1;
-    xg = false;
-    noteSerial = 0;
-    for (auto &v : voices) v.region = nullptr;
-    effects.clear();
-    for (unsigned i = 0; i < channels.size(); ++i) {
-        channels[i] = Channel{};
-        channels[i].drums = i == 9;
-        choose(i, 0);
-    }
-}
-
-void NeiroSynth::choose(unsigned part, unsigned program) {
-    auto &ch = channels[part];
-    ch.program = program;
-    unsigned msb = ch.cc[0], lsb = ch.cc[32];
-    bool drums = ch.drums || (xg && msb == 127);
-    if (drums) {
-        ch.preset = bank->find(128, program);
-        if (!ch.preset) ch.preset = bank->find(128, 0);
-        return;
-    }
-    // GS variations normally live in MSB. XG voices normally use LSB.
-    unsigned number = xg ? lsb : msb;
-    ch.preset = bank->find(number, program);
-    if (!ch.preset && !xg && !msb && lsb) ch.preset = bank->find(lsb, program);
-    if (!ch.preset) ch.preset = bank->find(0, program);
-    if (!ch.preset) ch.preset = bank->find(0, 0);
-    if (!ch.preset) ch.preset = &bank->presets.front();
-}
-
 void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
-    const auto &ch = channels[part];
-    if (!ch.preset) return;
+    auto &ch = channels[part];
+    if (!ch.preset || key < ch.lowKey || key > ch.highKey ||
+        velocity < ch.lowVelocity || velocity > ch.highVelocity) return;
+    const auto *drum = ch.drum ? &ch.drum->keys[key] : nullptr;
+    if (drum && !drum->noteOn) return;
+    if (ch.velocityDepth != 64 || ch.velocityOffset != 64)
+        velocity = std::clamp(velocity * ch.velocityDepth / 64 + 2 * (ch.velocityOffset - 64), 1, 127);
+    bool mono = ch.mono && !(drum && mode(part) == NEIRO_XG);
+    bool single = ch.assignment == Assignment::single ||
+        (ch.assignment == Assignment::instrument && drum && drum->single);
+    if (mono || single || (drum && drum->group)) {
+        for (auto &v : voices) {
+            if (!v.region || v.channel != int(part)) continue;
+            if (mono || (single && v.key == key) ||
+                (drum && drum->group && v.drumKey.group == drum->group)) {
+                v.pressed = v.sostenuto = false;
+                v.volume.finish(int(rate * 0.005));
+            }
+        }
+    }
     uint64_t serial = ++noteSerial;
     for (const auto &r : ch.preset->regions) {
         if (key < r.lowKey || key > r.highKey || velocity < r.lowVelocity || velocity > r.highVelocity) continue;
@@ -70,13 +49,15 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
         if (!candidate || (candidate->region && candidate->note == serial)) break;
         candidate->start(ch, r, part, key, velocity, serial, rate);
     }
+    ch.lastKey = key;
+    ch.portamentoSource = -1;
 }
 
 void NeiroSynth::noteOff(unsigned part, int key) {
     // One Note Off releases all layers of the oldest still-depressed Note On.
     uint64_t first = std::numeric_limits<uint64_t>::max();
     for (auto &v : voices)
-        if (v.region && v.channel == int(part) && v.key == key && v.pressed) first = std::min(first, v.note);
+        if (v.region && v.channel == int(part) && v.key == key && v.pressed && v.drumKey.noteOff) first = std::min(first, v.note);
     for (auto &v : voices) {
         if (v.region && v.note == first && v.channel == int(part) && v.key == key) {
             v.pressed = false;
@@ -113,30 +94,37 @@ void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value) {
                 if (!v.pressed && !v.sostenuto && ch.cc[64] < 64) v.off();
             }
             break;
-        case 98: case 99: ch.rpnMSB = ch.rpnLSB = 127; return;
-        case 100: ch.rpnLSB = value; return;
-        case 101: ch.rpnMSB = value; return;
-        case 6: case 38:
-            if (ch.rpnMSB) return;
-            switch (ch.rpnLSB) {
-                case 0:
-                    if (cc == 6) ch.bendSemitones = value;
-                    else ch.bendCents = std::min(value, 99u);
-                    break;
-                case 1: ch.fine = cc == 6 ? (value << 7) | (ch.fine & 127) : (ch.fine & ~127) | value; break;
-                case 2: if (cc == 6) ch.coarse = value; break;
-                default: return;
+        case 5: case 65: return;
+        case 84: ch.portamentoSource = value; return;
+        case 98: case 99: case 100: case 101: {
+            bool nrpn = cc < 100;
+            if (ch.nrpn != nrpn) ch.paramMSB = ch.paramLSB = 127;
+            ch.nrpn = nrpn;
+            if (cc & 1) ch.paramMSB = value;
+            else ch.paramLSB = value;
+            return;
+        }
+        case 6: case 38: case 96: case 97: dataEntry(part, cc, value); return;
+        case 10: ch.randomPan = false; break;
+        case 71: case 72: case 73: case 74:
+            if (mode(part) == NEIRO_XG) {
+                constexpr Modify targets[] = {resonance, releaseTime, attackTime, brightness};
+                ch.modify[targets[cc - 71]] = int(value) - 64;
             }
             break;
         case 120:
             for (auto &v : voices) if (v.channel == int(part)) v.region = nullptr;
-            if (!neiro_synth_active_voices(this)) effects.clear();
+            if (std::none_of(voices.begin(), voices.end(), [&](const Voice &v) {
+                return v.region && bus(v.channel) == bus(part);
+            })) modules[bus(part)].effects.clear();
             return;
         case 121: {
             Channel reset;
-            for (int i : {0, 7, 10, 32, 91, 93}) reset.cc[i] = ch.cc[i];
+            for (int i : {0, 7, 10, 32, 71, 72, 73, 74, 91, 93, 94}) reset.cc[i] = ch.cc[i];
             ch.cc = reset.cc;
-            ch.rpnMSB = ch.rpnLSB = 127;
+            ch.paramMSB = ch.paramLSB = 127;
+            ch.nrpn = false;
+            ch.portamentoSource = -1;
             ch.pressure.fill(0);
             ch.aftertouch = 0;
             ch.bend = 8192;
@@ -146,57 +134,77 @@ void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value) {
             }
             break;
         }
-        case 123: case 124: case 125: case 126: case 127: release(part, false); return;
+        case 123: case 124: case 125: case 126: case 127:
+            if (cc >= 126) ch.mono = cc == 126;
+            release(part, false);
+            return;
         default: break;
     }
     update(part);
 }
 
-void NeiroSynth::message(uint8_t status, uint8_t a, uint8_t b) {
-    const unsigned part = status & 15;
-    auto &ch = channels[part];
-    switch (status & 0xf0) {
-        case 0x80: noteOff(part, a); break;
-        case 0x90: if (b) noteOn(part, a, b); else noteOff(part, a); break;
-        case 0xa0: ch.pressure[a] = b; update(part); break;
-        case 0xb0: controllers(part, a, b); break;
-        case 0xc0: choose(part, a); break;
-        case 0xd0: ch.aftertouch = a; update(part); break;
-        case 0xe0: ch.bend = (b << 7) | a; update(part); break;
+namespace {
+bool allowed(const Channel &ch, unsigned cc) {
+    if (cc >= 120) return true;
+    if (!ch.receive[controlChange]) return false;
+    switch (cc) {
+        case 0: return ch.receive[bankSelect];
+        case 32: return ch.receive[bankSelect] && ch.receive[bankLSB];
+        case 1: return ch.receive[modWheel];
+        case 5: case 65: case 84: return ch.receive[portamento];
+        case 7: return ch.receive[volumeCC];
+        case 10: return ch.receive[panCC];
+        case 11: return ch.receive[expressionCC];
+        case 64: return ch.receive[holdPedal];
+        case 66: return ch.receive[sostenutoPedal];
+        case 67: return ch.receive[softPedal];
+        case 98: case 99: return ch.receive[nonRegistered];
+        case 100: case 101: return ch.receive[registered];
+        default: return true;
     }
 }
+} // namespace
 
-void NeiroSynth::systemExclusive() {
-    const auto &s = stream.sysex;
-    size_t n = stream.length;
-    if (n == 4 && s[0] == 0x7e && s[2] == 9 && (s[3] == 1 || s[3] == 3)) {
-        reset(); // GM1/GM2 System On
-    } else if (n == 6 && s[0] == 0x7f && s[2] == 4 && s[3] == 1) {
-        master = float((s[5] << 7) | s[4]) / 16383;
-    } else if (n == 7 && s[0] == 0x43 && (s[1] & 0x70) == 0x10 && s[2] == 0x4c &&
-               s[3] == 0 && s[4] == 0 && s[5] == 0x7e && s[6] == 0) {
-        reset();
-        xg = true;
-    } else if (n == 9 && s[0] == 0x41 && s[2] == 0x42 && s[3] == 0x12 &&
-               ((s[4] + s[5] + s[6] + s[7] + s[8]) & 127) == 0 && s[4] == 0x40) {
-        if (s[5] == 0 && s[6] == 0x7f && s[7] == 0) reset(); // GS Reset
-        else if (s[5] == 0 && s[6] == 4) master = s[7] / 127.f;
-        else if ((s[5] & 0xf0) == 0x10 && s[6] == 0x15) {
-            unsigned p = s[5] & 15;
-            unsigned part = p == 0 ? 9 : (p <= 9 ? p - 1 : p);
-            channels[part].drums = s[7] != 0;
-            choose(part, channels[part].program);
+void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b) {
+    const unsigned input = (port << 4) | (status & 15);
+    for (unsigned part = 0; part < channels.size(); ++part) {
+        auto &ch = channels[part];
+        if (ch.input != input) continue;
+        switch (status & 0xf0) {
+            case 0x80: case 0x90:
+                if (!ch.receive[notes]) break;
+                if ((status & 0x10) && b) noteOn(part, a, b);
+                else noteOff(part, a);
+                break;
+            case 0xa0:
+                if (mode(part) == NEIRO_XG && ch.drum) break;
+                if (ch.receive[polyPressure]) { ch.pressure[a] = b; update(part); }
+                break;
+            case 0xb0:
+                if (!allowed(ch, a)) break;
+                if (mode(part) == NEIRO_XG && ch.drum && (a == 67 || a == 84)) break;
+                if ((a == 0 || a == 32) && mode(part) == NEIRO_XG && part % 16 == 9 && ch.rhythm) break;
+                controllers(part, a, b);
+                break;
+            case 0xc0: if (ch.receive[programChange]) choose(part, a); break;
+            case 0xd0:
+                if (ch.receive[channelPressure]) { ch.aftertouch = a; update(part); }
+                break;
+            case 0xe0:
+                if (ch.receive[pitch]) { ch.bend = a | (b << 7); update(part); }
+                break;
         }
     }
 }
 
-void NeiroSynth::write(uint8_t byte) {
+void NeiroSynth::write(unsigned port, uint8_t byte) {
+    auto &stream = streams[port];
     if (byte >= 0xf8) {
         if (byte == 0xff) reset();
         return; // Real-time messages can occur within channel messages and SysEx.
     }
     if (byte & 0x80) {
-        if (byte == 0xf7 && stream.exclusive && !stream.overflow) systemExclusive();
+        if (byte == 0xf7 && stream.exclusive && !stream.overflow) systemExclusive(port);
         stream.running = byte < 0xf0 ? byte : 0;
         stream.exclusive = byte == 0xf0;
         stream.pending = stream.overflow = false;
@@ -209,7 +217,7 @@ void NeiroSynth::write(uint8_t byte) {
     } else if (stream.running) {
         bool single = (stream.running & 0xe0) == 0xc0;
         if (single || stream.pending) {
-            message(stream.running, single ? byte : stream.first, single ? 0 : byte);
+            message(port, stream.running, single ? byte : stream.first, single ? 0 : byte);
             stream.pending = false;
         } else {
             stream.first = byte;
