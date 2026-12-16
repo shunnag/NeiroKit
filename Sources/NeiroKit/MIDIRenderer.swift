@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+
+/// Sample-aligned playback into caller-owned buffers. No wall clock is involved.
+public final class MIDIRenderer {
+    public let synthesizer: Synthesizer
+    public let file: MIDIFile
+    public let totalFrames: Int
+    public private(set) var position = 0
+    public var isFinished: Bool { position == totalFrames }
+    private let endOfTrack: Int
+    private let eventFrames: [Int]
+    private var index = 0
+    private var released = false
+
+    public init(file: MIDIFile, soundFont: SoundFont, sampleRate: Int = 48_000,
+                polyphony: Int = 256, tail: TimeInterval = 2) throws {
+        synthesizer = try Synthesizer(soundFont: soundFont, sampleRate: sampleRate, polyphony: polyphony)
+        self.file = file
+        let rate = Double(sampleRate)
+        guard tail >= 0, let total = Int(exactly: ((file.duration + tail) * rate).rounded()),
+              total <= Int.max / 2 else { throw NeiroError.invalidMIDI("Duration out of range.") }
+        endOfTrack = Int((file.duration * rate).rounded())
+        totalFrames = total
+        eventFrames = file.events.map { Int(($0.time * rate).rounded()) }
+    }
+
+    public func rewind() {
+        synthesizer.reset()
+        position = 0
+        index = 0
+        released = false
+    }
+
+    private func dispatchEvents() {
+        while index < eventFrames.count && eventFrames[index] <= position {
+            synthesizer.send(file.events[index].bytes)
+            index += 1
+        }
+        if !released && position >= endOfTrack {
+            synthesizer.releaseNotes()
+            released = true
+        }
+    }
+
+    /// Writes stereo Float32 PCM. Returns the number of valid frames, with silence
+    /// filling any unused part of the caller's buffer at end of playback.
+    @discardableResult
+    public func render(into buffer: UnsafeMutableBufferPointer<Float>) -> Int {
+        precondition(buffer.count.isMultiple(of: 2), "A stereo frame needs two samples")
+        let requested = buffer.count / 2
+        var done = 0
+        dispatchEvents()
+        while done < requested && position < totalFrames {
+            let next = index < eventFrames.count ? eventFrames[index] : (released ? totalFrames : endOfTrack)
+            let n = min(requested - done, next - position)
+            let slice = UnsafeMutableBufferPointer(rebasing: buffer[2 * done..<2 * (done + n)])
+            synthesizer.render(into: slice)
+            position += n
+            done += n
+            dispatchEvents()
+        }
+        if done < requested {
+            for i in (2 * done)..<buffer.count { buffer[i] = 0 }
+        }
+        return done
+    }
+
+    /// Renders the whole song as 16-bit PCM WAV without allocating the song in memory.
+    /// Existing output files are never replaced. Leaves the playhead at the end.
+    public func writeWave(to url: URL) throws {
+        guard url.isFileURL, totalFrames <= (Int(UInt32.max) - 36) / 4 else {
+            throw NeiroError.output("Expected a local destination and a WAV file below 4 GiB.")
+        }
+        let destination = url.deletingLastPathComponent()
+        let temp = destination.appendingPathComponent(".neiro-\(UUID().uuidString).tmp")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        var header = Data("RIFF".utf8)
+        let size = UInt32(totalFrames * 4), rate = UInt32(synthesizer.sampleRate)
+        header.littleEndian(size + 36)
+        header.append(contentsOf: "WAVEfmt ".utf8)
+        header.littleEndian(UInt32(16))
+        header.littleEndian(UInt16(1))
+        header.littleEndian(UInt16(2))
+        header.littleEndian(rate)
+        header.littleEndian(rate * 4)
+        header.littleEndian(UInt16(4))
+        header.littleEndian(UInt16(16))
+        header.append(contentsOf: "data".utf8)
+        header.littleEndian(size)
+        try header.write(to: temp, options: .withoutOverwriting)
+        let output = try FileHandle(forWritingTo: temp)
+        try output.seekToEnd()
+        rewind()
+        var samples = [Float](repeating: 0, count: 8192)
+        var pcm = [Int16](repeating: 0, count: samples.count)
+        while !isFinished {
+            try Task.checkCancellation()
+            let frames = samples.withUnsafeMutableBufferPointer { render(into: $0) }
+            for i in 0..<(frames * 2) {
+                let clipped = min(32767, max(-32768, (samples[i] * 32768).rounded()))
+                pcm[i] = Int16(clipped).littleEndian
+            }
+            try pcm.withUnsafeBytes { try output.write(contentsOf: $0.prefix(frames * 4)) }
+        }
+        try output.close()
+        try FileManager.default.moveItem(at: temp, to: url)
+    }
+}
+
+private extension Data {
+    mutating func littleEndian<T: FixedWidthInteger>(_ value: T) {
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
+    }
+}
