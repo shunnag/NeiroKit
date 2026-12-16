@@ -80,7 +80,10 @@ static void verify(unsigned rate, const NeiroBank *bank) {
     assert(!neiro_port_configure(&midi, bank, 0));
     assert(midi.synth);
     mpu98ii_construct();
-    for (int pass = 0; pass < 2; ++pass) {
+    int reference = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        // The user's MIDI level should survive both a host reset and GM System On.
+        if (pass == 2) neiro_synth_set_gain(midi.synth, 0.25f);
         sound_reset();
         sound_streamregist(NULL, other_source);
         neiro_port_register(&midi);
@@ -92,7 +95,8 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         // Let 2.5 ms of guest time pass before the first byte. A write must
         // preserve samples already due, even within one 256-frame buffer.
         CPU_CLOCK += pccore.realclock / 400;
-        UINT8 bytes[] = {0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
+        UINT8 bytes[] = {0xf0, 0x7e, 0x7f, 0x09, 0x01, 0xf7,
+                         0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
         for (size_t j = 0; j < sizeof bytes; ++j) mpu98ii_o0(mpu98.port, bytes[j]);
         const SINT32 *first = sound_pcmlock();
         assert(first);
@@ -100,7 +104,16 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         sound_pcmunlock(first);
         int peak = pull(rate / frames / 4);
         printf("MPU-98II UART -> COMMNG -> mixer: %u Hz, pass %d, peak %d\n", rate, pass + 1, peak);
-        assert(peak > 0);
+        if (pass == 0) {
+            assert(peak > 0);
+            reference = peak;
+        } else if (pass == 1) {
+            assert(peak == reference);
+        } else {
+            // Rounding the 16-bit contribution can change the result by one.
+            long long delta = 2LL * peak - reference;
+            assert(delta >= -1 && delta <= 1);
+        }
         mpu98ii_midipanic();
         assert(pull(2) == 0);
     }

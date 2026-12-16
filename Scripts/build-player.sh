@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 swift build -c release --product NeiroPlayer
 bin=$(swift build -c release --show-bin-path)
 app="$PWD/.build/NeiroPlayer.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp LICENSE "$app/Contents/Resources/LICENSE"
 cp "$bin/NeiroPlayer" "$app/Contents/MacOS/NeiroPlayer"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

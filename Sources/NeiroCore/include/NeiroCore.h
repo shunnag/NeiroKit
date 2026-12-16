@@ -30,6 +30,8 @@ const char *neiro_bank_preset(const NeiroBank *bank, size_t index,
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony);
 void neiro_synth_free(NeiroSynth *synth);
 void neiro_synth_reset(NeiroSynth *synth);
+/* Host gain is linear, clamped to 0..16, and initially 0.5. Resets preserve
+ * this value. The host should limit the final mix when converting to PCM16. */
 void neiro_synth_set_gain(NeiroSynth *synth, float gain);
 size_t neiro_synth_active_voices(const NeiroSynth *synth);
 
