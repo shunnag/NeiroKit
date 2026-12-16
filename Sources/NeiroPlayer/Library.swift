@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
     @Published private(set) var references: [SoundFontReference] = []
     @Published private(set) var selected: UUID?
     @Published private(set) var bank: SoundFont?
+    @Published private(set) var configuration = MIDIConfiguration()
     @Published private(set) var song: MIDIFile?
     @Published private(set) var songName = ""
     @Published private(set) var loading = false
@@ -22,11 +23,12 @@ import UniformTypeIdentifiers
     private var loadBank: Task<Void, Never>?
     private var loadSong: Task<Void, Never>?
     private var playback: Task<Void, Never>?
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private let entriesKey = "soundFontBookmarks"
     private let selectionKey = "selectedSoundFont"
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         player.volume = Float(volume)
         if let data = defaults.data(forKey: entriesKey),
            let entries = try? JSONDecoder().decode([SoundFontReference].self, from: data) {
@@ -68,8 +70,22 @@ import UniformTypeIdentifiers
         defaults.set(try? JSONEncoder().encode(references), forKey: entriesKey)
     }
 
+    private func configurationKey(_ id: UUID) -> String { "midiConfiguration." + id.uuidString }
+
+    func apply(_ settings: MIDIConfiguration, to soundFont: SoundFont) throws {
+        guard let selected, bank === soundFont else {
+            throw NeiroError.invalidMapping("設定を変更する音源を選択し直してください。")
+        }
+        try settings.validate(for: soundFont)
+        let data = try JSONEncoder().encode(settings)
+        stop()
+        defaults.set(data, forKey: configurationKey(selected))
+        configuration = settings
+    }
+
     func remove() {
         guard let selected else { return }
+        defaults.removeObject(forKey: configurationKey(selected))
         references.removeAll { $0.id == selected }
         save()
         select(references.first?.id)
@@ -79,6 +95,7 @@ import UniformTypeIdentifiers
         loadBank?.cancel()
         stop()
         bank = nil
+        configuration = MIDIConfiguration()
         selected = id
         defaults.set(id?.uuidString, forKey: selectionKey)
         loading = false
@@ -98,6 +115,11 @@ import UniformTypeIdentifiers
                     save()
                 }
                 bank = file
+                if let data = defaults.data(forKey: configurationKey(ref.id)) {
+                    let options = try JSONDecoder().decode(MIDIConfiguration.self, from: data)
+                    try options.validate(for: file)
+                    configuration = options
+                }
             } catch {
                 if !Task.isCancelled { self.error = "\(ref.filename)\n\(error.localizedDescription)" }
             }
@@ -139,7 +161,12 @@ import UniformTypeIdentifiers
     }
 
     func audition(_ preset: SoundFont.Preset) {
-        let keys: [UInt8] = preset.bank == 128 ? [36, 42, 38, 46] : [60, 64, 67, 72]
+        let keys: [UInt8]
+        switch preset.bank {
+        case 128, 127 << 7: keys = [36, 42, 38, 46]
+        case 126 where preset.name.contains("SFX"), 126 << 7: keys = [36, 52, 68, 69]
+        default: keys = [60, 64, 67, 72]
+        }
         var events: [MIDIFile.Event] = []
         for (i, key) in keys.enumerated() {
             let time = Double(i) * 0.26
@@ -153,11 +180,13 @@ import UniformTypeIdentifiers
     private func play(_ file: MIDIFile, preset: SoundFont.Preset?) {
         guard let bank else { return }
         stop()
+        let settings = preset == nil ? configuration : MIDIConfiguration()
         previewing = preset != nil
         playback = Task {
             do {
                 try Task.checkCancellation()
-                try await player.play(file, soundFont: bank, preset: preset, tail: preset == nil ? songTail : 0.8)
+                try await player.play(file, soundFont: bank, preset: preset,
+                                      tail: preset == nil ? songTail : 0.8, configuration: settings)
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }

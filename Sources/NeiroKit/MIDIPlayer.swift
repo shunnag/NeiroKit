@@ -33,8 +33,15 @@ public final class MIDIPlayer: ObservableObject {
     /// A preset is useful for auditions. MIDI program changes still take effect.
     public func play(_ file: MIDIFile, soundFont: SoundFont, preset: SoundFont.Preset? = nil,
                      tail: TimeInterval = 2, polyphony: Int = 256) async throws {
+        try await play(file, soundFont: soundFont, preset: preset, tail: tail, polyphony: polyphony,
+                       configuration: MIDIConfiguration())
+    }
+
+    public func play(_ file: MIDIFile, soundFont: SoundFont, preset: SoundFont.Preset? = nil,
+                     tail: TimeInterval = 2, polyphony: Int = 256,
+                     configuration: MIDIConfiguration) async throws {
         let renderer = try MIDIRenderer(file: file, soundFont: soundFont, sampleRate: Int(format.sampleRate),
-                                        polyphony: polyphony, tail: tail)
+                                        polyphony: polyphony, tail: tail, configuration: configuration)
         if let preset, !renderer.synthesizer.select(bank: preset.bank, program: preset.program) {
             throw NeiroError.invalidSoundFont("Preset unavailable.")
         }

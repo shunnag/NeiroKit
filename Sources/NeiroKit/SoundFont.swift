@@ -5,12 +5,14 @@ internal import NeiroCore
 public enum NeiroError: Error, LocalizedError, Sendable {
     case invalidSoundFont(String)
     case invalidConfiguration
+    case invalidMapping(String)
     case invalidMIDI(String)
     case output(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidSoundFont(let detail): "SoundFont: \(detail)"
+        case .invalidMapping(let detail): "MIDI map: \(detail)"
         case .invalidConfiguration: "Expected 8,000–384,000 Hz and 1–1,024 voices."
         case .invalidMIDI(let detail): "MIDI: \(detail)"
         case .output(let detail): "Audio: \(detail)"

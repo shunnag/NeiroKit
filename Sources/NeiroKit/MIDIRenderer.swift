@@ -10,6 +10,8 @@ public final class MIDIRenderer {
     public var isFinished: Bool { position == totalFrames }
     private let endOfTrack: Int
     private let eventFrames: [Int]
+    /// File-specific port labels. Standard port IDs 0 and 1 map to A and B.
+    public let ports: [UInt8: MIDIPort]
     private var index = 0
     private var released = false
 
@@ -17,12 +19,23 @@ public final class MIDIRenderer {
                 polyphony: Int = 256, tail: TimeInterval = 2) throws {
         synthesizer = try Synthesizer(soundFont: soundFont, sampleRate: sampleRate, polyphony: polyphony)
         self.file = file
+        let ids = Set(file.events.lazy.map(\.port)).sorted()
+        guard ids.count <= 2 else { throw NeiroError.invalidMIDI("At most two MIDI ports are supported.") }
+        if ids == [1] { ports = [1: .b] }
+        else { ports = Dictionary(uniqueKeysWithValues: zip(ids, [MIDIPort.a, .b])) }
         let rate = Double(sampleRate)
         guard tail >= 0, let total = Int(exactly: ((file.duration + tail) * rate).rounded()),
               total <= Int.max / 2 else { throw NeiroError.invalidMIDI("Duration out of range.") }
         endOfTrack = Int((file.duration * rate).rounded())
         totalFrames = total
         eventFrames = file.events.map { Int(($0.time * rate).rounded()) }
+    }
+
+    public convenience init(file: MIDIFile, soundFont: SoundFont, sampleRate: Int = 48_000,
+                            polyphony: Int = 256, tail: TimeInterval = 2,
+                            configuration: MIDIConfiguration) throws {
+        try self.init(file: file, soundFont: soundFont, sampleRate: sampleRate, polyphony: polyphony, tail: tail)
+        try synthesizer.configure(configuration)
     }
 
     public func rewind() {
@@ -34,7 +47,8 @@ public final class MIDIRenderer {
 
     private func dispatchEvents() {
         while index < eventFrames.count && eventFrames[index] <= position {
-            synthesizer.send(file.events[index].bytes)
+            let event = file.events[index]
+            synthesizer.send(event.bytes, port: ports[event.port]!)
             index += 1
         }
         if !released && position >= endOfTrack {

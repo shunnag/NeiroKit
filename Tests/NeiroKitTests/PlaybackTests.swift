@@ -42,6 +42,15 @@ func nativeExternalPlayback() async throws {
     try await player.play(file, soundFont: bank, tail: 0.1)
     #expect(player.state == .finished)
     #expect(abs(player.currentTime - 2.1) < 0.001)
+    let switched = try MIDIFile(events: [
+        .init(time: 0, bytes: Wire.gsReset + Wire.select(8, 1, 3) + [0x90, 60, 100]),
+        .init(time: 0.2, bytes: Wire.xgOn),
+        .init(time: 0.2, bytes: Wire.select(0, 64, 33) + [0x90, 48, 100], port: 1),
+        .init(time: 0.3, bytes: [0x99, 38, 100])
+    ], duration: 0.4)
+    try await player.play(switched, soundFont: bank, tail: 0.1, configuration: .init(profile: .sc88Pro))
+    #expect(player.state == .finished)
+    #expect(abs(player.currentTime - 0.5) < 0.001)
 }
 
 @MainActor

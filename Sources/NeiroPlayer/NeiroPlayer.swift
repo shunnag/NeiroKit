@@ -28,6 +28,7 @@ struct NeiroPlayerApp: App {
 private struct PlayerView: View {
     @ObservedObject var library: Library
     @State private var dropping = false
+    @State private var showSettings = false
 
     var body: some View {
         NavigationSplitView {
@@ -82,12 +83,27 @@ private struct PlayerView: View {
                 Transport(library: library, player: library.player)
             }
             .toolbar {
+                Button { showSettings = true } label: {
+                    Label(library.configuration.profile.title, systemImage: "slider.horizontal.3")
+                        .labelStyle(.titleAndIcon)
+                }
+                .disabled(library.bank == nil)
+                .help("MIDI 音色設定（音源ごとに保存）")
+                .accessibilityLabel("MIDI 音色設定")
                 Button { library.chooseFiles(banks: false) } label: {
                     Label("MIDI を開く…", systemImage: "music.note.list")
                 }
                 .help("MIDI ファイルを開く（⌘O）")
             }
         }
+        .sheet(isPresented: $showSettings) {
+            if let bank = library.bank {
+                MIDISettings(bank: bank, settings: library.configuration, audition: library.audition) { config in
+                    try library.apply(config, to: bank)
+                }
+            }
+        }
+        .onChange(of: library.selected) { _ in showSettings = false }
         .dropDestination(for: URL.self) { urls, _ in
             library.open(urls)
             return !urls.isEmpty

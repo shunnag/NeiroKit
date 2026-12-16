@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+internal import NeiroCore
+
+/// Initial interpretation for a stream without a mode message. A GS Reset
+/// selects the preferred GS model (SC-88Pro by default). GM and XG System On
+/// switch to their respective modes regardless of the initial profile.
+public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
+    case automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg
+}
+
+/// Melodic variation and percussion programs occupy separate namespaces.
+public enum MIDIToneKind: String, CaseIterable, Codable, Sendable {
+    case melodic, drum, sfx, sfxKit
+}
+
+/// How the last request was resolved, independent of the PCM that it produces.
+public enum MIDIResolution: String, CaseIterable, Sendable {
+    case exact, rule, alias, fallback, retained, silent, direct
+}
+
+/// Why the original request could not be used directly. An unknown program
+/// is absent from the device map. A missing preset is absent from this SF2.
+public enum MIDISubstitutionReason: String, CaseIterable, Sendable {
+    case unknownProgram, unknownBank, missingPreset, conflictingPreset, unusedMSB, drumBank
+}
+
+public enum MIDIPort: UInt8, CaseIterable, Sendable {
+    case a = 0, b = 1
+}
+
+public struct SoundFontAddress: Hashable, Codable, Sendable {
+    public let bank: UInt16
+    public let program: UInt16
+    public init(bank: UInt16, program: UInt16) {
+        self.bank = bank
+        self.program = program
+    }
+}
+
+/// A rule for the effective map after decoding bank select. A nil destination
+/// intentionally silences the address (JSON must contain "target": null).
+public struct MIDIMapping: Equatable, Codable, Sendable {
+    public let map: MIDIProfile
+    public let kind: MIDIToneKind
+    public let variation: UInt8
+    public let program: UInt8
+    public let target: SoundFontAddress?
+
+    public init(map: MIDIProfile, kind: MIDIToneKind = .melodic, variation: UInt8 = 0,
+                program: UInt8, target: SoundFontAddress?) {
+        self.map = map
+        self.kind = kind
+        self.variation = variation
+        self.program = program
+        self.target = target
+    }
+
+    private enum CodingKeys: String, CodingKey { case map, kind, variation, program, target }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        map = try c.decode(MIDIProfile.self, forKey: .map)
+        kind = try c.decodeIfPresent(MIDIToneKind.self, forKey: .kind) ?? .melodic
+        variation = try c.decodeIfPresent(UInt8.self, forKey: .variation) ?? 0
+        program = try c.decode(UInt8.self, forKey: .program)
+        target = try c.decode(SoundFontAddress?.self, forKey: .target)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(map, forKey: .map)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(variation, forKey: .variation)
+        try c.encode(program, forKey: .program)
+        try c.encode(target, forKey: .target)
+    }
+}
+
+public struct MIDIConfiguration: Equatable, Codable, Sendable {
+    public var profile: MIDIProfile
+    /// Zero through fifteen, corresponding to SysEx device bytes 10h through 1Fh.
+    public var deviceNumber: UInt8
+    public var mappings: [MIDIMapping]
+
+    public init(profile: MIDIProfile = .automatic, deviceNumber: UInt8 = 0, mappings: [MIDIMapping] = []) {
+        self.profile = profile
+        self.deviceNumber = deviceNumber
+        self.mappings = mappings
+    }
+
+    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        profile = try c.decodeIfPresent(MIDIProfile.self, forKey: .profile) ?? .automatic
+        deviceNumber = try c.decodeIfPresent(UInt8.self, forKey: .deviceNumber) ?? 0
+        mappings = try c.decodeIfPresent([MIDIMapping].self, forKey: .mappings) ?? []
+    }
+
+    public init(contentsOf url: URL) throws {
+        guard url.isFileURL else { throw NeiroError.invalidMapping("Choose a local JSON file.") }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        self = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+
+    /// Check for duplicate requests, malformed addresses and missing SF2 targets.
+    public func validate(for soundFont: SoundFont) throws {
+        guard deviceNumber < 16, mappings.count <= 65_536 else {
+            throw NeiroError.invalidMapping("Expected a device number in 0...15 and up to 65,536 rules.")
+        }
+        if mappings.isEmpty { return }
+        let available = Set(soundFont.presets.map { SoundFontAddress(bank: $0.bank, program: $0.program) })
+        var seen = Set<UInt32>()
+        for (i, rule) in mappings.enumerated() {
+            let isKit = rule.kind == .drum || rule.kind == .sfxKit
+            let isEffect = rule.kind == .sfx || rule.kind == .sfxKit
+            guard rule.variation < 128, rule.program < 128,
+                  !isEffect || rule.map == .xg,
+                  !(isKit || rule.map == .gm) || rule.variation == 0 else {
+                throw NeiroError.invalidMapping("Invalid MIDI address in rule \(i + 1).")
+            }
+            let key = UInt32(rule.map.code) << 24 | UInt32(rule.kind.code) << 16 |
+                      UInt32(rule.variation) << 8 | UInt32(rule.program)
+            guard seen.insert(key).inserted else {
+                throw NeiroError.invalidMapping("Duplicate MIDI address in rule \(i + 1).")
+            }
+            if let target = rule.target, !available.contains(target) {
+                throw NeiroError.invalidMapping("Rule \(i + 1) requires SF2 \(target.bank):\(target.program).")
+            }
+        }
+    }
+
+    func install(on handle: OpaquePointer, soundFont: SoundFont) throws {
+        try validate(for: soundFont)
+        let rules = mappings.map {
+            NeiroMappingRule(map: $0.map.code, kind: $0.kind.code, variation: $0.variation,
+                             program: $0.program, bank: $0.target?.bank ?? 0,
+                             preset: $0.target?.program ?? 0, silent: $0.target == nil ? 1 : 0)
+        }
+        let result = rules.withUnsafeBufferPointer {
+            neiro_synth_configure(handle, UInt32(profile.code), UInt32(deviceNumber), $0.baseAddress, $0.count)
+        }
+        guard result != 0 else { throw NeiroError.invalidMapping("Could not install MIDI mappings.") }
+    }
+}
+
+public struct MIDIToneSelection: Equatable, Sendable {
+    public let map: MIDIProfile
+    public let kind: MIDIToneKind
+    public let msb: UInt8
+    public let lsb: UInt8
+    public let program: UInt8
+    public let resolution: MIDIResolution
+    public let reason: MIDISubstitutionReason?
+    public let target: SoundFontAddress?
+
+    init?(_ s: NeiroSelection) {
+        guard let map = MIDIProfile(code: s.map), let kind = MIDIToneKind(code: s.kind),
+              let resolution = MIDIResolution(code: s.resolution) else { return nil }
+        self.map = map
+        self.kind = kind
+        msb = s.msb
+        lsb = s.lsb
+        program = s.program
+        self.resolution = resolution
+        reason = s.reason == 0 ? nil : MIDISubstitutionReason(code: s.reason - 1)
+        target = s.has_preset == 0 ? nil : SoundFontAddress(bank: s.bank, program: s.preset)
+    }
+}
+
+// Declaration order matches the stable C identifiers in NeiroCore.h.
+private protocol CoreCode: CaseIterable, Equatable where AllCases == [Self] {}
+extension MIDIProfile: CoreCode {}
+extension MIDIToneKind: CoreCode {}
+extension MIDIResolution: CoreCode {}
+extension MIDISubstitutionReason: CoreCode {}
+private extension CoreCode {
+    var code: UInt8 { UInt8(Self.allCases.firstIndex(of: self)!) }
+    init?(code: UInt8) {
+        let cases = Self.allCases
+        guard Int(code) < cases.count else { return nil }
+        self = cases[Int(code)]
+    }
+}

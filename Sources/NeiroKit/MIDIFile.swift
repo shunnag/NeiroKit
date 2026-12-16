@@ -6,8 +6,15 @@ public struct MIDIFile: Sendable {
     public struct Event: Sendable, Equatable {
         public let time: TimeInterval
         public let bytes: [UInt8]
+        /// SMF MIDI Port (FF 21) in effect on this track, or zero when absent.
+        public let port: UInt8
 
         public init(time: TimeInterval, bytes: [UInt8]) {
+            self.init(time: time, bytes: bytes, port: 0)
+        }
+
+        public init(time: TimeInterval, bytes: [UInt8], port: UInt8) {
+            self.port = port
             self.time = time
             self.bytes = bytes
         }
@@ -74,7 +81,7 @@ public struct MIDIFile: Sendable {
                 anchorTick = e.tick
                 tempo = us
             } else {
-                events.append(Event(time: time, bytes: e.bytes))
+                events.append(Event(time: time, bytes: e.bytes, port: e.port))
             }
         }
         self.events = events
@@ -112,6 +119,7 @@ private struct TickEvent {
     let tick: UInt64
     var tempo: Int?
     var bytes: [UInt8] = []
+    var port: UInt8 = 0
 }
 
 private struct Reader {
@@ -159,6 +167,7 @@ private struct Reader {
     mutating func events(into out: inout [TickEvent]) throws -> UInt64 {
         var tick: UInt64 = 0
         var running: UInt8?
+        var port: UInt8 = 0
         while cursor < data.endIndex {
             let (sum, overflow) = tick.addingReportingOverflow(UInt64(try variable()))
             guard !overflow else { throw NeiroError.invalidMIDI("Time overflow.") }
@@ -177,6 +186,9 @@ private struct Reader {
                 if type == 0x2f {
                     guard length == 0 else { throw NeiroError.invalidMIDI("Invalid End of Track.") }
                     return tick
+                } else if type == 0x21 {
+                    guard length == 1 else { throw NeiroError.invalidMIDI("Invalid MIDI port length.") }
+                    port = try byte()
                 } else if type == 0x51 {
                     guard length == 3 else { throw NeiroError.invalidMIDI("Invalid tempo length.") }
                     let tempo = try integer(3)
@@ -192,7 +204,7 @@ private struct Reader {
                 // goes onto the MIDI wire, including its final F7 if present.
                 var bytes: [UInt8] = status == 0xf0 ? [status] : []
                 bytes.append(contentsOf: contents)
-                out.append(TickEvent(tick: tick, bytes: bytes))
+                out.append(TickEvent(tick: tick, bytes: bytes, port: port))
             case 0x80...0xef:
                 let n = (status & 0xe0) == 0xc0 ? 1 : 2
                 var bytes = [status]
@@ -201,7 +213,7 @@ private struct Reader {
                     guard value < 128 else { throw NeiroError.invalidMIDI("Invalid channel data byte.") }
                     bytes.append(value)
                 }
-                out.append(TickEvent(tick: tick, bytes: bytes))
+                out.append(TickEvent(tick: tick, bytes: bytes, port: port))
             default: throw NeiroError.invalidMIDI("Unsupported event status.")
             }
         }
