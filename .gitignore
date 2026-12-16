@@ -1,0 +1,18 @@
+.build/
+.swiftpm/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
+/Local/
+# Never commit a user's bank, input music, archives, or audition renders.
+*.[sS][fF][23]
+*.[sS][fF][zZ]
+*.[dD][lL][sS]
+*.[mM][iI][dD]
+*.[mM][iI][dD][iI]
+*.[wW][aA][vV]
+*.[aA][iI][fF]*
+*.[cC][aA][fF]
+*.7[zZ]
+*.[zZ][iI][pP]
