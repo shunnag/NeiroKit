@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import NeiroKit
+import Testing
+
+/// Uses a real output device but leaves the node muted. Run on a Mac with
+/// NEIRO_AUDIO_TEST=1 to exercise device scheduling, pause and cancellation.
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1"))
+func nativePlayback() async throws {
+    let bank = try Fixture.bank()
+    let song = try MIDIFile(data: Fixture.song)
+    let player = MIDIPlayer()
+    player.volume = 0
+    let task = Task { try await player.play(song, soundFont: bank, tail: 0) }
+    try await Task.sleep(for: .milliseconds(180))
+    #expect(player.state == .playing)
+    player.pause()
+    #expect(player.state == .paused)
+    try await Task.sleep(for: .milliseconds(120))
+    player.resume()
+    try await Task.sleep(for: .milliseconds(230))
+    #expect(player.currentTime > 0 && player.currentTime < 2)
+    player.stop()
+    try await task.value
+    #expect(player.state == .stopped)
+    let short = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 69, 100])], duration: 0.16)
+    try await player.play(short, soundFont: bank, tail: 0.04)
+    #expect(player.state == .finished)
+    #expect(abs(player.currentTime - 0.2) < 0.0001)
+}
