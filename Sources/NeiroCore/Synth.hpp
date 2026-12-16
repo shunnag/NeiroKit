@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Bank.hpp"
+#include "Resampler.hpp"
 #include <algorithm>
 #include <cmath>
 
@@ -54,7 +55,7 @@ struct Filter {
 };
 
 struct LFO {
-    double phase = 0, speed = 0;
+    double speed = 0;
     int delayFrames = 0;
     void setup(double rate, float delay, float frequency);
     float value(uint64_t frame) const;
@@ -65,12 +66,13 @@ struct Voice {
     const Preset *preset = nullptr;
     uint64_t note = 0, age = 0;
     int channel = 0, key = 0, pitchKey = 0, velocity = 0;
-    bool pressed = false, sostenuto = false, dirtied = false;
+    bool pressed = false, sostenuto = false, dirtied = false, wrapped = false;
     double position = 0, stride = 1, cents = 0;
     float left = 0, right = 0, gain = 0, modGain = 1, reverbSend = 0, chorusSend = 0;
     float cutoff = 0, q = 0, filterLFO = 0, filterEnv = 0;
     float pitchEnv = 0, pitchVibrato = 0, pitchLFO = 0, volumeLFO = 0;
     Envelope volume, modulation;
+    Resampler resampler;
     Filter filter;
     LFO vibrato, lfo;
 

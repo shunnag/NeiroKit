@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+#include "Resampler.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <simd/simd.h>
+
+namespace neiro {
+
+Resampler::Table::Table() {
+    constexpr double pi = 3.14159265358979323846;
+    constexpr double radius = taps / 2;
+    for (int b = 0; b < bands; ++b) {
+        double cutoff = double(b + 1) / bands;
+        for (int p = 0; p <= phases; ++p) {
+            Kernel &kernel = data[b][p];
+            double total = 0;
+            for (int k = 0; k < taps; ++k) {
+                double x = k - (radius - 1) - double(p) / phases;
+                double a = pi * x / radius;
+                double window = 0.42 + 0.5 * std::cos(a) + 0.08 * std::cos(2 * a);
+                double value = x == 0 ? cutoff : std::sin(pi * x * cutoff) / (pi * x);
+                kernel[k] = float(value * window);
+                total += kernel[k];
+            }
+            // Keep constants constant across fractional phases and pitch bands.
+            for (float &value : kernel) value = float(value / total);
+        }
+    }
+}
+
+const Resampler::Table &Resampler::table() {
+    static const Table shared;
+    return shared;
+}
+
+void Resampler::setStride(double step) {
+    int index = std::max(1, int(bands / std::max(step, 1.0))) - 1;
+    band = &table().data[index];
+}
+
+float Resampler::sample(const Bank &bank, const Region &r, double position,
+                        bool loop, bool wrapped) const {
+    int64_t center = int64_t(position);
+    int phase = int((position - center) * phases + 0.5);
+    const auto &weights = (*band)[phase];
+    int64_t first = center - (taps / 2 - 1);
+    float result = 0;
+    if (first >= (wrapped ? r.loopBegin : r.begin) &&
+        first + taps <= (loop ? r.loopEnd : r.end)) {
+        // Both macOS architectures are little endian. Copying four sample
+        // points into a vector also supports unaligned RIFF chunk addresses.
+        static_assert(taps % 4 == 0);
+        simd_float4 sum = 0;
+        for (int k = 0; k < taps; k += 4) {
+            simd_short4 hi;
+            simd_float4 coeff;
+            std::memcpy(&hi, bank.high + 2 * (first + k), sizeof hi);
+            std::memcpy(&coeff, weights.data() + k, sizeof coeff);
+            simd_float4 pcm = __builtin_convertvector(hi, simd_float4);
+            if (bank.low) {
+                simd_uchar4 lo;
+                std::memcpy(&lo, bank.low + first + k, sizeof lo);
+                pcm += __builtin_convertvector(lo, simd_float4) * (1.f / 256.f);
+            }
+            sum += coeff * pcm;
+        }
+        return simd_reduce_add(sum) * (1.f / 32768.f);
+    }
+    // Future taps can wrap on the first pass. Past taps must preserve the
+    // original attack until the playhead has actually crossed loopEnd.
+    int64_t length = int64_t(r.loopEnd) - r.loopBegin;
+    for (int k = 0; k < taps; ++k) {
+        int64_t j = first + k;
+        if (loop && j >= r.loopEnd) j = r.loopBegin + (j - r.loopBegin) % length;
+        else if (wrapped && j < r.loopBegin) j = int64_t(r.loopEnd) - 1 - (int64_t(r.loopBegin) - 1 - j) % length;
+        if (j >= r.begin && j < r.end) result += weights[k] * bank.sample(j);
+    }
+    return result;
+}
+} // namespace neiro

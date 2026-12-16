@@ -42,7 +42,7 @@ enum Fixture {
     static let high = Patch(name: "Octave", bank: 0, program: 1, zones: [Zone(generators: [(51, 12), (41, 0)])])
     static let drum = Patch(name: "Test Drum", bank: 128, program: 0, zones: [Zone(generators: [(41, 0)])])
 
-    static func sf2(depth: Int = 16, patches: [Patch] = [piano, high, drum],
+    static func sf2(depth: Int = 16, cycles: Int = 1, patches: [Patch] = [piano, high, drum],
                     zones: [Zone] = [Zone(generators: base + [(53, 0)])]) -> Data {
         var info = Data("INFO".utf8)
         info.append(.chunk("ifil", Data([2, 0, 4, 0])))
@@ -53,7 +53,7 @@ enum Fixture {
         for n in 1...2 {
             let start = smpl.count / 2
             for i in 0..<100 {
-                let x = sin(2 * Double.pi * Double(n * i) / 100.0)
+                let x = sin(2 * Double.pi * Double(n * i * cycles) / 100.0)
                 smpl.le(Int16((x * 24000).rounded()))
                 sm24.append(UInt8(i + 10))
             }

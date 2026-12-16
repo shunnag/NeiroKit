@@ -6,6 +6,7 @@ using namespace neiro;
 
 NeiroSynth::NeiroSynth(const NeiroBank &source, double sampleRate, unsigned polyphony)
     : bank(source.data), rate(sampleRate), voices(polyphony), effects(rate) {
+    Resampler::prepare();
     reset();
 }
 

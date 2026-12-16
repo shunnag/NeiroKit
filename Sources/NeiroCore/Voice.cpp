@@ -90,6 +90,7 @@ void Voice::control(double rate, float env) {
     float mod = lfo.value(age);
     double pitch = cents + pitchVibrato * vibrato.value(age) + pitchLFO * mod + pitchEnv * env;
     stride = (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
+    resampler.setStride(stride);
     modGain = volumeLFO ? std::pow(10.f, std::clamp(mod * volumeLFO, -960.f, 120.f) / 200.f) : 1;
     filter.configure(rate, cutoff + filterEnv * env + filterLFO * mod, q);
     dirtied = false;
@@ -98,8 +99,8 @@ void Voice::control(double rate, float env) {
 float Voice::next(const Bank &bank, double rate) {
     float amplitude = volume.next();
     if (volume.stage == Envelope::done) { region = nullptr; return 0; }
-    if (volume.stage == Envelope::delay) return 0;
     float env = modulation.next();
+    if (volume.stage == Envelope::delay) { ++age; return 0; }
     // Anchor control updates to the voice clock, independent of host buffer size.
     if (dirtied || (age & 15) == 0) control(rate, env);
     ++age;
@@ -107,14 +108,12 @@ float Voice::next(const Bank &bank, double rate) {
     int mode = r.gen[modes] & 3;
     bool loop = mode == 1 || (mode == 3 && !releasing());
     if (loop && position >= r.loopEnd) {
+        wrapped = true;
         double length = r.loopEnd - r.loopBegin;
         position = r.loopBegin + std::fmod(position - r.loopBegin, length);
     }
     if (position >= r.end) { region = nullptr; return 0; }
-    uint32_t i = static_cast<uint32_t>(position);
-    uint32_t j = (loop && i + 1 == r.loopEnd) ? r.loopBegin : i + 1;
-    float a = bank.sample(i), b = j < r.end ? bank.sample(j) : 0.f;
-    float sample = a + (b - a) * float(position - i);
+    float sample = resampler.sample(bank, r, position, loop, wrapped);
     position += stride;
     return filter.process(sample) * gain * amplitude * modGain;
 }
