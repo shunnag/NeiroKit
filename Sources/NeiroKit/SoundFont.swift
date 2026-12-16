@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
-import NeiroCore
+internal import NeiroCore
 
 public enum NeiroError: Error, LocalizedError, Sendable {
     case invalidSoundFont(String)

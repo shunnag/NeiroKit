@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import NeiroCore
+internal import NeiroCore
 
 /// A synchronous MIDI 1.0 stream and stereo PCM renderer. Use one serial owner
 /// per instance. Create separate instances for independent MIDI ports.
