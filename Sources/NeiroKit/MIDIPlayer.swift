@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 import AVFAudio
+import Combine
 import Foundation
 
 /// Native playback using a bounded queue of already-rendered audio.
 /// The audio device never runs the SF2 parser or reads the mapped sample pool.
 @MainActor
-public final class MIDIPlayer {
+public final class MIDIPlayer: ObservableObject {
     public enum State: Equatable, Sendable { case stopped, playing, paused, finished }
 
-    public private(set) var state = State.stopped
-    public private(set) var duration: TimeInterval = 0
-    public private(set) var currentTime: TimeInterval = 0
+    @Published public private(set) var state = State.stopped
+    @Published public private(set) var duration: TimeInterval = 0
+    @Published public private(set) var currentTime: TimeInterval = 0
     public var volume: Float {
         get { node.volume }
         set { node.volume = newValue.isFinite ? min(1, max(0, newValue)) : 0 }
