@@ -6,7 +6,10 @@ namespace {
 constexpr size_t blockSize = 64;
 }
 
-void NeiroSynth::render(float *pcm, size_t frames) {
+// All destinations use the same voice, effects and timing path. Stride is 1
+// for separate channels and 2 for adjacent samples in an interleaved buffer.
+template<size_t stride, bool add>
+void NeiroSynth::render(float *outL, float *outR, size_t frames) {
     struct Mix {
         float left[blockSize]{}, right[blockSize]{};
         float insertL[blockSize]{}, insertR[blockSize]{};
@@ -30,7 +33,6 @@ void NeiroSynth::render(float *pcm, size_t frames) {
                 m.delay[i] += sample * v.delaySend;
             }
         }
-        std::fill_n(pcm, count * 2, 0.f);
         for (unsigned b = 0; b <= unsigned(dual); ++b) {
             auto &m = mix[b];
             auto &module = modules[b];
@@ -40,12 +42,17 @@ void NeiroSynth::render(float *pcm, size_t frames) {
             for (size_t i = 0; i < count; ++i) {
                 module.effects.apply(m.room[i], m.chorus[i], m.delay[i], m.insertL[i], m.insertR[i],
                                      m.left[i], m.right[i]);
-                pcm[2 * i] += m.left[i] * left;
-                pcm[2 * i + 1] += m.right[i] * right;
+                auto &l = outL[stride * i];
+                auto &r = outR[stride * i];
+                l = (add || b ? l : 0.f) + m.left[i] * left;
+                r = (add || b ? r : 0.f) + m.right[i] * right;
             }
         }
         frames -= count;
-        pcm += 2 * count;
+        if (frames) {
+            outL += stride * count;
+            outR += stride * count;
+        }
     }
 }
 
@@ -78,14 +85,23 @@ void neiro_synth_release_notes(NeiroSynth *synth) {
     if (synth) for (unsigned i = 0; i < synth->channels.size(); ++i) synth->release(i, true);
 }
 void neiro_synth_render(NeiroSynth *synth, float *pcm, size_t frames) {
-    if (synth && pcm) synth->render(pcm, frames);
+    if (synth && pcm && frames) synth->render<2, false>(pcm, pcm + 1, frames);
+}
+void neiro_synth_render_planar(NeiroSynth *synth, float *left, float *right, size_t frames) {
+    if (synth && left && right) synth->render<1, false>(left, right, frames);
+}
+void neiro_synth_mix_f32(NeiroSynth *synth, float *pcm, size_t frames) {
+    if (synth && pcm && frames) synth->render<2, true>(pcm, pcm + 1, frames);
+}
+void neiro_synth_mix_planar(NeiroSynth *synth, float *left, float *right, size_t frames) {
+    if (synth && left && right) synth->render<1, true>(left, right, frames);
 }
 void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *pcm, size_t frames) {
     if (!synth || !pcm) return;
     float block[blockSize * 2];
     while (frames) {
         size_t n = std::min(frames, blockSize);
-        synth->render(block, n);
+        synth->render<2, false>(block, block + 1, n);
         for (size_t i = 0; i < 2 * n; ++i) {
             double value = std::round(block[i] * 32768.) + pcm[i];
             pcm[i] = int32_t(std::clamp(value, double(INT32_MIN), double(INT32_MAX)));

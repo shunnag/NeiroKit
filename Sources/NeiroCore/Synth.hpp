@@ -180,5 +180,6 @@ struct NeiroSynth {
     void xgMessage(unsigned port, unsigned high, unsigned mid, unsigned low,
                    const uint8_t *data, size_t length);
     void write(unsigned port, uint8_t byte);
-    void render(float *pcm, size_t frames);
+    template<size_t stride, bool add>
+    void render(float *left, float *right, size_t frames);
 };

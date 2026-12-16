@@ -63,19 +63,36 @@ public final class MIDIRenderer {
     public func render(into buffer: UnsafeMutableBufferPointer<Float>) -> Int {
         precondition(buffer.count.isMultiple(of: 2), "A stereo frame needs two samples")
         let requested = buffer.count / 2
+        let done = render(frames: requested) { range in
+            let samples = (range.lowerBound * 2)..<(range.upperBound * 2)
+            synthesizer.render(into: .init(rebasing: buffer[samples]))
+        }
+        for i in (2 * done)..<buffer.count { buffer[i] = 0 }
+        return done
+    }
+
+    /// Renders separate, non-overlapping channels with the same event timing
+    /// and end-of-song silence as interleaved rendering.
+    @discardableResult
+    public func render(left: UnsafeMutableBufferPointer<Float>, right: UnsafeMutableBufferPointer<Float>) -> Int {
+        precondition(left.count == right.count, "Stereo channels need equal lengths")
+        let done = render(frames: left.count) { range in
+            synthesizer.render(left: .init(rebasing: left[range]), right: .init(rebasing: right[range]))
+        }
+        for i in done..<left.count { left[i] = 0; right[i] = 0 }
+        return done
+    }
+
+    private func render(frames requested: Int, write: (Range<Int>) -> Void) -> Int {
         var done = 0
         dispatchEvents()
         while done < requested && position < totalFrames {
             let next = index < eventFrames.count ? eventFrames[index] : (released ? totalFrames : endOfTrack)
             let n = min(requested - done, next - position)
-            let slice = UnsafeMutableBufferPointer(rebasing: buffer[2 * done..<2 * (done + n)])
-            synthesizer.render(into: slice)
+            write(done..<(done + n))
             position += n
             done += n
             dispatchEvents()
-        }
-        if done < requested {
-            for i in (2 * done)..<buffer.count { buffer[i] = 0 }
         }
         return done
     }

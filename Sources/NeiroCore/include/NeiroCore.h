@@ -89,11 +89,17 @@ void neiro_synth_send_port(NeiroSynth *synth, unsigned port, const uint8_t *byte
 int neiro_synth_select(NeiroSynth *synth, unsigned channel, unsigned bank, unsigned program);
 void neiro_synth_release_notes(NeiroSynth *synth);
 
-/* Render replaces 2 * frames floats. Mix adds to 2 * frames signed 32-bit
- * samples in the host's 16-bit PCM scale, preserving headroom for other chips.
- * Neither operation allocates. Samples may fault in from the mapped file.
- * Run on an emulation/producer thread, outside the hardware render callback. */
+/* Render replaces samples. Mix adds to an initialized destination. Interleaved
+ * stereo buffers hold 2 * frames samples in LR order. For planar stereo supply
+ * two non-overlapping buffers of frames samples each. Float output preserves
+ * headroom and may exceed +/-1. No heap allocations, but samples may fault in
+ * from the mapped file. Render ahead, outside the hardware audio callback.
+ * A null destination (including either missing plane) leaves time unchanged. */
 void neiro_synth_render(NeiroSynth *synth, float *interleaved, size_t frames);
+void neiro_synth_render_planar(NeiroSynth *synth, float *left, float *right, size_t frames);
+void neiro_synth_mix_f32(NeiroSynth *synth, float *interleaved, size_t frames);
+void neiro_synth_mix_planar(NeiroSynth *synth, float *left, float *right, size_t frames);
+/* Signed 32-bit accumulator, 16-bit PCM scale, saturating at INT32 limits. */
 void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *interleaved, size_t frames);
 
 #ifdef __cplusplus

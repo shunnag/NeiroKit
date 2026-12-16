@@ -76,7 +76,12 @@ public final class Synthesizer {
     }
 
     public func send(_ bytes: [UInt8], port: MIDIPort) {
-        bytes.withUnsafeBufferPointer { neiro_synth_send_port(handle, UInt32(port.rawValue), $0.baseAddress, $0.count) }
+        bytes.withUnsafeBufferPointer { send($0, port: port) }
+    }
+
+    /// Consumes the bytes synchronously, without retaining their storage.
+    public func send(_ bytes: UnsafeBufferPointer<UInt8>, port: MIDIPort = .a) {
+        neiro_synth_send_port(handle, UInt32(port.rawValue), bytes.baseAddress, bytes.count)
     }
 
     /// Replaces pairs of interleaved left/right samples. Floating-point samples
@@ -86,11 +91,29 @@ public final class Synthesizer {
         neiro_synth_render(handle, samples.baseAddress, samples.count / 2)
     }
 
+    /// Replaces two non-overlapping Float32 channels with one sample per frame.
+    public func render(left: UnsafeMutableBufferPointer<Float>, right: UnsafeMutableBufferPointer<Float>) {
+        precondition(left.count == right.count, "Stereo channels need equal lengths")
+        neiro_synth_render_planar(handle, left.baseAddress, right.baseAddress, left.count)
+    }
+
     public func render(frames: Int) -> [Float] {
         precondition(frames >= 0 && frames <= Int.max / 2)
         var result = [Float](repeating: 0, count: frames * 2)
         result.withUnsafeMutableBufferPointer { render(into: $0) }
         return result
+    }
+
+    /// Adds to an initialized interleaved Float32 mix without clipping.
+    public func mix(into samples: UnsafeMutableBufferPointer<Float>) {
+        precondition(samples.count.isMultiple(of: 2), "Stereo mixing needs complete frames")
+        neiro_synth_mix_f32(handle, samples.baseAddress, samples.count / 2)
+    }
+
+    /// Adds to two initialized, non-overlapping Float32 channels without clipping.
+    public func mix(left: UnsafeMutableBufferPointer<Float>, right: UnsafeMutableBufferPointer<Float>) {
+        precondition(left.count == right.count, "Stereo channels need equal lengths")
+        neiro_synth_mix_planar(handle, left.baseAddress, right.baseAddress, left.count)
     }
 
     /// Adds into a host mixer using signed 32-bit stereo and a 16-bit signal scale.

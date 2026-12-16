@@ -2,7 +2,7 @@
 import Foundation
 
 /// Final device/WAV output only. A shared gain preserves the stereo image on
-/// loud chords. No lookahead or delay is added to the emulator's raw PCM path.
+/// loud chords. Raw PCM rendering bypasses this stage.
 struct StereoLimiter {
     private var gain = 1.0
     private let recovery: Double

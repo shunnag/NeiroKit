@@ -49,7 +49,7 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
     float result = 0;
     if (first >= (wrapped ? r.loopBegin : r.begin) &&
         first + taps <= (loop ? r.loopEnd : r.end)) {
-        // Both macOS architectures are little endian. Copying four sample
+        // All supported architectures are little endian. Copying four sample
         // points into a vector also supports unaligned RIFF chunk addresses.
         static_assert(taps % 4 == 0);
         simd_float4 sum = 0;
