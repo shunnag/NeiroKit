@@ -38,8 +38,8 @@ cat > "$version/Resources/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>CFBundleShortVersionString</key><string>0.2.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
@@ -67,14 +67,25 @@ xcodebuild -create-xcframework -framework "$framework" -output "$work/NeiroKit.x
 slice=$(find "$work/NeiroKit.xcframework" -name NeiroKit.framework -type d -print -quit)
 search=$(dirname "$slice")
 cat > "$work/client.swift" <<'SWIFT'
+import Foundation
 import NeiroKit
-let song = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 60, 100])], duration: 1)
-precondition(song.events.count == 1)
+let song = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 60, 100], port: 1)], duration: 1)
+precondition(song.events.first?.port == MIDIPort.b.rawValue)
+let options = MIDIConfiguration(profile: .sc88Pro, mappings: [
+    .init(map: .xg, kind: .sfx, program: 2, target: nil)
+])
+let saved = try JSONEncoder().encode(options)
+let restored = try JSONDecoder().decode(MIDIConfiguration.self, from: saved)
+precondition(restored == options)
 SWIFT
 cat > "$work/client.c" <<'C'
 #include <NeiroKit/NeiroCore.h>
 int main(void) {
     char error[128] = {0};
+    NeiroSelection out = {0};
+    if (neiro_synth_configure(NULL, NEIRO_SC55, 0, NULL, 0)) return 1;
+    if (neiro_synth_selection(NULL, 16, &out)) return 1;
+    neiro_synth_write_port(NULL, 1, 0xff);
     return neiro_bank_open(NULL, error, sizeof error) != NULL || error[0] == 0;
 }
 C

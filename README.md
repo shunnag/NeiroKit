@@ -5,7 +5,7 @@
 
 **macOS 用の MIDI 再生フレームワークです。** MIDI ファイルの再生、外部 SoundFont 2 の音色選択、エミュレーターから受け取る MIDI バイト列のステレオ PCM 合成に対応します。
 
-[English guide](Docs/English.md) · [NP2A 接続例](Examples/NP2A/) · [C API](Sources/NeiroCore/include/NeiroCore.h)
+[English guide](Docs/English.md) · [GS・XG の音色設定](Docs/MIDI.md) · [NP2A 接続例](Examples/NP2A/) · [C API](Sources/NeiroCore/include/NeiroCore.h)
 
 MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。デバイスへの再生には macOS の AVAudioEngine を使います。サードパーティーのライブラリへの依存はありません。
 
@@ -24,20 +24,24 @@ open .build/NeiroPlayer.app
 
 1. **SoundFont を追加**（⇧⌘O）で 1 個以上の `.sf2` を選択します。`.7z` や `.zip` は先に展開してください。
 2. サイドバーで音源を選びます。名前、バンク番号、プログラム番号で音色を検索し、ダブルクリックで試聴できます。
-3. **MIDI を開く**（⌘O）で `.mid` または `.midi` を選び、スペースキーで再生・一時停止します。曲中の音色は MIDI のプログラムチェンジに従います。
+3. **MIDI 音色設定**（スライダーのボタン）で初期モードを選べます。初代 SC-55 向けの曲は「SC-55（初代）」、初期化メッセージのない XG 曲は「XG」を試してください。「追加」で特定の音色を試聴して差し替えられます。
+4. **MIDI を開く**（⌘O）で `.mid` または `.midi` を選び、スペースキーで再生・一時停止します。曲中の音色は MIDI のプログラムチェンジに従います。
 
-アプリはファイルへのブックマークと選択中の音源 ID を Mac に保存します。音源の切り替え時は再生を停止します。一覧から外しても元ファイルは残ります。音源を差し替えるときは、先に再生を止めて一覧から外してください。
+アプリはブックマーク、選択中の音源 ID、音源別の MIDI 設定を Mac に保存します。音源の切り替え時は再生を停止します。一覧から外すとその音源の設定が消え、元ファイルは残ります。音源を差し替えるときは、必要な設定を JSON に書き出し、再生を止めて一覧から外してください。
 
 ### コマンドライン
 
 ```sh
 swift run -c release neiro inspect "/path/to/bank.sf2"
 swift run -c release neiro probe   "/path/to/bank.sf2"
+swift run -c release neiro resolve "/path/to/bank.sf2" 0 64 33 --profile xg
 swift run -c release neiro play    "/path/to/bank.sf2" "/path/to/song.mid"
 swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/path/to/new.wav"
 ```
 
 `inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
+
+`resolve` は CC0、CC32、PC の順に 0〜127 を受け取り、実際の SF2 の番号と選択理由を表示します。`probe`、`resolve`、`play`、`render` には `--profile` と `--map` を指定できます。[GS・XG のマップと欠番処理](Docs/MIDI.md) と [JSON 設定例](Examples/Mappings/Custom.json) を参照してください。
 
 ## プロジェクトに追加する
 
@@ -46,7 +50,7 @@ swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/pat
 `Package.swift` の `dependencies` にパッケージを追加します。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.1.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.2.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -75,7 +79,8 @@ func play(songURL: URL, bankURL: URL) async throws {
     let bank = try SoundFont(url: bankURL)
     let song = try MIDIFile(contentsOf: songURL)
     let player = MIDIPlayer()
-    try await player.play(song, soundFont: bank)
+    let settings = MIDIConfiguration(profile: .automatic)
+    try await player.play(song, soundFont: bank, configuration: settings)
 }
 ```
 
@@ -136,11 +141,11 @@ void mix_audio(NeiroSynth *synth, int32_t *stereo, size_t frames) {
 
 | 項目 | 実装内容 |
 | --- | --- |
-| MIDI ファイル | SMF 形式 0・1、複数トラック、テンポ変更、PPQ・SMPTE、SysEx の継続 |
-| MIDI ストリーム | 16 チャンネル、バンク・音色選択、打楽器、ピッチベンド、RPN、音量、パン、エクスプレッション、サステイン、ソステヌート、アフタータッチ |
-| システムメッセージ | GM System On、GS Reset、XG System On、マスター音量などの一部 |
+| MIDI ファイル | SMF 形式 0・1、複数トラック、MIDI Port（FF 21）、テンポ変更、PPQ・SMPTE、SysEx の継続 |
+| MIDI ストリーム | A／B 各 16 チャンネル、32 パート、ピッチベンド、RPN・NRPN、ペダル、ポルタメント、アフタータッチ |
+| GM・GS・XG | モード変更、SC-55・SC-88・SC-88Pro・XG の音色選択、効果音、ドラムの共有とキー別編集、主要なマスター／パート設定、SF2 ごとの上書き |
 | SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
-| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ。既定 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
+| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、XG Variation のディレイ 4 種。既定 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
 | 出力 | AVAudioEngine、Float32 ステレオ、16 ビット相当の信号を加算する Int32 ミキサー、PCM WAV |
 
 SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2、外部 MIDI デバイスの列挙・入力には未対応です。音色は選択した SF2 に依存します。GS／XG の全パラメーター、機種ごとのエフェクトや音源ハードウェアの完全な再現は対象外です。

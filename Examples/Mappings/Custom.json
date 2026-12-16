@@ -1,0 +1,27 @@
+{
+  "profile": "sc88Pro",
+  "deviceNumber": 0,
+  "mappings": [
+    {
+      "map": "sc55Map",
+      "kind": "melodic",
+      "variation": 8,
+      "program": 3,
+      "target": { "bank": 0, "program": 3 }
+    },
+    {
+      "map": "xg",
+      "kind": "melodic",
+      "variation": 64,
+      "program": 33,
+      "target": { "bank": 0, "program": 33 }
+    },
+    {
+      "map": "xg",
+      "kind": "sfx",
+      "variation": 0,
+      "program": 2,
+      "target": null
+    }
+  ]
+}

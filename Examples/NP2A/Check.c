@@ -73,6 +73,36 @@ static int pull(unsigned batches) {
     return peak;
 }
 
+static void uart(const UINT8 *bytes, size_t count) {
+    for (size_t j = 0; j < count; ++j) mpu98ii_o0(mpu98.port, bytes[j]);
+}
+
+static void verify_maps(void) {
+    // One synth, one UART. Resets from the guest keep the host's policy.
+    const NeiroMappingRule mute = {
+        .map = NEIRO_XG, .kind = NEIRO_SFX, .program = 2, .silent = 1
+    };
+    assert(neiro_synth_configure(midi.synth, NEIRO_SC88, 0, &mute, 1));
+    const UINT8 xg[] = {0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7,
+                        0xb0, 0, 64, 32, 0, 0xc0, 2, 0x90, 60, 100};
+    uart(xg, sizeof xg);
+    NeiroSelection picked;
+    assert(neiro_synth_selection(midi.synth, 0, &picked));
+    assert(picked.map == NEIRO_XG && picked.kind == NEIRO_SFX);
+    assert(picked.resolution == NEIRO_RULE && !picked.has_preset && pull(2) == 0);
+    const UINT8 gs[] = {0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7};
+    uart(gs, sizeof gs);
+    assert(neiro_synth_selection(midi.synth, 0, &picked) && picked.map == NEIRO_SC88);
+    const UINT8 change[] = {0xb0, 0, 0, 32, 1, 0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
+    uart(change, sizeof change);
+    assert(neiro_synth_selection(midi.synth, 0, &picked) && picked.map == NEIRO_SC55_MAP);
+    assert(picked.has_preset && pull(48) > 0);
+    mpu98ii_midipanic();
+    assert(pull(2) == 0);
+    assert(neiro_synth_selection(midi.synth, 0, &picked) && picked.map == NEIRO_SC88);
+    puts("MPU-98II UART -> XG custom mute, GS reset, SC-55 map, host reset OK");
+}
+
 static void verify(unsigned rate, const NeiroBank *bank) {
     assert(sound_create(rate, 20) == SUCCESS);
     sound_changeclock();
@@ -97,7 +127,7 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         CPU_CLOCK += pccore.realclock / 400;
         UINT8 bytes[] = {0xf0, 0x7e, 0x7f, 0x09, 0x01, 0xf7,
                          0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
-        for (size_t j = 0; j < sizeof bytes; ++j) mpu98ii_o0(mpu98.port, bytes[j]);
+        uart(bytes, sizeof bytes);
         const SINT32 *first = sound_pcmlock();
         assert(first);
         for (unsigned j = 0; j < 2 * (rate / 400); ++j) assert(first[j] == 123);
@@ -117,6 +147,7 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         mpu98ii_midipanic();
         assert(pull(2) == 0);
     }
+    verify_maps();
     mpu98ii_destruct();
     assert(pull(2) == 0);
     sound_destroy();

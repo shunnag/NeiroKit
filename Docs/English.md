@@ -1,6 +1,6 @@
 # NeiroKit
 
-[日本語](../README.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
+[日本語](../README.md) · [GS and XG reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
 
 NeiroKit plays Standard MIDI Files and turns a stream of MIDI bytes into stereo PCM on macOS. The Swift and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. AVAudioEngine handles output to the Mac's audio device. The package has no third-party dependencies.
 
@@ -19,15 +19,18 @@ open .build/NeiroPlayer.app
 
 1. Press ⇧⌘O to add one or more SF2 files. Click a bank in the sidebar.
 2. Search presets by name, bank or program. Double-click a preset to audition it.
-3. Press ⌘O to load a MIDI file, then Space to play or pause. The song's program changes control instrument selection during playback.
+3. Open MIDI settings with the sliders button to choose a starting profile or change individual assignments. Click 試聴 to preview a destination and 適用 to apply the settings.
+4. Press ⌘O to load a MIDI file, then Space to play or pause. The song's program changes control instrument selection during playback.
 
-NeiroPlayer stores local file bookmarks and the selected bank ID. Switching banks stops playback. Removing a bank from the list leaves the original file in place. To replace a bank on disk, stop playback and remove it from the list first.
+NeiroPlayer stores local file bookmarks, the selected bank ID and per-bank MIDI settings. Switching banks stops playback. Removing a bank from the list discards its settings and leaves the original file in place. To replace a bank on disk, export any settings you need as JSON, stop playback and remove the bank from the list first.
 
 The command-line tool can inspect presets, synthesize a test chord without speakers, play a song, or export 48 kHz stereo PCM WAV. Export requires a new destination file.
 
 ```sh
 swift run -c release neiro inspect /path/to/bank.sf2
 swift run -c release neiro probe /path/to/bank.sf2
+swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg
+swift run -c release neiro resolve /path/to/bank.sf2 64 0 33 --profile xg
 swift run -c release neiro play /path/to/bank.sf2 /path/to/song.mid
 swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/new.wav
 ```
@@ -37,7 +40,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.1.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.2.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -67,6 +70,23 @@ func play(songURL: URL, bankURL: URL) async throws {
 For interactive playback, keep the player on your view model. The async call returns when the song finishes or stops. Observe `state`, `currentTime` and `duration`, set `volume`, and call `pause()`, `resume()` or `stop()`. Parse large files off the main actor as in the [sample app](../Sources/NeiroPlayer/Library.swift).
 
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. Sandboxed apps should pass `securityScoped: true` when creating the reference and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+
+## MIDI profiles and mappings
+
+The default `automatic` profile follows GM, GS and XG mode messages. A GS Reset selects the preferred GS model, defaulting to `sc88Pro`. Use `sc55` for original SC-55 substitution behavior. The later `sc55Map`, `sc88` and `sc88Pro` profiles keep the previous tone for undefined requests. In later GS maps, CC32 selects the part default (0) or one of these three maps (1, 2, 3). In XG, CC0 selects a melodic voice (0), sound effect (64), effects kit (126) or drum kit (127). CC32 selects melodic variations.
+
+Use `neiro resolve` with zero-based decimal CC0, CC32 and program numbers. It prints the actual SF2 address, resolution and any substitution reason. `--channel 1...16` defaults to 1. The player, renderer, probe and resolver accept `--profile` and `--map` with the latter pointing to a [JSON configuration](../Examples/Mappings/Custom.json). A command-line profile overrides the starting mode. Each rule matches the effective map, kind, variation and program. Variation is CC0 in GS, CC32 for XG voices, and zero for GM and kits. A null target mutes an address. Targets must exist in the loaded bank.
+
+```swift
+let settings = try MIDIConfiguration(contentsOf: settingsURL)
+let synth = try Synthesizer(soundFont: bank, configuration: settings)
+synth.send([0xB0, 0, 8, 32, 1, 0xC0, 3], port: .b)
+if let s = synth.selection(channel: 0, port: .b) {
+    print(s.map, s.kind, s.resolution, s.reason as Any, s.target as Any)
+}
+```
+
+Pass the same configuration to `MIDIPlayer.play` or `MIDIRenderer`. A successful `configure(_:)` replaces the rules and resets playback. Invalid configurations preserve the existing rules and active voices. The C equivalents are `neiro_synth_configure`, `neiro_synth_send_port` and `neiro_synth_selection`. Use part indices 0–15 for A and 16–31 for B. Default calls send to A. Render the combined signal once per block.
 
 ## Streaming and offline audio
 
@@ -99,9 +119,9 @@ A bank can be shared by independent synths. Serialize calls to each synth and re
 
 ## Compatibility
 
-- SMF formats 0 and 1, tempo changes, PPQ and SMPTE timing, and split SysEx events.
-- Sixteen MIDI channels, running status, percussion, pitch bend, RPN tuning, pressure, modulation, volume, expression, pan, sustain and sostenuto.
-- GM, GS and XG resets, master volume and selected GS rhythm controls. Hardware-specific effects and the full GS/XG parameter sets are outside the current scope.
+- SMF formats 0 and 1, tempo changes, PPQ and SMPTE timing, split SysEx events and up to two MIDI ports per file (FF 21).
+- Two independent 16-channel input streams, 32 parts, running status, percussion, pitch bend, RPN, NRPN, pressure, modulation, portamento, volume, expression, pan, sustain and sostenuto.
+- GM1, selected GS and XG messages, receive switches, master and part parameters, shared drum setups, per-key edits, GS delay and XG Variation types 05–08 in system and insertion modes. Instrument aliases and effects are approximations. Full hardware emulation, bulk dumps and the complete GS/XG parameter sets are outside the current scope.
 - Uncompressed SF2 with 16-bit or 24-bit samples, layered zones, loops, envelopes, LFOs, filters, common modulators, exclusive classes, 32-tap resampling, chorus and reverb. The default limit is 256 sample voices, configurable up to 1,024. Layers use separate voices.
 - SF3, DLS, SMF format 2, and discovery or capture of external MIDI devices are unsupported.
 
