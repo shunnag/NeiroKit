@@ -2,7 +2,11 @@
 #pragma once
 #include <compiler.h>
 #include <commng.h>
+#if __has_include(<NeiroCore.h>)
 #include <NeiroCore.h>
+#else
+#include <NeiroKit/NeiroCore.h>
+#endif
 
 // The first field is also the address handed to NP2's COMMNG callbacks.
 // Keep this object alive for the lifetime of the mixer, including resets.

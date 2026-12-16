@@ -159,3 +159,29 @@ import Testing
         #expect(peak(pcm) > 0.1)
     }
 }
+
+@Test func gsRhythmPartSwitchAndProgramLatch() throws {
+    let drum = Fixture.Patch(name: "Kit", bank: 128, program: 0, zones: Fixture.high.zones)
+    let variant = Fixture.Patch(name: "Var", bank: 8, program: 0, zones: Fixture.high.zones)
+    let s = try Fixture.synth(Fixture.sf2(patches: [Fixture.piano, variant, drum]))
+    func noteHz(_ channel: UInt8) -> Double {
+        s.send([0x90 | channel, 69, 127])
+        let result = frequency(s.render(frames: 4400))
+        s.send([0xb0 | channel, 120, 0])
+        return result
+    }
+    s.send([0xb0, 0, 8])
+    #expect(abs(noteHz(0) - 440) < 1)
+    s.send([0xc0, 0])
+    #expect(abs(noteHz(0) - 880) < 1)
+    s.reset()
+    // GS part 1 is MIDI channel 1, part 0 is MIDI channel 10.
+    s.send([0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x15, 1, 0x19, 0xf7])
+    s.send([0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x10, 0x15, 0, 0x1b, 0xf7])
+    #expect(abs(noteHz(0) - 880) < 1)
+    #expect(abs(noteHz(1) - 440) < 1)
+    #expect(abs(noteHz(9) - 440) < 1)
+    s.send([0xf0, 0x7e, 0x7f, 9, 1, 0xf7])
+    #expect(abs(noteHz(0) - 440) < 1)
+    #expect(abs(noteHz(9) - 880) < 1)
+}

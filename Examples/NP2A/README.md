@@ -13,6 +13,13 @@ Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2"
 
 上のテストは数式から波形を生成します。下のスクリプトは外部 SF2 のバンク 0、プログラム 0 で C4、E4、G4 を鳴らします。この鍵域で発音する音源を選んでください。
 
+ビルド済みの XCFramework を検証する場合は、第 3 引数で指定できます。この場合、テストはパッケージ内の公開ヘッダーと動的ライブラリを使います。
+
+```sh
+Scripts/build-xcframework.sh
+Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2" .build/NeiroKit.xcframework
+```
+
 `check.sh` はローカルの NP2A から `cbus/mpu98ii.c` と `sound/sound.c` を直接コンパイルし、NeiroKit と一時的にリンクします。`Check.c` は割り込み、タイマー、録音、ホストの音声デバイスの代役です。実際の MPU-98II に UART コマンドを送り、MIDI のバイト列を出力します。既存のミキサーに加えた別の定数信号を基準に、次の点を検査します。
 
 - ゲスト時刻を進めた 2.5 ms の範囲には新しい音が混ざらない
@@ -20,7 +27,7 @@ Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2"
 - MIDI パニックと切断の後には元の定数信号だけが残る
 - リセットして再接続した後も 44.1 kHz と 48 kHz で鳴る
 
-生成物は終了時に削除します。NP2A のソースや実行ファイル、音源はこのリポジトリに含みません。NP2A 側の各ファイルには元のライセンスが適用されます。
+テスト用のオブジェクトと実行ファイルは終了時に削除します。NP2A のソースや実行ファイル、音源はこのリポジトリに含みません。NP2A 側の各ファイルには元のライセンスが適用されます。
 
 ## ホストに取り込むときの要点
 
