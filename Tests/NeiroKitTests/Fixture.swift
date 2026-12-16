@@ -115,7 +115,7 @@ enum Fixture {
     }
 
     static func bank(_ data: Data = sf2()) throws -> SoundFont {
-        // unlink is safe on macOS. The mapping still refers to the original inode.
+        // The read-only mapping keeps the original inode alive after unlink.
         try withFile(data) { try SoundFont(url: $0) }
     }
 

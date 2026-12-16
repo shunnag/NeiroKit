@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#if os(macOS)
 import Foundation
 
 /// A serializable reference to a user-selected SF2 file, with no samples inside.
@@ -10,26 +9,34 @@ public struct SoundFontReference: Identifiable, Codable, Equatable, Sendable {
     private let bookmark: Data
     private let securityScoped: Bool
 
-    /// Sandboxed hosts with app-scoped bookmarks should pass securityScoped: true
-    /// while the file URL from their open panel is accessible.
+    /// On sandboxed macOS pass securityScoped: true for app-scoped, read-only
+    /// bookmarks. On iOS the picker URL provides its scope automatically.
     public init(url: URL, id: UUID = UUID(), securityScoped: Bool = false) throws {
         guard url.isFileURL else { throw NeiroError.invalidSoundFont("Choose a local .sf2 file.") }
         self.id = id
         self.filename = url.lastPathComponent
         self.securityScoped = securityScoped
+        #if os(macOS)
         let options: URL.BookmarkCreationOptions = securityScoped
             ? [.withSecurityScope, .securityScopeAllowOnlyReadAccess] : []
-        bookmark = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+        #else
+        let options: URL.BookmarkCreationOptions = .minimalBookmark
+        #endif
+        bookmark = try withExtendedLifetime(FileAccess(url)) {
+            try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
     }
 
     private func resolve(stale: inout Bool) throws -> URL {
-        var options: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
+        var options: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting, .withoutImplicitStartAccessing]
+        #if os(macOS)
         if securityScoped { options.insert(.withSecurityScope) }
+        #endif
         return try URL(resolvingBookmarkData: bookmark, options: options,
                        relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
-    /// Resolves without prompting, for instance to identify duplicate entries.
+    /// Resolves without prompting or starting access. Use open() to read a bank.
     public func resolve() throws -> URL {
         var stale = false
         return try resolve(stale: &stale)
@@ -47,4 +54,3 @@ public struct SoundFontReference: Identifiable, Codable, Equatable, Sendable {
         return font
     }
 }
-#endif

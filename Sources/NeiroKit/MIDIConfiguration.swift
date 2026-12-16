@@ -100,9 +100,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
 
     public init(contentsOf url: URL) throws {
         guard url.isFileURL else { throw NeiroError.invalidMapping("Choose a local JSON file.") }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        self = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
+        self = try FileAccess(url).read { try JSONDecoder().decode(Self.self, from: Data(contentsOf: $0)) }
     }
 
     /// Check for duplicate requests, malformed addresses and missing SF2 targets.

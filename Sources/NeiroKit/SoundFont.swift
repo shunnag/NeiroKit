@@ -34,20 +34,22 @@ public final class SoundFont: @unchecked Sendable {
     public let bitDepth: Int
     public let presets: [Preset]
     let handle: OpaquePointer
-    private let scoped: Bool
+    private let access: FileAccess
 
     public init(url: URL) throws {
         guard url.isFileURL else { throw NeiroError.invalidSoundFont("Choose a local .sf2 file.") }
-        let access = url.startAccessingSecurityScopedResource()
-        var message = [CChar](repeating: 0, count: 512)
-        let bank = url.withUnsafeFileSystemRepresentation { path in
-            neiro_bank_open(path, &message, 512)
+        let access = FileAccess(url)
+        let bank = try access.read { local in
+            var message = [CChar](repeating: 0, count: 512)
+            let handle = local.withUnsafeFileSystemRepresentation { path in
+                neiro_bank_open(path, &message, 512)
+            }
+            guard let handle else {
+                throw NeiroError.invalidSoundFont(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+            }
+            return handle
         }
-        guard let bank else {
-            if access { url.stopAccessingSecurityScopedResource() }
-            throw NeiroError.invalidSoundFont(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
-        }
-        self.scoped = access
+        self.access = access
         self.handle = bank
         self.url = url
         let title = String(cString: neiro_bank_name(bank))
@@ -62,6 +64,5 @@ public final class SoundFont: @unchecked Sendable {
 
     deinit {
         neiro_bank_free(handle)
-        if scoped { url.stopAccessingSecurityScopedResource() }
     }
 }

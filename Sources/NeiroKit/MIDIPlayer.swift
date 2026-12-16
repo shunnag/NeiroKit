@@ -5,6 +5,8 @@ import Foundation
 
 /// Native playback using a bounded queue of already-rendered audio.
 /// The audio device never runs the SF2 parser or reads the mapped sample pool.
+/// On iOS the app owns audio session policy. Interruption or media service
+/// loss stops playback. The app decides when to start a new play request.
 @MainActor
 public final class MIDIPlayer: ObservableObject {
     public enum State: Equatable, Sendable { case stopped, playing, paused, finished }
@@ -13,20 +15,21 @@ public final class MIDIPlayer: ObservableObject {
     @Published public private(set) var duration: TimeInterval = 0
     @Published public private(set) var currentTime: TimeInterval = 0
     public var volume: Float {
-        get { node.volume }
-        set { node.volume = newValue.isFinite ? min(1, max(0, newValue)) : 0 }
+        get { level }
+        set {
+            level = newValue.isFinite ? min(1, max(0, newValue)) : 0
+            node?.volume = level
+        }
     }
 
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
+    private var level: Float = 1
+    private var engine: AVAudioEngine?
+    private var node: AVAudioPlayerNode?
     private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private var generation: UInt64 = 0
     private var signal: AsyncStream<Int>.Continuation?
 
-    public init() {
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
-    }
+    public init() {}
 
     /// Starts a song, returning when it finishes or is stopped. A new call
     /// replaces the old song, including any buffers still waiting for playback.
@@ -48,6 +51,15 @@ public final class MIDIPlayer: ObservableObject {
         try Task.checkCancellation()
         stop()
         let token = generation
+        // Create the graph only for playback. Never reuse audio objects from
+        // before a media services reset or set the host's session category.
+        let engine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        node.volume = level
+        self.engine = engine
+        self.node = node
         duration = Double(renderer.totalFrames) / format.sampleRate
         let producer = BufferProducer(renderer)
         let (stream, continuation) = AsyncStream<Int>.makeStream()
@@ -58,17 +70,26 @@ public final class MIDIPlayer: ObservableObject {
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.generation == token, !self.engine.isRunning else { return }
+                guard let self, self.generation == token, self.engine?.isRunning != true else { return }
                 continuation.finish()
             }
         }
+        #if os(iOS)
+        let sessionObservers = Self.observeSessionStops { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generation == token, self.engine != nil else { return }
+                self.stop()
+            }
+        }
+        #endif
         defer {
             NotificationCenter.default.removeObserver(observer)
+            #if os(iOS)
+            for item in sessionObservers { NotificationCenter.default.removeObserver(item) }
+            #endif
             continuation.finish()
             if generation == token {
-                node.stop()
-                engine.stop()
-                signal = nil
+                clearOutput()
                 if state != .finished {
                     state = .stopped
                     currentTime = 0
@@ -124,26 +145,57 @@ public final class MIDIPlayer: ObservableObject {
 
     public func pause() {
         guard state == .playing else { return }
-        node.pause()
+        node?.pause()
         state = .paused
     }
 
     public func resume() {
-        guard state == .paused, engine.isRunning else { return }
-        node.play()
+        guard state == .paused, engine?.isRunning == true else { return }
+        node?.play()
         state = .playing
     }
 
     public func stop() {
         generation &+= 1
-        signal?.finish()
-        signal = nil
-        node.stop()
-        engine.stop()
+        clearOutput()
         state = .stopped
         currentTime = 0
         duration = 0
     }
+
+    private func clearOutput() {
+        signal?.finish()
+        signal = nil
+        node?.stop()
+        engine?.stop()
+        node = nil
+        engine = nil
+    }
+
+    #if os(iOS)
+    static func observeSessionStops(center: NotificationCenter = .default,
+                                    _ stop: @escaping @Sendable () -> Void) -> [NSObjectProtocol] {
+        let session = AVAudioSession.sharedInstance()
+        var observers = [AVAudioSession.mediaServicesWereLostNotification,
+                         AVAudioSession.mediaServicesWereResetNotification].map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in stop() }
+        }
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            observers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
+                                                object: session, queue: nil) { _ in stop() })
+            return observers
+        }
+        #endif
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
+                                            object: session, queue: nil) { note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                stop()
+            }
+        })
+        return observers
+    }
+    #endif
 }
 
 /// This actor owns the complete synthesizer and advances it on the cooperative

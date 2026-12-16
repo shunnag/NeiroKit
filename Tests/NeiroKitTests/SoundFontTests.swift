@@ -81,6 +81,31 @@ import Testing
     }
 }
 
+@Test func savedSelectionReopensLocalFileWithoutEmbeddingSamples() throws {
+    let data = Fixture.sf2(depth: 24)
+    let saved = try Fixture.withFile(data) { url in
+        let ref = try SoundFontReference(url: url)
+        let settings = try JSONEncoder().encode(ref)
+        var restored = try JSONDecoder().decode(SoundFontReference.self, from: settings)
+        let bank = try restored.open()
+        #expect(restored.id == ref.id)
+        #expect(restored.filename == url.lastPathComponent)
+        #expect(bank.bitDepth == 24)
+        #expect(bank.presets.count == 3)
+        let fields = try #require(try JSONSerialization.jsonObject(with: settings) as? [String: Any])
+        #expect(Set(fields.keys) == ["id", "filename", "bookmark", "securityScoped"])
+        let encoded = try #require(fields["bookmark"] as? String)
+        let bookmark = try #require(Data(base64Encoded: encoded))
+        #expect(!bookmark.contains(data))
+        return settings
+    }
+    var missing = try JSONDecoder().decode(SoundFontReference.self, from: saved)
+    let original = missing
+    #expect(throws: (any Error).self) { try missing.open() }
+    #expect(missing == original)
+    #expect(throws: NeiroError.self) { try SoundFontReference(url: URL(string: "https://example.org/a.sf2")!) }
+}
+
 #if os(macOS)
 @Test func bookmarkRoundTripFollowsRenameAndKeepsSelectionID() throws {
     try Fixture.withFile(Fixture.sf2(depth: 24)) { url in
