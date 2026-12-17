@@ -5,6 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Compile-time header version. Link a matching or newer compatible binary. */
+#define NEIRO_VERSION_MAJOR 0
+#define NEIRO_VERSION_MINOR 4
+#define NEIRO_VERSION_PATCH 0
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,10 +17,12 @@ extern "C" {
 typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
 
-/* AUTO starts with a plain SF2 and follows mode changes on the wire. SC55
+/* Profile numbers are stable and may be persisted. New values are appended.
+ * AUTO starts with a plain SF2 and follows mode changes on the wire. SC55
  * models the original unit's fallback, SC55_MAP selects the later map. */
 enum NeiroProfile {
-    NEIRO_AUTO, NEIRO_GM, NEIRO_SC55, NEIRO_SC55_MAP, NEIRO_SC88, NEIRO_SC88_PRO, NEIRO_XG
+    NEIRO_AUTO = 0, NEIRO_GM = 1, NEIRO_SC55 = 2, NEIRO_SC55_MAP = 3,
+    NEIRO_SC88 = 4, NEIRO_SC88_PRO = 5, NEIRO_XG = 6
 };
 enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT
@@ -60,8 +67,10 @@ size_t neiro_bank_preset_count(const NeiroBank *bank);
 const char *neiro_bank_preset(const NeiroBank *bank, size_t index,
                               uint16_t *number, uint16_t *program);
 
-/* Synths retain their bank. Each synth belongs to one serial caller. Independent
- * synths can share the same bank, even on different threads. Output is stereo.
+/* Synths retain their bank. Serialize every call per synth, including queries,
+ * gain changes and destruction. Independent synths can share the same bank on
+ * different threads. A NULL synth is always safe: void calls do nothing, and
+ * functions returning a number report zero. Output is stereo.
  * Sample rate 8000..384000 Hz, polyphony 1..1024 sample voices. */
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony);
 void neiro_synth_free(NeiroSynth *synth);
@@ -81,7 +90,9 @@ size_t neiro_synth_active_voices(const NeiroSynth *synth);
 /* Stream MIDI 1.0 bytes including running status, real-time bytes and SysEx.
  * Calls need not coincide with message boundaries. Render up to the event time
  * before writing. The unqualified calls write port A. Each port (0/1) has
- * independent parser state. Direct part indices are A:0..15 and B:16..31. */
+ * independent parser state. Direct part indices are A:0..15 and B:16..31.
+ * System Reset (FF) on either input resets the entire synth and both parsers.
+ * Outside dual mode, GM On and GS Reset also affect parts on both ports. */
 void neiro_synth_write(NeiroSynth *synth, uint8_t byte);
 void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count);
 void neiro_synth_write_port(NeiroSynth *synth, unsigned port, uint8_t byte);
