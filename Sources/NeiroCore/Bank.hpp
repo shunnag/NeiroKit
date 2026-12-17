@@ -4,6 +4,7 @@
 #include "NeiroCore.h"
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -113,9 +114,10 @@ struct Bank {
     const Preset *find(unsigned bank, unsigned program) const;
     float sample(const Region &region, size_t index) const {
         if (region.pcm) return region.pcm[index - region.begin];
-        // High 16 bits are signed little endian. sm24 contains unsigned low bytes.
-        const uint8_t *p = high + index * 2;
-        int value = static_cast<int16_t>(p[0] | (p[1] << 8));
+        // Both Apple targets are little endian. A two-byte copy is safe
+        // for unaligned chunks and vectorizes to signed halfword loads.
+        int16_t value;
+        std::memcpy(&value, high + index * 2, sizeof value);
         return (value * 256 + (low ? low[index] : 0)) * (1.0f / 8388608.0f);
     }
 
