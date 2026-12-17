@@ -22,6 +22,26 @@ int main(int argc, char **argv) {
         r.begin = storage == 2 ? 0x7fff0000u : first.begin;
         r.end = r.begin + 128;
         r.pcm = storage ? decoded : nullptr;
+        // Straddle every phase rounding boundary for the interior vector
+        // path, including rounding up to kernel 512 rather than shifting
+        // the source window. Thirteen frames exercise the scalar remainder.
+        for (int half = 1; half < 1024; half += 2) {
+            const double at = (r.begin + 32.) + half / 1024.;
+            for (double position : {std::nextafter(at, 0.), at, std::nextafter(at, at + 1)}) {
+                for (double stride : {0.5, 1.0, 1.71875}) {
+                    filter.setStride(stride);
+                    double cursor = position, p = position;
+                    float block[13];
+                    assert(filter.span(bank, r, cursor, stride, false, false, block, 13));
+                    for (float frame : block) {
+                        assert(frame == filter.sample(bank, r, p, false, false));
+                        p += stride;
+                        ++verified;
+                    }
+                    assert(cursor == p);
+                }
+            }
+        }
         for (unsigned start : {0, 1, 15, 16, 36}) {
             for (unsigned length : {1, 2, 3, 8, 13, 15, 16, 17, 31, 32, 33, 47, 65, 92}) {
                 r.loopBegin = r.begin + start;

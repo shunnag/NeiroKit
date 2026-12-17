@@ -248,9 +248,15 @@ size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frame
                 modulation.move(count);
                 float amp = volume.level;
                 if (!filter.bypass) {
-                    for (size_t i = n; i < n + count; ++i) samples[i] = filter.process(samples[i]);
-                }
-                if (!volume.remaining || (volume.multiplier == 1 && volume.delta == 0)) {
+                    // The IIR and envelope recurrences are independent. Run
+                    // them together, without storing the filtered block and
+                    // reading it back. A sustained envelope steps by 1*x+0.
+                    for (size_t i = n; i < n + count; ++i) {
+                        samples[i] = filter.process(samples[i]) * gain * amp * modGain;
+                        amp = amp * volume.multiplier + volume.delta;
+                    }
+                    volume.level = amp;
+                } else if (!volume.remaining || (volume.multiplier == 1 && volume.delta == 0)) {
                     for (size_t i = n; i < n + count; ++i) samples[i] = samples[i] * gain * amp * modGain;
                 } else {
                     for (size_t i = n; i < n + count; ++i) {

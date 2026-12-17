@@ -53,7 +53,7 @@ inline float edgeAdd(float sum, float weight, float sample) {
 #endif
 }
 
-inline float dot32(const float *samples, const float *kernel) {
+inline simd_float4 products32(const float *samples, const float *kernel) {
     simd_float4 sum = 0;
     for (int k = 0; k < 32; k += 4) {
         simd_float4 pcm, coeff;
@@ -61,8 +61,26 @@ inline float dot32(const float *samples, const float *kernel) {
         std::memcpy(&coeff, kernel + k, sizeof coeff);
         sum += coeff * pcm;
     }
-    return simd_reduce_add(sum);
+    return sum;
 }
+
+inline float dot32(const float *samples, const float *kernel) {
+    return simd_reduce_add(products32(samples, kernel));
+}
+
+#if defined(__aarch64__)
+// On arm64 simd_reduce_add adds low to high, then the two partial sums.
+// Do the same four reductions together without changing their rounding.
+inline simd_float4 reduceFour(simd_float4 a, simd_float4 b, simd_float4 c, simd_float4 d) {
+    auto pair = [](simd_float4 x, simd_float4 y) {
+        return __builtin_shufflevector(x, y, 0, 1, 4, 5)
+             + __builtin_shufflevector(x, y, 2, 3, 6, 7);
+    };
+    simd_float4 ab = pair(a, b), cd = pair(c, d);
+    return __builtin_shufflevector(ab, cd, 0, 2, 4, 6)
+         + __builtin_shufflevector(ab, cd, 1, 3, 5, 7);
+}
+#endif
 } // namespace
 
 bool Resampler::span(const Bank &bank, const Region &r, double &position, double step,
@@ -89,12 +107,27 @@ bool Resampler::span(const Bank &bank, const Region &r, double &position, double
     }
     const auto &coeff = *band;
     double p = position;
-    for (size_t i = 0; i < count; ++i) {
-        const int64_t center = int64_t(p);
-        const int phase = int((p - center) * phases + 0.5);
-        output[i] = dot32(samples + (center - (taps / 2 - 1) - start), coeff[phase].data());
+    auto next = [&] {
+        // For interior samples p >= 15. Scale by a power of two and
+        // truncate once to obtain both the sample index and the rounding
+        // bit. Do not carry phase 512 into the next source sample.
+        static_assert((phases & (phases - 1)) == 0);
+        const uint64_t index = uint64_t(p * (2 * phases));
+        const size_t center = index / (2 * phases);
+        const size_t phase = (index % (2 * phases) + 1) / 2;
         p += step;
+        return products32(samples + (center - (taps / 2 - 1) - start), coeff[phase].data());
+    };
+    size_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= count; i += 4) {
+        // Evaluate in frame order, including each double-precision step.
+        simd_float4 a = next(), b = next(), c = next(), d = next();
+        simd_float4 sum = reduceFour(a, b, c, d);
+        std::memcpy(output + i, &sum, sizeof sum);
     }
+#endif
+    for (; i < count; ++i) output[i] = simd_reduce_add(next());
     position = p;
     return true;
 }
