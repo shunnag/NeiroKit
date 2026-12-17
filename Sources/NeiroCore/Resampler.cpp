@@ -53,6 +53,16 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
         // points into a vector also supports unaligned RIFF chunk addresses.
         static_assert(taps % 4 == 0);
         simd_float4 sum = 0;
+        if (r.pcm) {
+            const auto *src = r.pcm + (first - r.begin);
+            for (int k = 0; k < taps; k += 4) {
+                simd_float4 pcm, coeff;
+                std::memcpy(&pcm, src + k, sizeof pcm);
+                std::memcpy(&coeff, weights.data() + k, sizeof coeff);
+                sum += coeff * pcm;
+            }
+            return simd_reduce_add(sum);
+        }
         for (int k = 0; k < taps; k += 4) {
             simd_short4 hi;
             simd_float4 coeff;
@@ -75,7 +85,7 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
         int64_t j = first + k;
         if (loop && j >= r.loopEnd) j = r.loopBegin + (j - r.loopBegin) % length;
         else if (wrapped && j < r.loopBegin) j = int64_t(r.loopEnd) - 1 - (int64_t(r.loopBegin) - 1 - j) % length;
-        if (j >= r.begin && j < r.end) result += weights[k] * bank.sample(j);
+        if (j >= r.begin && j < r.end) result += weights[k] * bank.sample(r, j);
     }
     return result;
 }

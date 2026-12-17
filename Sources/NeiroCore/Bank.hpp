@@ -41,6 +41,9 @@ struct Region {
     int correction = 0;
     std::array<int, generatorCount> gen{};
     std::vector<Modulator> modulators;
+    // For a prepared bank this points to the first sample of this region.
+    // Preserve the original SF2 indices and thus fractional pitch rounding.
+    const float *pcm = nullptr;
 };
 
 struct Preset {
@@ -51,6 +54,7 @@ struct Preset {
 
 class BankBytes {
 public:
+    BankBytes() = default;
     BankBytes(int fd, unsigned storage);
     BankBytes(const void *source, size_t size);
     ~BankBytes();
@@ -66,8 +70,10 @@ private:
 struct Bank {
     Bank(int fd, unsigned storage) : file(fd, storage) { parse(); }
     Bank(const void *source, size_t size) : file(source, size) { parse(); }
+    Bank(const Bank &source, const NeiroPresetAddress *list, size_t count, size_t maxBytes);
     const Preset *find(unsigned bank, unsigned program) const;
-    float sample(size_t index) const {
+    float sample(const Region &region, size_t index) const {
+        if (region.pcm) return region.pcm[index - region.begin];
         // High 16 bits are signed little endian. sm24 contains unsigned low bytes.
         const uint8_t *p = high + index * 2;
         int value = static_cast<int16_t>(p[0] | (p[1] << 8));
@@ -75,6 +81,8 @@ struct Bank {
     }
 
     BankBytes file;
+    unsigned bitDepth = 16;
+    std::vector<float> decoded;
     const uint8_t *high = nullptr, *low = nullptr;
     std::string name;
     std::vector<Preset> presets;

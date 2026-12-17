@@ -26,7 +26,7 @@ public final class SoundFont: @unchecked Sendable {
     public enum Storage: Sendable {
         /// Read samples on demand. Suitable for large, stable files.
         case mapped
-        /// Read the file into private memory now. Check your app's memory budget.
+        /// Independent storage, either a file copy or selected decoded presets.
         case copy
     }
 
@@ -58,6 +58,42 @@ public final class SoundFont: @unchecked Sendable {
         (handle, access, name, bitDepth, presets) = try Self.load(url, storage: storage)
     }
 
+    /// Size of the decoded sample pool in a prepared bank. Zero for an SF2 file.
+    public var preparedSampleBytes: Int { neiro_bank_prepared_bytes(handle) }
+
+    /// Decode just these presets into an independent in-memory bank. Overlapping
+    /// samples are stored once. The limit excludes metadata and synth state.
+    /// This synchronous operation belongs on a loading thread, before playback.
+    public func preparing(_ addresses: [SoundFontAddress],
+                          maximumSampleBytes: Int = 64 * 1024 * 1024) throws -> SoundFont {
+        guard (1...65_536).contains(addresses.count), maximumSampleBytes > 0 else {
+            throw NeiroError.invalidSoundFont("Expected 1-65536 presets and a positive PCM byte limit.")
+        }
+        var info = NeiroErrorInfo()
+        let selected = addresses.map { NeiroPresetAddress(bank: $0.bank, program: $0.program) }
+        let result = selected.withUnsafeBufferPointer {
+            neiro_bank_prepare(handle, $0.baseAddress, $0.count, maximumSampleBytes, &info)
+        }
+        guard let result else { throw NeiroError.invalidSoundFont(Self.message(info)) }
+        return SoundFont(source: self, prepared: result)
+    }
+
+    private init(source: SoundFont, prepared: OpaquePointer) {
+        handle = prepared
+        url = source.url
+        name = source.name
+        bitDepth = source.bitDepth
+        storage = .copy
+        access = nil
+        presets = Self.presets(in: prepared)
+    }
+
+    static func message(_ info: NeiroErrorInfo) -> String {
+        withUnsafeBytes(of: info.message) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+    }
+
     private static func load(_ url: URL, storage: Storage) throws
         -> (OpaquePointer, FileAccess?, String, Int, [Preset]) {
         guard url.isFileURL else { throw NeiroError.invalidSoundFont("Choose a local .sf2 file.") }
@@ -68,23 +104,21 @@ public final class SoundFont: @unchecked Sendable {
             let handle = local.withUnsafeFileSystemRepresentation { path in
                 neiro_bank_open_ex(path, mode.rawValue, &info)
             }
-            guard let handle else {
-                let message = withUnsafeBytes(of: info.message) {
-                    String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
-                }
-                throw NeiroError.invalidSoundFont(message)
-            }
+            guard let handle else { throw NeiroError.invalidSoundFont(Self.message(info)) }
             return handle
         }
         let title = String(cString: neiro_bank_name(bank))
         let name = title.isEmpty ? url.deletingPathExtension().lastPathComponent : title
         let depth = Int(neiro_bank_bit_depth(bank))
-        let presets: [Preset] = (0..<neiro_bank_preset_count(bank)).compactMap { index in
+        return (bank, storage == .mapped ? access : nil, name, depth, presets(in: bank))
+    }
+
+    private static func presets(in bank: OpaquePointer) -> [Preset] {
+        (0..<neiro_bank_preset_count(bank)).compactMap { index in
             var number: UInt16 = 0, program: UInt16 = 0
             guard let label = neiro_bank_preset(bank, index, &number, &program) else { return nil }
             return Preset(bank: number, program: program, name: String(cString: label))
         }
-        return (bank, storage == .mapped ? access : nil, name, depth, presets)
     }
 
     deinit {

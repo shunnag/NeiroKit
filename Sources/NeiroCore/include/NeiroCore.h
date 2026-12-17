@@ -17,6 +17,10 @@ extern "C" {
 typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
 
+typedef struct {
+    uint16_t bank, program;
+} NeiroPresetAddress;
+
 /* Stable diagnostic codes for localization. Extended calls replace the optional
  * report on both success and failure. The message is for diagnostics only. */
 typedef enum NeiroErrorCode {
@@ -102,6 +106,15 @@ NeiroBank *neiro_bank_open_ex(const char *path, unsigned storage, NeiroErrorInfo
 NeiroBank *neiro_bank_open_fd(int fd, unsigned storage, NeiroErrorInfo *error);
 /* Copies the full SF2 buffer. The caller retains ownership of bytes. */
 NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorInfo *error);
+/* Before live playback, decode only the requested presets into a new bank.
+ * Identical addresses and overlapping sample ranges share storage. Source may
+ * be released after the call. The byte limit applies to Float32 PCM, excluding
+ * metadata and synth working memory. Exceeding it reports OUT_OF_MEMORY.
+ * count is 1..65536. The prepared bank also works with ordinary synths. */
+NeiroBank *neiro_bank_prepare(const NeiroBank *source, const NeiroPresetAddress *presets,
+                              size_t count, size_t max_sample_bytes, NeiroErrorInfo *error);
+/* Size of decoded PCM. Zero for a mapped or copied SF2 file. */
+size_t neiro_bank_prepared_bytes(const NeiroBank *bank);
 void neiro_bank_free(NeiroBank *bank);
 const char *neiro_bank_name(const NeiroBank *bank);
 unsigned neiro_bank_bit_depth(const NeiroBank *bank);

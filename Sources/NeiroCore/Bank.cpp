@@ -257,7 +257,7 @@ BankBytes::BankBytes(const void *source, size_t size) : length(size) {
 }
 
 BankBytes::~BankBytes() {
-    if (!copy) munmap(const_cast<uint8_t *>(bytes), length);
+    if (bytes && !copy) munmap(const_cast<uint8_t *>(bytes), length);
 }
 
 void Bank::parse() {
@@ -278,8 +278,10 @@ void Bank::parse() {
     high = smpl.p;
     auto sm24 = sdta.child("sm24");
     size_t points = smpl.size / 2;
-    if (u16(version.p + 2) >= 4 && (sm24.size == points || sm24.size == points + (points & 1)))
+    if (u16(version.p + 2) >= 4 && (sm24.size == points || sm24.size == points + (points & 1))) {
         low = sm24.p;
+        bitDepth = 24;
+    }
 
     auto pdta = riff.child("LIST", "pdta");
     Zones ph(pdta, true), ih(pdta, false);
@@ -349,7 +351,7 @@ NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorIn
 }
 void neiro_bank_free(NeiroBank *bank) { delete bank; }
 const char *neiro_bank_name(const NeiroBank *bank) { return bank ? bank->data->name.c_str() : nullptr; }
-unsigned neiro_bank_bit_depth(const NeiroBank *bank) { return bank ? (bank->data->low ? 24 : 16) : 0; }
+unsigned neiro_bank_bit_depth(const NeiroBank *bank) { return bank ? bank->data->bitDepth : 0; }
 size_t neiro_bank_preset_count(const NeiroBank *bank) { return bank ? bank->data->presets.size() : 0; }
 const char *neiro_bank_preset(const NeiroBank *bank, size_t index, uint16_t *number, uint16_t *program) {
     if (!bank || index >= bank->data->presets.size()) return nullptr;
