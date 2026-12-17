@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Synth.hpp"
+#include "Diagnostic.hpp"
 
 using namespace neiro;
 
@@ -185,14 +186,21 @@ void NeiroSynth::setRhythm(unsigned part, unsigned rhythm) {
 
 int neiro_synth_configure(NeiroSynth *s, unsigned profile, unsigned device,
                           const NeiroMappingRule *rules, size_t count) {
-    if (!s || profile > NEIRO_XG || device > 15) return 0;
-    try {
-        if (!s->mapping.configure(rules, count)) return 0;
-    } catch (...) { return 0; }
-    s->preferred = profile;
-    s->device = device;
-    s->reset();
-    return 1;
+    return neiro_synth_configure_ex(s, profile, device, rules, count, nullptr);
+}
+
+int neiro_synth_configure_ex(NeiroSynth *s, unsigned profile, unsigned device,
+                             const NeiroMappingRule *rules, size_t count, NeiroErrorInfo *info) {
+    return attempt(info, 0, [&] {
+        if (!s) throw Failure{NEIRO_ERROR_ARGUMENT, "Missing synthesizer"};
+        if (profile > NEIRO_XG) throw Failure{NEIRO_ERROR_PROFILE, "Unknown MIDI profile"};
+        if (device > 15) throw Failure{NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15"};
+        s->mapping.configure(rules, count);
+        s->preferred = profile;
+        s->device = device;
+        s->reset();
+        return 1;
+    });
 }
 
 int neiro_synth_selection(const NeiroSynth *s, unsigned part, NeiroSelection *out) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "ToneMap.hpp"
+#include "Diagnostic.hpp"
 #include "Programs.hpp"
 #include <algorithm>
 #include <string_view>
@@ -61,8 +62,9 @@ ToneMap::ToneMap(const Bank &b) : bank(b) {
     }
 }
 
-bool ToneMap::configure(const NeiroMappingRule *source, size_t count) {
-    if (count > 65536 || (!source && count)) return false;
+void ToneMap::configure(const NeiroMappingRule *source, size_t count) {
+    if (count > 65536 || (!source && count))
+        throw Failure{NEIRO_ERROR_RULE, "Invalid mapping array or count"};
     std::vector<Rule> next;
     next.reserve(count);
     for (size_t i = 0; i < count; ++i) {
@@ -71,15 +73,19 @@ bool ToneMap::configure(const NeiroMappingRule *source, size_t count) {
             r.program > 127 || r.silent > 1 ||
             (r.kind >= NEIRO_SFX && r.map != NEIRO_XG) ||
             ((r.kind == NEIRO_DRUM || r.kind == NEIRO_SFX_KIT || r.map == NEIRO_GM) && r.variation))
-            return false;
+            throw Failure{NEIRO_ERROR_RULE, "Invalid MIDI mapping address", i};
         auto p = r.silent ? nullptr : bank.find(r.bank, r.preset);
-        if (!p && !r.silent) return false;
-        next.push_back({indexFor(r.map, r.kind, r.variation, r.program), p});
+        if (!p && !r.silent) throw Failure{NEIRO_ERROR_MISSING_PRESET, "Mapping target not found", i};
+        next.push_back({indexFor(r.map, r.kind, r.variation, r.program), unsigned(i), p});
     }
-    std::sort(next.begin(), next.end(), [](auto a, auto b) { return a.key < b.key; });
-    for (size_t i = 1; i < next.size(); ++i) if (next[i - 1].key == next[i].key) return false;
+    std::sort(next.begin(), next.end(), [](auto a, auto b) {
+        return a.key == b.key ? a.sourceIndex < b.sourceIndex : a.key < b.key;
+    });
+    for (size_t i = 1; i < next.size(); ++i) {
+        if (next[i - 1].key == next[i].key)
+            throw Failure{NEIRO_ERROR_DUPLICATE_RULE, "Duplicate MIDI mapping address", next[i].sourceIndex};
+    }
     rules.swap(next);
-    return true;
 }
 
 const ToneMap::Rule *ToneMap::lookup(unsigned map, unsigned kind, unsigned variation, unsigned pc) const {

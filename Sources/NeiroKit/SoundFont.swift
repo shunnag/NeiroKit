@@ -20,9 +20,16 @@ public enum NeiroError: Error, LocalizedError, Sendable {
     }
 }
 
-/// An immutable, shareable bank backed by an external SF2 file.
-/// The file must remain unchanged for the lifetime of the bank and its synths.
+/// An immutable, shareable SF2 bank. Keep a mapped file unchanged while any
+/// synth uses the bank. A copied bank needs its source only while opening.
 public final class SoundFont: @unchecked Sendable {
+    public enum Storage: Sendable {
+        /// Read samples on demand. Suitable for large, stable files.
+        case mapped
+        /// Read the file into private memory now. Check your app's memory budget.
+        case copy
+    }
+
     public struct Preset: Equatable, Sendable {
         public let bank: UInt16
         public let program: UInt16
@@ -30,26 +37,36 @@ public final class SoundFont: @unchecked Sendable {
     }
 
     public let url: URL
+    public let storage: Storage
     public let name: String
     public let bitDepth: Int
     public let presets: [Preset]
     let handle: OpaquePointer
-    private let access: FileAccess
+    private let access: FileAccess?
 
-    public init(url: URL) throws {
+    public convenience init(url: URL) throws {
+        try self.init(url: url, storage: .mapped)
+    }
+
+    public init(url: URL, storage: Storage) throws {
         guard url.isFileURL else { throw NeiroError.invalidSoundFont("Choose a local .sf2 file.") }
         let access = FileAccess(url)
         let bank = try access.read { local in
-            var message = [CChar](repeating: 0, count: 512)
+            var info = NeiroErrorInfo()
+            let mode = storage == .copy ? NEIRO_BANK_COPY : NEIRO_BANK_MAPPED
             let handle = local.withUnsafeFileSystemRepresentation { path in
-                neiro_bank_open(path, &message, 512)
+                neiro_bank_open_ex(path, mode.rawValue, &info)
             }
             guard let handle else {
-                throw NeiroError.invalidSoundFont(message.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+                let message = withUnsafeBytes(of: info.message) {
+                    String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+                }
+                throw NeiroError.invalidSoundFont(message)
             }
             return handle
         }
-        self.access = access
+        self.storage = storage
+        self.access = storage == .mapped ? access : nil
         self.handle = bank
         self.url = url
         let title = String(cString: neiro_bank_name(bank))

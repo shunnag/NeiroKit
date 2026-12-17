@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Synth.hpp"
+#include "Diagnostic.hpp"
 #include <limits>
 
 namespace {
@@ -57,9 +58,16 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
 }
 
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony) {
-    if (!bank || !(rate >= 8000 && rate <= 384000) || !polyphony || polyphony > 1024) return nullptr;
-    try { return new NeiroSynth(*bank, rate, polyphony); }
-    catch (...) { return nullptr; }
+    return neiro_synth_create_ex(bank, rate, polyphony, nullptr);
+}
+NeiroSynth *neiro_synth_create_ex(const NeiroBank *bank, double rate, unsigned polyphony,
+                                  NeiroErrorInfo *info) {
+    return neiro::attempt<NeiroSynth *>(info, nullptr, [&] {
+        if (!bank) throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Missing bank"};
+        if (!(rate >= 8000 && rate <= 384000) || !polyphony || polyphony > 1024)
+            throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Expected 8000-384000 Hz and 1-1024 voices"};
+        return new NeiroSynth(*bank, rate, polyphony);
+    });
 }
 
 void neiro_synth_free(NeiroSynth *synth) { delete synth; }

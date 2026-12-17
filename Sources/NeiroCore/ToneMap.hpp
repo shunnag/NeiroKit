@@ -25,7 +25,7 @@ struct Choice {
 // or a lookup in this particular SF2 determines the actual sample preset.
 class ToneMap {
     const Bank &bank;
-    struct Rule { unsigned key; const Preset *preset; };
+    struct Rule { unsigned key, sourceIndex; const Preset *preset; };
     std::vector<Rule> rules;
     const Preset *firstMelodic = nullptr;
     std::bitset<128> melodicBanks;
@@ -36,7 +36,7 @@ class ToneMap {
     const Rule *lookup(unsigned map, unsigned kind, unsigned variation, unsigned pc) const;
 public:
     explicit ToneMap(const Bank &bank);
-    bool configure(const NeiroMappingRule *source, size_t count);
+    void configure(const NeiroMappingRule *source, size_t count);
     Choice resolve(const Request &r, unsigned previousLSB) const;
 };
 

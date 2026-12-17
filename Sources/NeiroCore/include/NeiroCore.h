@@ -17,6 +17,35 @@ extern "C" {
 typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
 
+/* Stable diagnostic codes for localization. Extended calls replace the optional
+ * report on both success and failure. The message is for diagnostics only. */
+typedef enum NeiroErrorCode {
+    NEIRO_OK = 0,
+    NEIRO_ERROR_ARGUMENT = 1,
+    NEIRO_ERROR_IO = 2,
+    NEIRO_ERROR_NOT_SF2 = 3,
+    NEIRO_ERROR_UNSUPPORTED = 4,
+    NEIRO_ERROR_CORRUPT = 5,
+    NEIRO_ERROR_OUT_OF_MEMORY = 6,
+    NEIRO_ERROR_PROFILE = 7,
+    NEIRO_ERROR_DEVICE = 8,
+    NEIRO_ERROR_RULE = 9,
+    NEIRO_ERROR_DUPLICATE_RULE = 10,
+    NEIRO_ERROR_MISSING_PRESET = 11,
+    NEIRO_ERROR_INTERNAL = 12
+} NeiroErrorCode;
+
+typedef struct {
+    NeiroErrorCode code;
+    size_t rule_index; /* Zero-based index in the input array, or SIZE_MAX. */
+    char message[256]; /* NUL-terminated. No memory to free. */
+} NeiroErrorInfo;
+
+enum NeiroBankStorage {
+    NEIRO_BANK_MAPPED = 0,
+    NEIRO_BANK_COPY = 1
+};
+
 /* Profile numbers are stable and may be persisted. New values are appended.
  * AUTO starts with a plain SF2 and follows mode changes on the wire. SC55
  * models the original unit's fallback, SC55_MAP selects the later map. */
@@ -59,6 +88,15 @@ typedef struct {
  * Keep the file unmodified while any bank or synth using it exists.
  * On failure, returns NULL and optionally writes a NUL-terminated message. */
 NeiroBank *neiro_bank_open(const char *path, char *error, size_t capacity);
+/* A copy uses RAM proportional to file size. It needs the original only during
+ * the call. Mapping requires the file to remain unchanged. Both modes are
+ * synchronous. Do not use these functions on an audio callback. */
+NeiroBank *neiro_bank_open_ex(const char *path, unsigned storage, NeiroErrorInfo *error);
+/* Reads the entire regular file from byte 0. Never closes or seeks the caller's
+ * descriptor. The caller may close it as soon as the function returns. */
+NeiroBank *neiro_bank_open_fd(int fd, unsigned storage, NeiroErrorInfo *error);
+/* Copies the full SF2 buffer. The caller retains ownership of bytes. */
+NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorInfo *error);
 void neiro_bank_free(NeiroBank *bank);
 const char *neiro_bank_name(const NeiroBank *bank);
 unsigned neiro_bank_bit_depth(const NeiroBank *bank);
@@ -73,6 +111,8 @@ const char *neiro_bank_preset(const NeiroBank *bank, size_t index,
  * functions returning a number report zero. Output is stereo.
  * Sample rate 8000..384000 Hz, polyphony 1..1024 sample voices. */
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony);
+NeiroSynth *neiro_synth_create_ex(const NeiroBank *bank, double rate, unsigned polyphony,
+                                  NeiroErrorInfo *error);
 void neiro_synth_free(NeiroSynth *synth);
 void neiro_synth_reset(NeiroSynth *synth);
 /* Prepare before streaming. Copies all rules, validates their destinations,
@@ -81,6 +121,8 @@ void neiro_synth_reset(NeiroSynth *synth);
  * Resets keep the chosen profile, device number, rules and host gain. */
 int neiro_synth_configure(NeiroSynth *synth, unsigned profile, unsigned device,
                           const NeiroMappingRule *rules, size_t count);
+int neiro_synth_configure_ex(NeiroSynth *synth, unsigned profile, unsigned device,
+                             const NeiroMappingRule *rules, size_t count, NeiroErrorInfo *error);
 int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection *out);
 /* Host gain is linear, clamped to 0..16, and initially 0.5. Resets preserve
  * this value. The host should limit the final mix when converting to PCM16. */

@@ -49,19 +49,23 @@ struct Preset {
     std::vector<Region> regions;
 };
 
-class MappedFile {
+class BankBytes {
 public:
-    explicit MappedFile(const char *path);
-    ~MappedFile();
-    MappedFile(const MappedFile &) = delete;
-    MappedFile &operator=(const MappedFile &) = delete;
+    BankBytes(int fd, unsigned storage);
+    BankBytes(const void *source, size_t size);
+    ~BankBytes();
+    BankBytes(const BankBytes &) = delete;
+    BankBytes &operator=(const BankBytes &) = delete;
 
     const uint8_t *bytes = nullptr;
     size_t length = 0;
+private:
+    std::unique_ptr<uint8_t[]> copy;
 };
 
 struct Bank {
-    explicit Bank(const char *path);
+    Bank(int fd, unsigned storage) : file(fd, storage) { parse(); }
+    Bank(const void *source, size_t size) : file(source, size) { parse(); }
     const Preset *find(unsigned bank, unsigned program) const;
     float sample(size_t index) const {
         // High 16 bits are signed little endian. sm24 contains unsigned low bytes.
@@ -70,10 +74,12 @@ struct Bank {
         return (value * 256 + (low ? low[index] : 0)) * (1.0f / 8388608.0f);
     }
 
-    MappedFile file;
+    BankBytes file;
     const uint8_t *high = nullptr, *low = nullptr;
     std::string name;
     std::vector<Preset> presets;
+private:
+    void parse();
 };
 
 } // namespace neiro

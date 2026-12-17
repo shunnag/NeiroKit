@@ -45,9 +45,14 @@ public struct SoundFontReference: Identifiable, Codable, Equatable, Sendable {
     /// Opens the mapped bank and refreshes a stale bookmark, preserving the ID.
     /// Persist this value again if it changed after opening.
     public mutating func open() throws -> SoundFont {
+        try open(storage: .mapped)
+    }
+
+    /// Uses the requested storage policy for this open only.
+    public mutating func open(storage: SoundFont.Storage) throws -> SoundFont {
         var stale = false
         let url = try resolve(stale: &stale)
-        let font = try SoundFont(url: url)
+        let font = try SoundFont(url: url, storage: storage)
         if stale || url.lastPathComponent != filename {
             self = try SoundFontReference(url: url, id: id, securityScoped: securityScoped)
         }

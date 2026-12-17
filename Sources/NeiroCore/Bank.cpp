@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Bank.hpp"
+#include "Diagnostic.hpp"
 
 #include <algorithm>
 #include <bitset>
@@ -15,36 +16,40 @@
 
 namespace neiro {
 
-MappedFile::MappedFile(const char *path) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open SoundFont");
-    struct stat st{};
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 12 ||
-        static_cast<uint64_t>(st.st_size) > UINT32_MAX + uint64_t(8)) {
-        close(fd);
-        throw std::runtime_error("Expected a regular RIFF SoundFont file");
-    }
-    length = static_cast<size_t>(st.st_size);
-    void *address = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
-    int error = errno;
-    close(fd);
-    if (address == MAP_FAILED) throw std::system_error(error, std::generic_category(), "Map SoundFont");
-    bytes = static_cast<const uint8_t *>(address);
-}
-
-MappedFile::~MappedFile() {
-    munmap(const_cast<uint8_t *>(bytes), length);
-}
-
 namespace {
 void require(bool condition, const char *message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition) throw Failure{NEIRO_ERROR_CORRUPT, message};
 }
 
 // Byte loads also work when RIFF records start on a two-byte boundary.
 uint16_t u16(const uint8_t *p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
 uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t(u16(p + 2)) << 16); }
 bool tag(const uint8_t *p, const char *id) { return std::memcmp(p, id, 4) == 0; }
+
+// Check a short prefix before allocating for a copy. Validate it again on the
+// finished copy or mapping, since a provider may have changed the source.
+void validateHeader(const uint8_t *p, size_t size) {
+    if ((size >= 4 && (tag(p, "OggS") || tag(p, "PK\003\004"))) ||
+        (size >= 6 && !std::memcmp(p, "7z\274\257\047\034", 6)) ||
+        (size >= 2 && p[0] == 0x1f && p[1] == 0x8b))
+        throw Failure{NEIRO_ERROR_UNSUPPORTED, "Extract the SoundFont or supply an uncompressed SF2"};
+    if ((size >= 4 && !tag(p, "RIFF")) || (size >= 12 && !tag(p + 8, "sfbk")))
+        throw Failure{NEIRO_ERROR_NOT_SF2, "Expected a RIFF SoundFont bank (sfbk)"};
+    require(size >= 12, "Truncated SoundFont header");
+    require(size <= uint64_t(UINT32_MAX) + 8, "SoundFont exceeds RIFF size");
+    require(u32(p + 4) >= 4 && u32(p + 4) <= size - 8, "Truncated SoundFont");
+}
+
+void readFully(int fd, uint8_t *dst, size_t count) {
+    for (size_t pos = 0; pos < count;) {
+        auto n = pread(fd, dst + pos, std::min<size_t>(count - pos, 1024 * 1024), off_t(pos));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) throw std::system_error(errno, std::generic_category(), "Read SoundFont");
+        require(n > 0, "SoundFont was truncated during reading");
+        pos += size_t(n);
+    }
+}
+
 std::string label(const uint8_t *p, size_t length = 20) {
     auto end = std::find(p, p + length, 0);
     while (end > p && end[-1] == ' ') --end;
@@ -221,15 +226,50 @@ bool makeRegion(Region &r, const Zone &preset, const Zone &inst, const uint8_t *
 }
 } // namespace
 
-Bank::Bank(const char *path) : file(path) {
+BankBytes::BankBytes(int fd, unsigned storage) {
+    if (fd < 0 || storage > NEIRO_BANK_COPY)
+        throw Failure{NEIRO_ERROR_ARGUMENT, "Invalid file descriptor or storage mode"};
+    struct stat st{};
+    if (fstat(fd, &st) != 0) throw std::system_error(errno, std::generic_category(), "Inspect SoundFont");
+    if (!S_ISREG(st.st_mode) || st.st_size < 0)
+        throw Failure{NEIRO_ERROR_IO, "Expected a regular file"};
+    length = size_t(st.st_size);
+    uint8_t header[12]{};
+    readFully(fd, header, std::min(length, sizeof header));
+    validateHeader(header, length);
+    if (storage == NEIRO_BANK_COPY) {
+        copy.reset(new uint8_t[length]);
+        readFully(fd, copy.get(), length);
+        bytes = copy.get();
+    } else {
+        void *address = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, 0);
+        if (address == MAP_FAILED) throw std::system_error(errno, std::generic_category(), "Map SoundFont");
+        bytes = static_cast<const uint8_t *>(address);
+    }
+}
+
+BankBytes::BankBytes(const void *source, size_t size) : length(size) {
+    if (!source) throw Failure{NEIRO_ERROR_ARGUMENT, "Missing SoundFont data"};
+    validateHeader(static_cast<const uint8_t *>(source), size);
+    copy.reset(new uint8_t[size]);
+    std::memcpy(copy.get(), source, size);
+    bytes = copy.get();
+}
+
+BankBytes::~BankBytes() {
+    if (!copy) munmap(const_cast<uint8_t *>(bytes), length);
+}
+
+void Bank::parse() {
     const auto *p = file.bytes;
-    require(tag(p, "RIFF") && tag(p + 8, "sfbk"), "Expected an uncompressed SoundFont 2 bank (RIFF sfbk)");
+    validateHeader(p, file.length);
     size_t declared = u32(p + 4);
-    require(declared >= 4 && declared <= file.length - 8, "Truncated SoundFont");
     Chunk riff{p + 12, declared - 4};
     auto info = riff.child("LIST", "INFO");
     auto version = info.child("ifil");
-    require(version.size >= 4 && u16(version.p) == 2, "Only SoundFont 2.x PCM banks are supported");
+    require(version.size >= 4, "Missing SoundFont version");
+    if (u16(version.p) != 2)
+        throw Failure{NEIRO_ERROR_UNSUPPORTED, "Only SoundFont 2.x PCM banks are supported"};
     auto title = info.child("INAM");
     if (title.size) name = label(title.p, std::min<size_t>(title.size, 256));
     auto sdta = riff.child("LIST", "sdta");
@@ -245,6 +285,10 @@ Bank::Bank(const char *path) : file(path) {
     Zones ph(pdta, true), ih(pdta, false);
     auto shdr = pdta.child("shdr");
     size_t sampleHeaders = shdr.records<46>();
+    for (size_t i = 0; i + 1 < sampleHeaders; ++i) {
+        if (u16(shdr.p + 46 * i + 44) & 0x10)
+            throw Failure{NEIRO_ERROR_UNSUPPORTED, "Compressed SoundFont samples are unsupported"};
+    }
     size_t expanded = 0, modCount = 0;
     for (size_t i = 0; i + 1 < ph.headerCount; ++i) {
         auto h = ph.header(i);
@@ -278,13 +322,30 @@ const Preset *Bank::find(unsigned bank, unsigned program) const {
 } // namespace neiro
 
 NeiroBank *neiro_bank_open(const char *path, char *error, size_t capacity) {
-    try {
-        if (!path || !*path) throw std::runtime_error("Missing SoundFont path");
-        return new NeiroBank{std::make_shared<neiro::Bank>(path)};
-    } catch (const std::exception &e) {
-        if (error && capacity) std::snprintf(error, capacity, "%s", e.what());
-        return nullptr;
-    }
+    NeiroErrorInfo info;
+    auto bank = neiro_bank_open_ex(path, NEIRO_BANK_MAPPED, &info);
+    if (error && capacity) std::snprintf(error, capacity, "%s", info.message);
+    return bank;
+}
+NeiroBank *neiro_bank_open_ex(const char *path, unsigned storage, NeiroErrorInfo *info) {
+    return neiro::attempt<NeiroBank *>(info, nullptr, [&] {
+        if (!path || !*path || storage > NEIRO_BANK_COPY)
+            throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Invalid SoundFont path or storage mode"};
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) throw std::system_error(errno, std::generic_category(), "Open SoundFont");
+        struct Descriptor { int fd; ~Descriptor() { close(fd); } } descriptor{fd};
+        return new NeiroBank{std::make_shared<neiro::Bank>(fd, storage)};
+    });
+}
+NeiroBank *neiro_bank_open_fd(int fd, unsigned storage, NeiroErrorInfo *info) {
+    return neiro::attempt<NeiroBank *>(info, nullptr, [&] {
+        return new NeiroBank{std::make_shared<neiro::Bank>(fd, storage)};
+    });
+}
+NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorInfo *info) {
+    return neiro::attempt<NeiroBank *>(info, nullptr, [&] {
+        return new NeiroBank{std::make_shared<neiro::Bank>(bytes, length)};
+    });
 }
 void neiro_bank_free(NeiroBank *bank) { delete bank; }
 const char *neiro_bank_name(const NeiroBank *bank) { return bank ? bank->data->name.c_str() : nullptr; }
