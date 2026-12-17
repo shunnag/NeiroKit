@@ -53,7 +53,9 @@ let tone = synth.selection(channel: 1)  // API のスロット番号は 0 始ま
 | `10 00 16` | マスター音量 0〜100 |
 | `7F xx xx` | MT-32 初期化 |
 
-`automatic` で有効なシステム設定や MT-32 初期化を受信すると、`mt32` に切り替わります。音色やディスプレイへの転送では切り替わりません。GM・GS・XG の演奏中はモデル 16h の設定を無視します。初期モードを `mt32` に指定した場合は、モデル 16h の初期化でこのモードに戻せます。非デュアル時の音量・残響・初期化は両ポートに共通です。
+初期モードが `automatic` または `mt32` なら、前の曲で GM・GS・XG に切り替わっていても、次の曲の MT-32 初期化で `mt32` に移ります。デュアル時は受信したポートのモジュールだけを初期化します。非デュアル時の音量・残響・初期化は両ポートに共通です。
+
+モードがまだ `automatic` のときは、有効なモデル 16h のシステム設定でも `mt32` に切り替わります。GM・GS・XG の演奏中は、音量や残響などの設定を受けても機種を変更しません。音色やディスプレイへの転送は常に無視します。
 
 番号と設定の確認には Roland の [MT-32 初期値](https://cdn.roland.com/assets/media/pdf/MT-32_OM.pdf#page=30)、[CM-32L の音色とリズム](https://cdn.roland.com/assets/media/pdf/CM-32L_OM.pdf#page=13)、[CM-32L のシステム領域](https://cdn.roland.com/assets/media/pdf/CM-32L_OM.pdf#page=31)、[CM-64 の LA 部と PCM 部](https://cdn.roland.com/assets/media/pdf/CM-64_OM.pdf#page=20)、[SC-88Pro の効果音配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) を参照しました。
 

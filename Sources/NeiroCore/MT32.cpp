@@ -106,13 +106,15 @@ void Effects::setMTReverb(const std::array<uint8_t, 3> &values) {
 }
 
 // Model 16h, Data Set 1. The caller has already checked device and checksum.
-// Only a supported system write can switch automatic playback to this map.
+// A reset can introduce a new song even after another mode's System On.
+// Ordinary system edits can select this map only before a mode is known.
 // Patch/timbre uploads, display text and ROM writes have no SF2 equivalent.
 void NeiroSynth::mt32Message(unsigned port, unsigned high, unsigned mid, unsigned low,
                             const uint8_t *data, size_t length) {
     auto &m = modules[dual ? port : 0];
     if (high == 0x7f) {
-        if (m.profile == NEIRO_AUTO || m.profile == NEIRO_MT32 || preferred == NEIRO_MT32)
+        if (preferred == NEIRO_AUTO || preferred == NEIRO_MT32 ||
+            m.profile == NEIRO_AUTO || m.profile == NEIRO_MT32)
             initialize(port, NEIRO_MT32, false);
         return;
     }

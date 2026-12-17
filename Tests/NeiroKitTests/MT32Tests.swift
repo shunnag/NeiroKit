@@ -178,6 +178,43 @@ private func mtSynth(_ extra: [Fixture.Patch] = [], profile: MIDIProfile = .mt32
     #expect(s.activeVoices == 0)
 }
 
+@Test func mt32AutomaticResetAfterOtherSongs() throws {
+    let s = try mtSynth([Wire.patch(127, 68, "LA")], profile: .automatic)
+    let songs: [([UInt8], MIDIProfile)] = [(Wire.gm, .gm), (Wire.gsReset, .sc88Pro), (Wire.xgOn, .xg)]
+    var invalid = Wire.mtReset
+    invalid[invalid.count - 2] ^= 1
+    for (start, map) in songs {
+        s.send(start + [0x90, 69, 100])
+        s.send(Wire.mt([0x10, 0, 0x16, 0]) + invalid)
+        #expect(s.selection()?.map == map && s.activeVoices == 1)
+        s.send(Wire.mtReset, port: .b)
+        #expect(s.activeVoices == 0)
+        let pick = try #require(s.selection(channel: 1))
+        #expect(pick.map == .mt32 && pick.target?.bank == 127 && pick.target?.program == 68)
+        s.send([0x90, 69, 100])
+        #expect(s.activeVoices == 0)
+        s.send([0x91, 69, 100], port: .b)
+        #expect(s.activeVoices == 1)
+    }
+}
+
+@Test func mt32AutomaticResetRespectsDualModulesAndExplicitProfiles() throws {
+    let auto = try mtSynth(profile: .automatic)
+    auto.send(Wire.gs([0, 0, 127, 1]))
+    auto.send([0x90, 60, 110])
+    auto.send([0x90, 64, 90], port: .b)
+    auto.send(Wire.mtReset, port: .b)
+    #expect(auto.activeVoices == 1)
+    #expect(auto.selection()?.map == .sc88Pro)
+    #expect(auto.selection(channel: 1, port: .b)?.map == .mt32)
+    for profile: MIDIProfile in [.gm, .sc55, .sc55Map, .sc88, .sc88Pro, .xg] {
+        let s = try mtSynth(profile: profile)
+        s.send([0x90, 60, 110])
+        s.send(Wire.mtReset)
+        #expect(s.selection()?.map == profile && s.activeVoices == 1)
+    }
+}
+
 @Test func mt32ReverbControlsAndProfileTransitions() throws {
     let s = try mtSynth()
     func tail(_ mode: UInt8, _ time: UInt8, _ level: UInt8) -> [Float] {

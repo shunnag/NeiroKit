@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.1")
 ```
 
 Choose a product in your target's dependencies.
@@ -86,7 +86,9 @@ The default `SoundFont(url:)` maps the source file read-only until the last user
 
 The default `automatic` profile follows GM, GS and XG mode messages. A GS Reset selects the preferred GS model, defaulting to `sc88Pro`. Use `sc55` for original SC-55 substitution behavior. The later `sc55Map`, `sc88` and `sc88Pro` profiles keep the previous tone for undefined requests. In later GS maps, CC32 selects the part default (0) or one of these three maps (1, 2, 3). In XG, CC0 selects a melodic voice (0), sound effect (64), effects kit (126) or drum kit (127). CC32 selects melodic variations.
 
-For MT-32 or CM-32L sequences use `.mt32`, `NEIRO_MT32` or `--profile mt32`. This also covers the LA section of the CM-64. Channels 2–9 start with a 12-semitone bend range and channel 10 receives rhythm. Other channels start disabled. Query slots 1–9 on A and 17–25 on B even after channel reassignment. Bank 127 and kit 128:127 take priority over GM substitutions. Model 16h system messages support tuning, reverb, channel assignment, master volume and reset. Automatic mode can recognize these messages. Uploaded timbres are ignored. Custom instruments, LA synthesis and the CM-64 PCM section are outside this approximation.
+For MT-32 or CM-32L sequences use `.mt32`, `NEIRO_MT32` or `--profile mt32`. This also covers the LA section of the CM-64. Channels 2–9 start with a 12-semitone bend range and channel 10 receives rhythm. Other channels start disabled. Query slots 1–9 on A and 17–25 on B even after channel reassignment. Bank 127 and kit 128:127 take priority over GM substitutions. Model 16h system messages support tuning, reverb, channel assignment, master volume and reset. Uploaded timbres are ignored. Custom instruments, LA synthesis and the CM-64 PCM section are outside this approximation.
+
+With an initial profile of `.automatic` or `.mt32`, an MT-32 reset selects MT-32 even after a GM, GS or XG song. In dual mode it resets only the receiving module. Other supported system writes can select MT-32 while the current mode is still automatic. They leave active GM, GS and XG songs alone.
 
 Use `neiro resolve` with zero-based decimal CC0, CC32 and program numbers. It prints the actual SF2 address, resolution and any substitution reason. `--channel 1...16` defaults to 2 for MT-32 and 1 otherwise. The player, renderer, probe and resolver accept `--profile` and `--map` with the latter pointing to a [JSON configuration](../Examples/Mappings/Custom.json). A command-line profile overrides the starting mode. Each rule matches the effective map, kind, variation and program. Variation is CC0 in GS, CC32 for XG voices, and zero for GM, MT-32 and kits. A null target mutes an address. Targets must exist in the loaded bank.
 
