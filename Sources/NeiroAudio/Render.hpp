@@ -4,6 +4,8 @@
 #include "NeiroCore.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <simd/simd.h>
 
 namespace neiro::audio {
 
@@ -13,7 +15,23 @@ struct Limiter {
     double gain, recovery;
 
     void process(float *left, float *right, UInt32 frames) {
-        for (UInt32 i = 0; i < frames; ++i) {
+        UInt32 i = 0;
+        // With unity gain, a quiet block is already the exact output.
+        // Ordered comparisons also send NaN/Inf to the scalar path. Stop
+        // skipping at the first peak, including during the entire release.
+        if (gain == 1) {
+            for (; frames - i >= 16; i += 16) {
+                simd_int4 safe = -1;
+                for (unsigned k = 0; k < 16; k += 4) {
+                    simd_float4 l, r;
+                    std::memcpy(&l, left + i + k, sizeof l);
+                    std::memcpy(&r, right + i + k, sizeof r);
+                    safe &= (simd_abs(l) < 0.999f) & (simd_abs(r) < 0.999f);
+                }
+                if (!simd_all(safe)) break;
+            }
+        }
+        for (; i < frames; ++i) {
             if (!std::isfinite(left[i]) || !std::isfinite(right[i])) {
                 left[i] = right[i] = 0;
                 continue;

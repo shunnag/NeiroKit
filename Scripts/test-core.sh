@@ -25,4 +25,7 @@ root=$PWD
         xcrun clang++ "${flags[@]}" ./*.o "$root/Tests/NeiroCoreChecks/$name.cpp" -o "$name"
         "./$name" "$work/sine.sf2"
     done
+    xcrun clang++ "${flags[@]}" -fobjc-arc -I"$root/Sources/NeiroAudio" -I"$root/Sources/NeiroAudio/include" \
+        "$root/Tests/NeiroCoreChecks/LimiterChecks.mm" -framework AVFAudio -framework Foundation -o LimiterChecks
+    ./LimiterChecks
 )
