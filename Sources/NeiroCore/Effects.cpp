@@ -19,14 +19,6 @@ void Effects::Line::clear() {
     damp = 0;
 }
 
-float Effects::Line::comb(float input, float feedback) {
-    float out = samples[pos];
-    damp += 0.55f * (out - damp);
-    samples[pos] = input + damp * feedback;
-    if (++pos == samples.size()) pos = 0;
-    return out;
-}
-
 float Effects::Line::tap(double distance) const {
     distance = std::clamp(distance, 1., double(samples.size() - 1));
     double index = pos + double(samples.size()) - distance;
@@ -63,6 +55,13 @@ void Effects::reset(unsigned profile, bool dual) {
 }
 
 namespace {
+float comb(float &point, float &damp, float input, float feedback) {
+    float out = point;
+    damp += 0.55f * (out - damp);
+    point = input + damp * feedback;
+    return out;
+}
+
 void mixReturn(float a, float b, float pan, float &left, float &right) {
     left += a * std::min(1.f, 1 - pan);
     right += b * std::min(1.f, 1 + pan);
@@ -99,9 +98,9 @@ void Effects::apply(Mix &mix, size_t frames) {
         phase += phaseStep;
         if (phase >= tau) phase -= tau;
     };
-    auto reflect = [&](float in, float &left, float &right) {
-        float a = room[0].comb(in, 0.76f * s.feedback), b = room[1].comb(in, 0.71f * s.feedback);
-        float c = room[2].comb(in, 0.68f * s.feedback), d = room[3].comb(in, 0.66f * s.feedback);
+    auto reflect = [&](auto step, float &left, float &right) {
+        float a = step(0, 0.76f * s.feedback), b = step(1, 0.71f * s.feedback);
+        float c = step(2, 0.68f * s.feedback), d = step(3, 0.66f * s.feedback);
         float gain = s.reverbType ? 0.17f * s.roomLevel : 0;
         mixReturn(gain * (a + b - c + d), gain * (a - b + c + d), s.returnPan, left, right);
     };
@@ -110,12 +109,31 @@ void Effects::apply(Mix &mix, size_t frames) {
     // so switching on CC93 later has exactly the original phase.
     if (mix.sends <= 1 && tail > frames && !chorusStarted && !delayFilled &&
         !connected && mtReverb[0] != 3) {
-        for (size_t i = 0; i < frames; ++i) {
-            if (mix.room[i]) tail = lifetime;
-            advancePhase();
-            reflect(mix.room[i], mix.left[i], mix.right[i]);
-            --tail;
+        // Run to the nearest wrap, keeping each line's damping state in
+        // registers. The accumulator order is identical to the general path.
+        std::array<float, 4> damp;
+        for (size_t k = 0; k < room.size(); ++k) damp[k] = room[k].damp;
+        for (size_t offset = 0; offset < frames;) {
+            size_t n = frames - offset;
+            for (auto &line : room) n = std::min(n, line.samples.size() - line.pos);
+            for (size_t j = 0; j < n; ++j) {
+                size_t i = offset + j;
+                float in = mix.room[i];
+                if (in) tail = lifetime;
+                advancePhase();
+                reflect([&](size_t k, float feedback) {
+                    auto &line = room[k];
+                    return comb(line.samples[line.pos + j], damp[k], in, feedback);
+                }, mix.left[i], mix.right[i]);
+                --tail;
+            }
+            for (auto &line : room) {
+                line.pos += n;
+                if (line.pos == line.samples.size()) line.pos = 0;
+            }
+            offset += n;
         }
+        for (size_t k = 0; k < room.size(); ++k) room[k].damp = damp[k];
         chorusLine.pos += frames;
         if (chorusLine.pos >= chorusLine.samples.size()) chorusLine.pos -= chorusLine.samples.size();
         return;
@@ -149,7 +167,12 @@ void Effects::apply(Mix &mix, size_t frames) {
         if (++chorusLine.pos == chorusLine.samples.size()) chorusLine.pos = 0;
         advancePhase();
         if (s.delayEnabled) reverbIn += delayed(delayIn, left, right) * s.delayToRoom;
-        reflect(reverbIn, left, right);
+        reflect([&](size_t k, float feedback) {
+            auto &line = room[k];
+            float out = comb(line.samples[line.pos], line.damp, reverbIn, feedback);
+            if (++line.pos == line.samples.size()) line.pos = 0;
+            return out;
+        }, left, right);
         if (--tail == 0) clearShared();
     }
 }

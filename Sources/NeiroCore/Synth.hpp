@@ -139,7 +139,6 @@ class Effects {
         size_t pos = 0;
         float damp = 0;
         void clear();
-        float comb(float sample, float feedback);
         float tap(double distance) const;
     };
 
