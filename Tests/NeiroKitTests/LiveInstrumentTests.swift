@@ -202,6 +202,34 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(live.overruns == 0)
 }
 
+@Test func trimmedLayersCanReuseHolesAndStealOldVoicesInTheSameBurst() throws {
+    func font(delay: Int) throws -> SoundFont {
+        let base: [Fixture.Generator] = [(33, delay), (34, -32768), (35, -32768), (38, -7200), (54, 1)]
+        return try Fixture.bank(Fixture.sf2(zones: [
+            .init(generators: base + [(53, 0)]),
+            .init(generators: base + [(53, 1)])
+        ]))
+    }
+    let live = try LiveInstrument(soundFont: font(delay: -12000), preset: piano, sampleRate: 48_000,
+                                  polyphony: 7, trimDefaultDelay: true)
+    let ref = try Synthesizer(soundFont: font(delay: -32768), polyphony: 7)
+    func send(_ status: UInt8, _ key: UInt8, _ velocity: UInt8) {
+        #expect(live.send(status, key, velocity))
+        ref.send([status, key, velocity])
+    }
+    for key: UInt8 in 51...67 {
+        send(0x90, key, 117)
+        send(0x91, 69, 120)
+        send(0x92, 72, 109)
+        send(0xb1, 120, 0)
+        send(0x93, 77, 93)
+        send(0x94, 79, 94)
+        let expected = ref.render(frames: 137)
+        #expect(peak(expected) > 0)
+        #expect(block(live, frames: 137).elementsEqual(expected))
+    }
+}
+
 @Test func optionalDelayTrimPreservesTheAttackAndLayerTiming() throws {
     // Include pitch and filter modulation so advancing the volume clock
     // alone would produce the wrong waveform.

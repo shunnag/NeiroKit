@@ -69,12 +69,15 @@ struct NeiroLive {
     // zero-delay layer or an entirely delayed sound keeps its original timing.
     // As in Voice::tick, the sample and filter stay still during volume delay.
     void trimLeadIn(uint64_t previous) {
+        auto &voices = synth->voices;
         int earliest = trimFrames + 1;
-        for (const auto &v : synth->voices) {
+        for (size_t i = voices.addedBegin; i < voices.addedEnd; ++i) {
+            const auto &v = voices.slots[i];
             if (v.region && v.note > previous) earliest = std::min(earliest, v.volume.remaining);
         }
         if (earliest != trimFrames) return;
-        for (auto &v : synth->voices) {
+        for (size_t i = voices.addedBegin; i < voices.addedEnd; ++i) {
+            auto &v = voices.slots[i];
             if (!v.region || v.note <= previous) continue;
             v.volume.move(trimFrames);
             if (v.modulation.remaining >= trimFrames) v.modulation.move(trimFrames);
@@ -184,6 +187,7 @@ struct NeiroLive {
             const bool batch = next.continuous();
             if (!batch) flush();
             const auto previous = synth->noteSerial;
+            if (trimFrames && (next.status & 0xf0) == 0x90) synth->voices.trackAdditions();
             synth->message(next.port, next.status, next.a, next.b, batch ? &changes : nullptr);
             if (trimFrames && synth->noteSerial != previous) trimLeadIn(previous);
         }

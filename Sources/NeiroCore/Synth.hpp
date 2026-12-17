@@ -103,22 +103,32 @@ struct Voice {
     void advance(size_t frames, double rate);
 };
 
-// The allocator still examines every slot in the original order. Rendering
-// and controllers can stop after the last occupied slot, even on hosts that
-// reserve hundreds of voices. Holes within the range are never compacted.
+// Keep slot order, including holes, for mixing and voice stealing. A burst
+// of notes can fill empty slots in order without rescanning the same prefix.
 struct VoicePool {
     explicit VoicePool(size_t count) : slots(count) {
         for (auto &voice : slots) voice.resampler.prepare();
     }
     std::vector<Voice> slots;
-    size_t limit = 0;
+    size_t limit = 0, occupiedPrefix = 0;
+    size_t addedBegin = 0, addedEnd = 0;
 
     auto begin() { return slots.begin(); }
     auto end() { return slots.begin() + limit; }
     auto begin() const { return slots.begin(); }
     auto end() const { return slots.begin() + limit; }
-    void include(const Voice *v) { limit = std::max(limit, size_t(v - slots.data()) + 1); }
-    void trim() { while (limit && !slots[limit - 1].region) --limit; }
+    Voice *allocate(unsigned part, const Preset *tone, const Region &r, uint64_t serial, double rate);
+    void trackAdditions() { addedBegin = slots.size(); addedEnd = 0; }
+    void include(const Voice *v) {
+        size_t index = v - slots.data();
+        limit = std::max(limit, index + 1);
+        addedBegin = std::min(addedBegin, index);
+        addedEnd = std::max(addedEnd, index + 1);
+    }
+    void trim() {
+        occupiedPrefix = 0; // A render, reset or All Sound Off may have freed slots.
+        while (limit && !slots[limit - 1].region) --limit;
+    }
 };
 
 struct Mix {

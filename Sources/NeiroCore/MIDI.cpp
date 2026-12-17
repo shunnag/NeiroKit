@@ -4,6 +4,32 @@
 
 using namespace neiro;
 
+Voice *VoicePool::allocate(unsigned part, const Preset *tone, const Region &r, uint64_t serial, double rate) {
+    // Exclusive class needs a complete scan even with free slots.
+    if (!r.gen[exclusiveClass]) {
+        while (occupiedPrefix < limit && slots[occupiedPrefix].region) ++occupiedPrefix;
+        if (occupiedPrefix < slots.size()) return &slots[occupiedPrefix];
+    }
+    Voice *candidate = nullptr;
+    for (auto &v : slots) {
+        if (!v.region) {
+            candidate = &v;
+            continue;
+        }
+        if (r.gen[exclusiveClass] && v.note != serial && v.channel == int(part) &&
+            v.preset == tone && v.region->gen[exclusiveClass] == r.gen[exclusiveClass]) {
+            v.pressed = v.sostenuto = false;
+            v.volume.finish(int(rate * 0.005));
+        }
+        if (candidate && !candidate->region) continue;
+        // Prefer a fading note and otherwise the oldest. Keep the layers
+        // just allocated for this note until all older voices are gone.
+        if (!candidate || (v.releasing() && !candidate->releasing()) ||
+            (v.releasing() == candidate->releasing() && v.note < candidate->note)) candidate = &v;
+    }
+    return candidate;
+}
+
 void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
     auto &ch = channels[part];
     if (!ch.preset || key < ch.lowKey || key > ch.highKey ||
@@ -34,24 +60,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
     }
     uint64_t serial = ++noteSerial;
     tone->play(sampleKey, velocity, [&](const Region &r) {
-        Voice *candidate = nullptr;
-        for (auto &v : voices.slots) {
-            if (!v.region) {
-                candidate = &v;
-                if (!r.gen[exclusiveClass]) break;
-                continue;
-            }
-            if (r.gen[exclusiveClass] && v.note != serial && v.channel == int(part) &&
-                v.preset == tone && v.region->gen[exclusiveClass] == r.gen[exclusiveClass]) {
-                v.pressed = v.sostenuto = false;
-                v.volume.finish(int(rate * 0.005));
-            }
-            if (candidate && !candidate->region) continue;
-            // Prefer a fading note and otherwise the oldest. Keep the layers
-            // just allocated for this note until all older voices are gone.
-            if (!candidate || (v.releasing() && !candidate->releasing()) ||
-                (v.releasing() == candidate->releasing() && v.note < candidate->note)) candidate = &v;
-        }
+        Voice *candidate = voices.allocate(part, tone, r, serial, rate);
         if (!candidate || (candidate->region && candidate->note == serial)) return false;
         candidate->start(ch, *tone, r, part, key, sampleKey, velocity, serial, rate);
         voices.include(candidate);
