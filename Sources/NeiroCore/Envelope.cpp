@@ -6,6 +6,7 @@ namespace neiro {
 namespace {
 int timeFrames(double rate, float timecents) {
     if (timecents <= -32768) return 0;
+    if (timecents <= -12000) return int(std::round(rate / 1024));
     double seconds = std::exp2(std::clamp(timecents, -12000.f, 8000.f) / 1200.);
     return int(std::round(rate * seconds));
 }
@@ -100,7 +101,8 @@ void Filter::configure(double rate, float cents, float q) {
 
 void LFO::setup(double rate, float delay, float frequency) {
     delayFrames = timeFrames(rate, delay);
-    speed = 8.1757989156 * std::exp2(std::clamp(frequency, -16000.f, 4500.f) / 1200.) / rate;
+    const double ratio = frequency == 0 ? 1 : std::exp2(std::clamp(frequency, -16000.f, 4500.f) / 1200.);
+    speed = 8.1757989156 * ratio / rate;
 }
 
 float LFO::value(uint64_t frame) const {

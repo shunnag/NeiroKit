@@ -16,6 +16,7 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
         float left[blockSize]{}, right[blockSize]{};
         float insertL[blockSize]{}, insertR[blockSize]{};
         float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
+        bool sends = false;
     };
     while (frames) {
         size_t count = std::min(blockSize, frames);
@@ -24,6 +25,7 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             if (!v.region) continue;
             auto &m = mix[bus(v.channel)];
             bool insert = modules[bus(v.channel)].effects.variation.inserts(v.channel);
+            m.sends |= insert || v.reverbSend || v.chorusSend || v.delaySend;
             float *left = insert ? m.insertL : m.left;
             float *right = insert ? m.insertR : m.right;
             // Separate the serial filter from the independent mix lanes.
@@ -45,9 +47,13 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             const float scale = gain * module.master * module.attenuation;
             const float left = scale * std::min(1.f, 1 - module.pan);
             const float right = scale * std::min(1.f, 1 + module.pan);
+            // A dry or idle block can bypass every effect once all tails die.
+            if (m.sends || module.effects.hasTail()) {
+                for (size_t i = 0; i < count; ++i)
+                    module.effects.apply(m.room[i], m.chorus[i], m.delay[i], m.insertL[i], m.insertR[i],
+                                         m.left[i], m.right[i]);
+            }
             for (size_t i = 0; i < count; ++i) {
-                module.effects.apply(m.room[i], m.chorus[i], m.delay[i], m.insertL[i], m.insertR[i],
-                                     m.left[i], m.right[i]);
                 auto &l = outL[stride * i];
                 auto &r = outR[stride * i];
                 l = (add || b ? l : 0.f) + m.left[i] * left;

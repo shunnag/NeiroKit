@@ -32,7 +32,8 @@ float Effects::Line::tap(double distance) const {
     double index = pos + double(samples.size()) - distance;
     size_t i = size_t(index);
     float frac = float(index - i);
-    i %= samples.size();
+    // Distance is clamped to one revolution, so at most one wrap is possible.
+    if (i >= samples.size()) i -= samples.size();
     size_t j = i + 1 == samples.size() ? 0 : i + 1;
     return samples[i] + (samples[j] - samples[i]) * frac;
 }

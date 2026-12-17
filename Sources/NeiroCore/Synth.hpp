@@ -130,6 +130,7 @@ public:
     } settings;
 
     explicit Effects(double rate);
+    bool hasTail() const { return tail || variation.hasTail(); }
     void clear();
     void apply(float reverbIn, float chorusIn, float delayIn, float insertL, float insertR,
                float &left, float &right);
