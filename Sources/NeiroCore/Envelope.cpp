@@ -105,10 +105,4 @@ void LFO::setup(double rate, float delay, float frequency) {
     speed = 8.1757989156 * ratio / rate;
 }
 
-float LFO::value(uint64_t frame) const {
-    if (frame <= static_cast<uint64_t>(delayFrames)) return 0;
-    double cycle = (frame - delayFrames) * speed + 0.25;
-    return float(1 - 4 * std::abs(cycle - std::floor(cycle) - 0.5));
-}
-
 } // namespace neiro

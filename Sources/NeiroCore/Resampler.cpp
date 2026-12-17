@@ -36,11 +36,6 @@ void Resampler::prepare() {
     kernels = &shared;
 }
 
-void Resampler::setStride(double step) {
-    int index = std::max(1, int(bands / std::max(step, 1.0))) - 1;
-    band = &kernels->data[index];
-}
-
 namespace {
 // Keep the single rounding of the original scalar boundary sum, even
 // if the compiler vectorizes the loads and separate accumulators.

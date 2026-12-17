@@ -178,6 +178,10 @@ void Voice::start(const Channel &ch, const Preset &tone, const Region &r,
     update(ch, rate, true);
 }
 
+double Voice::stepForPitch(double rate, double pitch) const {
+    return (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
+}
+
 void Voice::control(double rate, float env, bool audible) {
     if (steady && !dirtied) {
         if (audible && fadeLength && !fadeFrame) prepareOutput(rate);
@@ -188,7 +192,7 @@ void Voice::control(double rate, float env, bool audible) {
     double pitch = cents + (pitchVibrato ? pitchVibrato * vibrato.value(age) : 0)
                    + pitchLFO * mod + pitchEnv * env;
     if (age < glideFrames) pitch += glideCents * (1.0 - double(age) / glideFrames);
-    stride = (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
+    stride = stepForPitch(rate, pitch);
     controlCutoff = cutoff + filterEnv * env + filterLFO * mod;
     controlMod = mod;
     steady = !usesLFO && !pitchVibrato && !pitchEnv && !filterEnv && age >= glideFrames;
@@ -232,6 +236,17 @@ float Voice::tick(const Bank *bank, double rate) {
 }
 
 size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frames) {
+    // When only vibrato changes the pitch, the steps are independent of
+    // the sample and envelope recurrences. Compute the exact control ticks
+    // of this request together. A MIDI event always ends the request.
+    std::array<double, (Mix::blockSize + 15) / 16> steps;
+    const bool vibratoOnly = frames >= 32 && frames <= Mix::blockSize && region && pitchVibrato &&
+        !pitchLFO && !pitchEnv && !filterEnv && !filterLFO && !volumeLFO &&
+        age >= glideFrames && fadeFrame == fadeLength;
+    if (vibratoOnly) {
+        for (size_t i = (16 - (age & 15)) & 15; i < frames; i += 16)
+            steps[i / 16] = stepForPitch(rate, cents + pitchVibrato * vibrato.value(age + i));
+    }
     size_t n = 0;
     while (n < frames && region) {
         size_t count = std::min<size_t>(frames - n, 16 - (age & 15));
@@ -248,7 +263,12 @@ size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frame
                 n += count;
                 continue;
             }
-            if (dirtied || !(age & 15)) control(rate, modulation.level, true);
+            if (dirtied || !(age & 15)) {
+                if (vibratoOnly && !dirtied) {
+                    stride = steps[n / 16];
+                    resampler.setStride(stride);
+                } else control(rate, modulation.level, true);
+            }
             const int mode = region->gen[modes] & 3;
             const bool loop = mode == 1 || (mode == 3 && !releasing());
             float amp = volume.level;
@@ -258,14 +278,14 @@ size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frame
                 return sample;
             };
             // Interleave the serial filter with the next group of sinc reads
-            // only while the pitch and coefficients are constant. With a
-            // changing stride it is faster to finish the interpolation first.
+            // when the stride is constant or already computed. If it still
+            // depends on an envelope, finish the interpolation first.
             bool fused = false;
 #if defined(__aarch64__)
-            if (steady && !filter.bypass) {
-                // No control changes are due. Stop at the next envelope
-                // boundary or the end of this request, never a future block.
-                size_t length = frames - n;
+            if ((steady || vibratoOnly) && !filter.bypass) {
+                // A steady note can proceed to the next envelope boundary.
+                // With vibrato, stop at each control tick as well.
+                size_t length = steady ? frames - n : count;
                 if (volume.remaining) length = std::min(length, size_t(volume.remaining));
                 if (modulation.remaining) length = std::min(length, size_t(modulation.remaining));
                 fused = resampler.span(bank, *region, position, stride, loop, wrapped, samples + n, length, filtered);

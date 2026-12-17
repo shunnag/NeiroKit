@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "Bank.hpp"
+#include <algorithm>
 
 namespace neiro {
 
@@ -26,7 +27,10 @@ class Resampler {
 
 public:
     void prepare();
-    void setStride(double step);
+    void setStride(double step) {
+        int index = step <= 1 ? bands - 1 : std::max(1, int(bands / step)) - 1;
+        band = &kernels->data[index];
+    }
     // Up to one mix block. A playhead that crosses an end point
     // needs the scalar path. Failure leaves the cursor unchanged.
     bool span(const Bank &bank, const Region &region, double &position, double step,

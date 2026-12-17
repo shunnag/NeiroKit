@@ -57,7 +57,11 @@ struct LFO {
     double speed = 0;
     int delayFrames = 0;
     void setup(double rate, float delay, float frequency);
-    float value(uint64_t frame) const;
+    float value(uint64_t frame) const {
+        if (frame <= static_cast<uint64_t>(delayFrames)) return 0;
+        double cycle = (frame - delayFrames) * speed + 0.25;
+        return float(1 - 4 * std::abs(cycle - std::floor(cycle) - 0.5));
+    }
 };
 
 // Fold controls only until the next event barrier. A custom SF2 modulator
@@ -96,6 +100,7 @@ struct Voice {
                uint64_t note, double rate);
     void off() { volume.finish(); modulation.finish(); }
     bool releasing() const { return volume.stage >= Envelope::release; }
+    double stepForPitch(double rate, double pitch) const;
     void control(double rate, float env, bool audible);
     void prepareOutput(double rate);
     template<bool audible> float tick(const Bank *bank, double rate);
