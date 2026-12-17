@@ -8,12 +8,31 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
 #include <vector>
 
 namespace {
 void check(bool condition, const char *message) {
     if (!condition) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
+}
+
+uint64_t threadNanoseconds() {
+#if defined(__x86_64__)
+    // Under translation CLOCK_THREAD_CPUTIME_ID can scale native thread
+    // ticks using the translated timebase. Read the kernel's converted
+    // user and system times instead. Only sampled twice per performance.
+    thread_basic_info_data_t info{};
+    mach_msg_type_number_t size = THREAD_BASIC_INFO_COUNT;
+    auto thread = pthread_mach_thread_np(pthread_self());
+    check(thread_info(thread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &size) == KERN_SUCCESS,
+          "Thread CPU time unavailable");
+    return (uint64_t(info.user_time.seconds) + info.system_time.seconds) * 1'000'000'000ULL +
+           (info.user_time.microseconds + info.system_time.microseconds) * 1'000ULL;
+#else
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+#endif
 }
 
 struct Message {
@@ -123,9 +142,11 @@ void measure(NeiroLive *live, Part part, unsigned rate, unsigned frames, unsigne
     // logging, validation, tick conversion and time spent off the CPU.
     reset();
     size_t index = 0;
-    const auto start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+    const auto start = threadNanoseconds();
     for (const auto &block : line.blocks) render(block, index);
-    const auto elapsed = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start;
+    const auto stop = threadNanoseconds();
+    check(stop >= start && stop != 0, "Invalid thread CPU time");
+    const auto elapsed = stop - start;
     check(!neiro_live_overruns(live) && index == line.messages.size(), "Incomplete MIDI timeline");
     const double cpu = elapsed * 0.001 / count;
     std::sort(wall.begin(), wall.end());
