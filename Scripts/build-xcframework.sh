@@ -10,9 +10,14 @@ bundle="$work/NeiroKit.xcframework"
 # The C++ implementation is private. Only the public C ABI goes into each slice.
 mkdir "$work/core"
 cp Sources/NeiroCore/include/NeiroCore.h "$work/core"
+cp Sources/NeiroAudio/include/NeiroAudio.h "$work/core"
 cat > "$work/core/module.modulemap" <<'MAP'
 module NeiroCore {
     header "NeiroCore.h"
+    export *
+}
+module NeiroAudio {
+    header "NeiroAudio.h"
     export *
 }
 MAP
@@ -72,12 +77,14 @@ PLIST
             xcrun --sdk "$sdk_name" clang++ -target "$arch-apple-$triple" -isysroot "$sdk" -O3 -std=c++17 \
                 -ISources/NeiroCore/include -c "$src" -o "$dir/$(basename "$src").o"
         done
+        xcrun --sdk "$sdk_name" clang++ -target "$arch-apple-$triple" -isysroot "$sdk" -O3 -std=c++17 \
+            -fobjc-arc -I"$work/core" -c Sources/NeiroAudio/Audio.mm -o "$dir/Audio.mm.o"
         xcrun --sdk "$sdk_name" swiftc -target "$arch-apple-$triple" -sdk "$sdk" -I "$work/core" -swift-version 6 -O \
             -parse-as-library -whole-module-optimization -enable-library-evolution \
             -module-name NeiroKit -emit-module -emit-module-path "$dir/NeiroKit.swiftmodule" \
             -emit-module-interface-path "$modules/$arch-apple-$module.swiftinterface" \
             -emit-library -Xlinker -install_name -Xlinker "@rpath/${version#"$root/"}"/NeiroKit \
-            Sources/NeiroKit/*.swift "$dir"/*.o -lc++ -o "$dir/NeiroKit"
+            Sources/NeiroKit/*.swift "$dir"/*.o -lc++ -framework AVFAudio -framework CoreMIDI -o "$dir/NeiroKit"
         binaries+=("$dir/NeiroKit")
     done
     xcrun lipo -create "${binaries[@]}" -output "$version/NeiroKit"
@@ -117,6 +124,11 @@ func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) t
     try renderer.render(into: buffer)
     try renderer.synthesizer.mix(into: buffer)
 }
+func live(_ font: SoundFont) throws -> AVAudioSourceNode {
+    let instrument = try LiveInstrument(soundFont: font, preset: .init(bank: 0, program: 0), sampleRate: 48_000)
+    instrument.send(0x90, 69, 100)
+    return instrument.makeSourceNode()
+}
 SWIFT
 cat > "$work/client.c" <<'C'
 #include <NeiroKit/NeiroCore.h>
@@ -126,6 +138,10 @@ int main(void) {
     NeiroErrorInfo info = {0};
     if (neiro_bank_open_fd(-1, NEIRO_BANK_COPY, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_open_memory(NULL, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_bank_prepare(NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_live_create(NULL, NULL, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_live_send(NULL, 0, 0x90, 69, 100, 0)) return 1;
+    neiro_live_render_planar(NULL, NULL, NULL, 0, 0);
     if (neiro_synth_create_ex(NULL, 48000, 64, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_synth_configure_ex(NULL, NEIRO_XG, 0, NULL, 0, &info)) return 1;
     neiro_synth_advance(NULL, 1);

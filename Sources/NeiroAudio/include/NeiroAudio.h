@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+#ifndef NEIRO_AUDIO_H
+#define NEIRO_AUDIO_H
+
+#ifdef __OBJC__
+#import <AVFAudio/AVFAudio.h>
+#import <CoreMIDI/CoreMIDI.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct NeiroLive;
+
+NS_ASSUME_NONNULL_BEGIN
+AVAudioSourceNode *neiro_audio_source(struct NeiroLive *live, double rate) NS_RETURNS_RETAINED;
+OSStatus neiro_midi_input(struct NeiroLive *live, unsigned port, int group, MIDIClientRef client,
+                          CFStringRef name, MIDIPortRef *result);
+unsigned neiro_midi_receive(struct NeiroLive *live, unsigned port, int group,
+                            const MIDIEventList *events);
+NS_ASSUME_NONNULL_END
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+#endif
