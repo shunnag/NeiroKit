@@ -28,6 +28,7 @@ jobs:
       - run: swift test
       - run: swift build -c release
       - run: Scripts/test-core.sh
+      - run: Scripts/benchmark.sh --seconds 1
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
 

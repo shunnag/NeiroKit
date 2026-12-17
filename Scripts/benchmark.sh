@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# No audio device is opened by the default benchmarks.
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
+       Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim]
+                             [--built-in [--quantum 64|128]]
+
+Default: generated sine bank, offline, 64 frames, 4 s per case.
+--compare builds the local 0.5.2 git tag and verifies matching PCM.
+--device times 500 virtual notes with a silent output. No audio is saved.
+--built-in targets the built-in output for this process only.
+--quantum temporarily changes the shared built-in buffer until normal exit.
+It can interrupt other audio. Omit this option to leave device settings alone.
+Use a local SF2 with bank 0 / program 0 and a playable note 69.
+HELP
+}
+
+frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
+offline=no hardware=no
+while (($#)); do
+    case "$1" in
+        --bank) bank=${2:?Missing bank}; shift ;;
+        --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
+        --seconds) offline=yes; seconds=${2:?Missing duration}; shift ;;
+        --compare) offline=yes; compare=yes ;;
+        --device) device=yes ;;
+        --built-in) hardware=yes; builtin=yes ;;
+        --quantum) hardware=yes; quantum=${2:?Missing I/O quantum}; shift ;;
+        --notes) hardware=yes; notes=${2:?Missing note count}; shift ;;
+        --trim) hardware=yes; trim=yes ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
+      -n $quantum && ( $builtin != yes || ! $quantum =~ ^(64|128)$ ) ]]; then
+    usage >&2
+    exit 2
+fi
+for value in "$frames" "$seconds" "$notes"; do
+    [[ $value =~ ^[1-9][0-9]{0,4}$ ]] || { usage >&2; exit 2; }
+done
+if ((frames > 4096 || seconds > 60 || notes > 10000)); then usage >&2; exit 2; fi
+if [[ -n $bank && $bank != /* ]]; then bank="$PWD/$bank"; fi
+cd "$(dirname "$0")/.."
+root=$PWD
+work=$(mktemp -d "${TMPDIR:-/tmp}/neiro-bench.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+if [[ $compare == yes ]]; then
+    git archive refs/tags/0.5.2 Sources/NeiroCore | tar -x -C "$work"
+fi
+if [[ -z $bank ]]; then
+    swift build -c release --product neiro >&2
+    bank="$work/generated.sf2"
+    "$(swift build -c release --show-bin-path)/neiro" make-test-bank "$bank" >&2
+fi
+[[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
+cxx=$(xcrun -f clang++)
+flags=(-std=c++17 -mmacosx-version-min=13.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
+compile() {
+    local core=$1 dest=$2
+    mkdir "$dest"
+    (cd "$dest" && printf '%s\0' "$core"/*.cpp |
+        xargs -0 -n 1 -P 4 "$cxx" "${flags[@]}" -I"$core/include" -c)
+}
+compile "$root/Sources/NeiroCore" "$work/current"
+current=(-ISources/NeiroCore/include "$work"/current/*.o)
+"$cxx" "${flags[@]}" -fobjc-arc "${current[@]}" -ISources/NeiroAudio/include \
+    Sources/NeiroAudio/Audio.mm Benchmarks/LiveLatency.mm -framework CoreMIDI \
+    -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
+if [[ $device == yes ]]; then
+    args=(--notes "$notes")
+    if [[ $builtin == yes ]]; then args+=(--built-in); fi
+    if [[ $trim == yes ]]; then args+=(--trim); fi
+    if [[ -n $quantum ]]; then args+=(--quantum "$quantum"); fi
+    "$work/device" "$bank" "${args[@]}"
+    exit
+fi
+
+run_render() {
+    local name=$1
+    shift
+    "$cxx" "${flags[@]}" "$@" Benchmarks/Render.cpp -o "$work/$name"
+    echo "# $name, 48000 Hz"
+    "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
+    cut -d, -f1-4,13 "$work/$name.csv" > "$work/$name.hashes"
+}
+if [[ $compare == yes ]]; then
+    compile "$work/Sources/NeiroCore" "$work/baseline"
+    run_render v0.5.2 -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+fi
+run_render mapped "${current[@]}"
+run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
+diff -u "$work/mapped.hashes" "$work/prepared.hashes"
+if [[ $compare == yes ]]; then diff -u "$work/v0.5.2.hashes" "$work/mapped.hashes"; fi
+echo "# controllers, 96000 Hz, 64 frames"
+"$cxx" "${flags[@]}" "${current[@]}" Benchmarks/Controllers.cpp -o "$work/controllers"
+"$work/controllers" "$bank"

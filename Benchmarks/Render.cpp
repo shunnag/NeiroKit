@@ -35,12 +35,8 @@ void run(NeiroSynth *s, unsigned keys, unsigned frames, unsigned seconds) {
     uint64_t hash = 14695981039346656037ull;
     double peak = 0;
     size_t late = 0;
-    for (double &time : times) {
-        start = Clock::now();
-        neiro_synth_render_planar(s, left.data(), right.data(), frames);
-        time = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
-        if (time > budget) ++late;
-        // Deliberately outside of the measured section.
+    // Include the first chord in the hash. Never time validation or hashing.
+    const auto validate = [&] {
         for (auto *channel : {&left, &right}) for (float x : *channel) {
             if (!std::isfinite(x)) std::abort();
             peak = std::max(peak, std::abs(double(x)));
@@ -48,6 +44,14 @@ void run(NeiroSynth *s, unsigned keys, unsigned frames, unsigned seconds) {
             std::memcpy(&bits, &x, sizeof bits);
             hash = (hash ^ bits) * 1099511628211ull;
         }
+    };
+    validate();
+    for (double &time : times) {
+        start = Clock::now();
+        neiro_synth_render_planar(s, left.data(), right.data(), frames);
+        time = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+        if (time > budget) ++late;
+        validate();
     }
     std::sort(times.begin(), times.end());
     const double total = std::accumulate(times.begin(), times.end(), 0.0);
@@ -68,8 +72,7 @@ int main(int argc, char **argv) {
     auto *bank = neiro_bank_open(argv[1], error, sizeof error);
     if (!bank) { std::fprintf(stderr, "%s\n", error); return 1; }
 #ifdef NEIRO_BENCH_PREPARE
-    NeiroPresetAddress preset{};
-    if (!neiro_bank_preset(bank, 0, &preset.bank, &preset.program)) return 1;
+    NeiroPresetAddress preset{0, 0};
     NeiroErrorInfo info{};
     auto start = Clock::now();
     auto *prepared = neiro_bank_prepare(bank, &preset, 1, 256u << 20, &info);

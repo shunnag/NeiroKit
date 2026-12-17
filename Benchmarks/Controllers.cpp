@@ -67,14 +67,19 @@ void run(NeiroLive *live, int load, unsigned notes) {
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
     NeiroPresetAddress piano{0, 0};
-    auto *bank = neiro_bank_open(argv[1], nullptr, 0);
-    auto *prepared = neiro_bank_prepare(bank, &piano, 1, 256U << 20, nullptr);
+    NeiroErrorInfo info{};
+    auto *bank = neiro_bank_open_ex(argv[1], NEIRO_BANK_MAPPED, &info);
+    if (!bank) { std::fprintf(stderr, "%s\n", info.message); return 1; }
+    auto *prepared = neiro_bank_prepare(bank, &piano, 1, 256U << 20, &info);
     neiro_bank_free(bank);
+    if (!prepared) { std::fprintf(stderr, "%s\n", info.message); return 1; }
     auto *synth = neiro_synth_create(prepared, rate, 128);
     neiro_bank_free(prepared);
     auto *live = neiro_live_create(synth, &piano, nullptr);
     if (!live) { neiro_synth_free(synth); return 1; }
     std::puts("keys,events,p50_us,p99_us,max_us,load_pct,late,overruns,pcm_hash");
     for (unsigned notes : {16, 64}) for (int n : {0, 1, 4, 16, -4}) run(live, n, notes);
+    bool overflow = neiro_live_overruns(live) != 0;
     neiro_live_free(live);
+    return overflow ? 1 : 0;
 }
