@@ -26,6 +26,7 @@ jobs:
       - run: swift --version
       - run: swift test
       - run: swift build -c release
+      - run: Scripts/test-core.sh
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
 

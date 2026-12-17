@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.3.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.4.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -55,8 +55,11 @@ Choose a product in your target's dependencies.
 | --- | --- |
 | Swift | `.product(name: "NeiroKit", package: "NeiroKit")` |
 | C or C++ | `.product(name: "NeiroCore", package: "NeiroKit")` |
+| Swift test target | `.product(name: "NeiroTestSupport", package: "NeiroKit")` |
 
-Both library products support macOS and iOS with Swift 6.2+. The desktop player and CLI are Mac applications. For a dynamic framework, run `Scripts/build-xcframework.sh` and add `.build/NeiroKit.xcframework` to the app target with **Embed & Sign**. It contains macOS (arm64 and x86_64), iOS (arm64) and iOS Simulator (arm64 and x86_64) variants. Use `import NeiroKit` in Swift or `#include <NeiroKit/NeiroCore.h>` in C. Link only one copy of the library.
+All three library products support macOS and iOS with Swift 6.2+. The desktop player and CLI are Mac applications. For a dynamic framework, run `Scripts/build-xcframework.sh` and add `.build/NeiroKit.xcframework` to the app target with **Embed & Sign**. It contains macOS (arm64 and x86_64), iOS (arm64) and iOS Simulator (arm64 and x86_64) variants. Use `import NeiroKit` in Swift or `#include <NeiroKit/NeiroCore.h>` in C. Link only one copy of the library.
+
+For tests, `import NeiroTestSupport` and call `TestSoundFont.data()` or `try TestSoundFont.write(to: url)`. On a Mac you can also run `swift run -c release neiro make-test-bank /path/to/new.sf2`. Both generate the same small bank of sine waves. At note 69, bank 0 programs 0 and 1 play 440 Hz and 880 Hz. Bank 128 program 0 plays 440 Hz. The generator requires a new destination and is separate from the playback libraries and XCFramework.
 
 ## Swift playback
 
@@ -76,6 +79,8 @@ func play(songURL: URL, bankURL: URL) async throws {
 For interactive playback, keep the player on your view model. The async call returns when the song finishes or stops. Observe `state`, `currentTime` and `duration`, set `volume`, and call `pause()`, `resume()` or `stop()`. Parse large files off the main actor as in the [sample app](../Sources/NeiroPlayer/Library.swift).
 
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
+
+The default `SoundFont(url:)` maps the source file read-only until the last user releases it. For small files that the provider may replace, use `try SoundFont(url: url, storage: .copy)` or `try entry.open(storage: .copy)`. This reads the entire bank into memory and releases file access after loading. Consider the device's memory budget before choosing this option.
 
 ## MIDI profiles and mappings
 
@@ -108,6 +113,8 @@ Each array frame contains two Float32 samples in left, right order. Use `render(
 
 For either channel layout, pass a stereo Float32 `AVAudioPCMBuffer` at the same rate as the synth or renderer. `try renderer.render(into: buffer)` fills up to the buffer's capacity, sets `frameLength` and returns the valid frame count. A short final block is normal. Stop scheduling when the count is zero. `try synth.mix(into: buffer)` adds to the current `frameLength`. Reuse each buffer after its consumer has finished with it.
 
+`synth.advance(frames:)` advances voice positions, envelopes and modulation without reading samples or producing PCM. Apply incoming MIDI at the same boundaries as for rendered audio. `renderer.advance(frames:)` also processes scheduled events and returns the actual distance advanced. A nonzero skip discards effect tails and filter history. Surviving voices fade in over 2 ms. For continuous effect tails, render the skipped interval into a scratch buffer.
+
 ## C host integration
 
 Use `#include <NeiroCore.h>` with the SwiftPM product. Open a bank with `neiro_bank_open`, pass it to `neiro_synth_create` and release the bank handle with `neiro_bank_free`. The synth retains the mapping. Before sending an event, render the elapsed time under the previous MIDI state.
@@ -124,6 +131,10 @@ void mix_then_send(NeiroSynth *synth, int32_t *stereo, size_t elapsed_frames, ui
 This mixer adds a signal at 16-bit PCM scale to a signed 32-bit stereo buffer. The Float32 equivalents are `neiro_synth_mix_f32` for interleaved PCM and `neiro_synth_mix_planar` for separate channels. To overwrite the destination, use `neiro_synth_render` or `neiro_synth_render_planar`. Release the synth with `neiro_synth_free`. See [NeiroPort.c](../Examples/NP2A/NeiroPort.c) for an adapter with guest-clock synchronization, reset and disconnect handling.
 
 A bank can be shared by independent synths. Serialize calls to each synth and renderer. Keep the mapped SF2 file unchanged while it is open. Reading samples can cause page faults. Synthesize on a producer or emulation thread, outside the hardware audio callback.
+
+Use `neiro_bank_open_ex` or `neiro_bank_open_fd` with `NEIRO_BANK_MAPPED` or `NEIRO_BANK_COPY`. The file descriptor stays open at its original offset. `neiro_bank_open_memory` copies the data. These calls, `neiro_synth_create_ex` and `neiro_synth_configure_ex` accept an optional `NeiroErrorInfo *`. Use the stable code for localization. The zero-based rule index is `SIZE_MAX` when no rule applies. See the [host guide](Host.md) for details.
+
+Use `neiro_synth_advance` to skip audio. To set a mix level, start with a full-scale mono voice at velocity 127, CC7 and CC11 at 127, centered pan, maximum master volume and no extra attenuation or effects. Each channel peaks at gain divided by √2. The default gain of 0.5 gives −9.03 dBFS. The generated test bank has half-scale samples, giving −15.05 dBFS or about 5,793 at PCM16 scale. `neiro_synth_mix_i32` adds zero for NaN and saturates infinities at the Int32 limits. Limit the final sum before converting to PCM16.
 
 ## Compatibility
 

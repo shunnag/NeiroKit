@@ -8,15 +8,17 @@ let package = Package(
     products: [
         .library(name: "NeiroKit", targets: ["NeiroKit"]),
         .library(name: "NeiroCore", targets: ["NeiroCore"]),
+        .library(name: "NeiroTestSupport", targets: ["NeiroTestSupport"]),
         .executable(name: "neiro", targets: ["neiro"]),
         .executable(name: "NeiroPlayer", targets: ["NeiroPlayer"]),
     ],
     targets: [
         .target(name: "NeiroCore", publicHeadersPath: "include"),
         .target(name: "NeiroKit", dependencies: ["NeiroCore"]),
-        .executableTarget(name: "neiro", dependencies: ["NeiroKit"]),
+        .target(name: "NeiroTestSupport"),
+        .executableTarget(name: "neiro", dependencies: ["NeiroKit", "NeiroTestSupport"]),
         .executableTarget(name: "NeiroPlayer", dependencies: ["NeiroKit"]),
-        .testTarget(name: "NeiroKitTests", dependencies: ["NeiroKit", "NeiroCore"]),
+        .testTarget(name: "NeiroKitTests", dependencies: ["NeiroKit", "NeiroCore", "NeiroTestSupport"]),
     ],
     cxxLanguageStandard: .cxx17
 )

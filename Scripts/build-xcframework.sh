@@ -57,8 +57,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>3</string>
-    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>4</string>
+    <key>CFBundleShortVersionString</key><string>0.4.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>
@@ -108,7 +108,9 @@ let saved = try JSONEncoder().encode(options)
 let restored = try JSONDecoder().decode(MIDIConfiguration.self, from: saved)
 precondition(restored == options)
 func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) throws {
-    let renderer = try MIDIRenderer(file: song, soundFont: reference.open())
+    let renderer = try MIDIRenderer(file: song, soundFont: reference.open(storage: .copy))
+    _ = renderer.advance(frames: 10)
+    renderer.synthesizer.advance(frames: 100)
     try renderer.render(into: buffer)
     try renderer.synthesizer.mix(into: buffer)
 }
@@ -118,6 +120,12 @@ cat > "$work/client.c" <<'C'
 int main(void) {
     char error[128] = {0};
     NeiroSelection out = {0};
+    NeiroErrorInfo info = {0};
+    if (neiro_bank_open_fd(-1, NEIRO_BANK_COPY, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_bank_open_memory(NULL, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_synth_create_ex(NULL, 48000, 64, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_synth_configure_ex(NULL, NEIRO_XG, 0, NULL, 0, &info)) return 1;
+    neiro_synth_advance(NULL, 1);
     if (neiro_synth_configure(NULL, NEIRO_SC55, 0, NULL, 0)) return 1;
     if (neiro_synth_selection(NULL, 16, &out)) return 1;
     neiro_synth_write_port(NULL, 1, 0xff);

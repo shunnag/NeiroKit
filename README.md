@@ -5,7 +5,7 @@
 
 **macOS 13・iOS 16 以降のアプリで使える MIDI 再生フレームワークです。** MIDI ファイルを再生するほか、MIDI バイト列を外部 SoundFont 2 で合成して、自分のアプリのミキサーに渡せます。
 
-[English guide](Docs/English.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
+[English guide](Docs/English.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
 
 MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。`MIDIPlayer` は AVAudioEngine で再生します。`MIDIRenderer` と `Synthesizer` は音声デバイスを開かずに使えます。サードパーティーのライブラリへの依存はありません。
 
@@ -41,6 +41,7 @@ swift run -c release neiro probe   "/path/to/bank.sf2"
 swift run -c release neiro resolve "/path/to/bank.sf2" 0 64 33 --profile xg
 swift run -c release neiro play    "/path/to/bank.sf2" "/path/to/song.mid"
 swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/path/to/new.wav"
+swift run -c release neiro make-test-bank "/path/to/new.sf2"
 ```
 
 `inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
@@ -51,10 +52,10 @@ swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/pat
 
 ### Swift Package Manager
 
-Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリの 2 製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
+Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.3.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.4.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -63,6 +64,9 @@ Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケー�
 | --- | --- |
 | `.product(name: "NeiroKit", package: "NeiroKit")` | Swift からのファイル再生、音源管理、PCM 合成 |
 | `.product(name: "NeiroCore", package: "NeiroKit")` | C／C++ からの逐次 MIDI 入力とミキサーへの加算 |
+| `.product(name: "NeiroTestSupport", package: "NeiroKit")` | テスト専用の正弦波 SF2 生成 |
+
+外部ファイルを使う場合の読み込み方式、エラーの分類、無音での時間送り、ミキサーの基準レベル、テスト音源の生成方法は [アプリへの組み込み](Docs/Host.md) にまとめています。
 
 ### Xcode 用 XCFramework
 
@@ -182,7 +186,7 @@ MIDI 入力の時刻までの音声を合成してから、その入力をシン
 
 SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2、外部 MIDI デバイスの列挙・入力には未対応です。音色は選択した SF2 に依存します。GS／XG の全パラメーター、機種ごとのエフェクトや音源ハードウェアの完全な再現は対象外です。
 
-`SoundFont` は複数のシンセで共有できます。`Synthesizer` と `MIDIRenderer` はそれぞれ 1 本の直列実行経路で操作してください。SF2 は読み取り専用でメモリマップするため、使用中のファイルを直接書き換えたり切り詰めたりしないでください。ページの読み込みが発生するため、合成はハードウェアのリアルタイムコールバックの外で行います。プレーヤーと WAV 出力にはステレオリミッターがあります。生の PCM はホスト側で音量調整できるようにヘッドルームを保持します。
+`SoundFont` は複数のシンセで共有できます。`Synthesizer` と `MIDIRenderer` はそれぞれ 1 本の直列実行経路で操作してください。既定のメモリマップでは、使用中の SF2 を直接書き換えたり切り詰めたりしないでください。`SoundFont(url: url, storage: .copy)` は全体をメモリに読み込み、開いた後は元ファイルを解放します。合成はハードウェアのリアルタイムコールバックの外で行います。プレーヤーと WAV 出力にはステレオリミッターがあります。生の PCM はホスト側で音量調整できるようにヘッドルームを保持します。
 
 ## テスト
 

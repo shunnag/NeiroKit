@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import NeiroKit
+import NeiroTestSupport
 
 @main
 struct Command {
     static let usage = """
+    neiro make-test-bank <new.sf2>
     neiro inspect <bank.sf2>
     neiro probe   <bank.sf2>
     neiro play    <bank.sf2> <song.mid>
@@ -15,13 +17,20 @@ struct Command {
     Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg.
     MIDI bank and program numbers are decimal and zero-based.
 
-    A local SF2 file is required. Probe renders a short phrase without using the speakers.
+    Make-test-bank writes an original sine fixture and never replaces an existing file.
+    Other commands need a local SF2. Probe renders without using the speakers.
     """
 
     @MainActor static func main() async {
         var args = Array(CommandLine.arguments.dropFirst())
         if args == ["--help"] || args == ["-h"] { print(usage); return }
         do {
+            if args.first == "make-test-bank" {
+                guard args.count == 2 else { throw NeiroError.output(usage) }
+                try TestSoundFont.write(to: URL(fileURLWithPath: args[1]))
+                print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
+                return
+            }
             func option(_ flag: String) throws -> String? {
                 guard let i = args.firstIndex(of: flag) else { return nil }
                 guard i + 1 < args.count else { throw NeiroError.output(usage) }

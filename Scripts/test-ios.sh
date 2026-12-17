@@ -25,6 +25,7 @@ let package = Package(
         .testTarget(name: "NeiroKitTests", dependencies: [
             .product(name: "NeiroKit", package: "NeiroKit"),
             .product(name: "NeiroCore", package: "NeiroKit"),
+            .product(name: "NeiroTestSupport", package: "NeiroKit"),
         ]),
     ]
 )
