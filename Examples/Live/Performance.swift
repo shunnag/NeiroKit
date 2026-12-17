@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MIT
+import AVFAudio
+import CoreMIDI
+import Foundation
+import NeiroKit
+import SwiftUI
+
+/// Application policy for one live instrument. Neither a Swift task nor the
+/// UI is involved when a hardware key reaches the real-time input port.
+@MainActor
+final class Performance: ObservableObject {
+    struct Input: Identifiable, Equatable {
+        let id: MIDIEndpointRef
+        let name: String
+    }
+
+    @Published private(set) var inputs: [Input] = []
+    @Published private(set) var inputID = MIDIEndpointRef()
+    @Published private(set) var live: LiveInstrument?
+    @Published private(set) var loading = false
+    @Published private(set) var message: String?
+    @Published var volume: Float = 0.5 {
+        didSet { engine?.mainMixerNode.outputVolume = volume }
+    }
+    private var engine: AVAudioEngine?
+    private var client = MIDIClientRef()
+    private var inputPort = MIDIPortRef()
+    private var attached = MIDIEndpointRef()
+    private var buffer = OutputBuffer()
+    private var observers = [NSObjectProtocol]()
+    private var generation: UInt64 = 0
+    private var task: Task<Void, Never>?
+
+    func open() {
+        guard client == 0 else { return }
+        let status = MIDIClientCreateWithBlock("NeiroKit Live" as CFString, &client) { @Sendable [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        if status == noErr { refresh() }
+        else { message = "Core MIDI \(status)" }
+    }
+
+    func refresh() {
+        guard client != 0 else { return }
+        let available: [Input] = (0..<MIDIGetNumberOfSources()).compactMap { index in
+            let source = MIDIGetSource(index)
+            guard source != 0 else { return nil }
+            var label: Unmanaged<CFString>?
+            MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &label)
+            let name = label?.takeRetainedValue() as String? ?? "MIDI \(index + 1)"
+            return Input(id: source, name: name)
+        }
+        if inputs != available { inputs = available }
+        if inputID != 0 && !available.contains(where: { $0.id == inputID }) {
+            selectInput(0)
+            message = "MIDI 入力の接続が切れました。"
+        }
+    }
+
+    func selectInput(_ source: MIDIEndpointRef) {
+        disconnect()
+        live?.panic()
+        inputID = source
+        if let live {
+            do { try connect(live) }
+            catch {
+                inputID = 0
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    private func connect(_ instrument: LiveInstrument) throws {
+        guard inputID != 0 else { return }
+        let port = try instrument.makeMIDIInputPort(client: client)
+        let result = MIDIPortConnectSource(port, inputID, nil)
+        guard result == noErr else {
+            MIDIPortDispose(port)
+            throw NeiroError.invalidMIDI("入力機器に接続できませんでした（\(result)）。")
+        }
+        inputPort = port
+        attached = inputID
+    }
+
+    private func disconnect() {
+        if inputPort != 0 {
+            MIDIPortDisconnectSource(inputPort, attached)
+            MIDIPortDispose(inputPort)
+            inputPort = 0
+            attached = 0
+        }
+    }
+
+    func start(font: SoundFont, preset: SoundFont.Preset, frames: UInt32, trim: Bool) {
+        message = nil
+        stop()
+        guard message == nil else { return }
+        loading = true
+        let token = generation
+        task = Task {
+            do {
+                let address = SoundFontAddress(bank: preset.bank, program: preset.program)
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    try font.preparing([address])
+                }.value
+                try Task.checkCancellation()
+                try buffer.request(frames)
+                let graph = AVAudioEngine()
+                let output = graph.outputNode.outputFormat(forBus: 0)
+                guard output.channelCount > 0, output.sampleRate > 0 else {
+                    throw NeiroError.output("音声出力を利用できません。")
+                }
+                let rate = output.sampleRate
+                let instrument = try await Task.detached(priority: .userInitiated) {
+                    try LiveInstrument(prepared: prepared, sampleRate: rate,
+                                       fixedPreset: address, trimDefaultDelay: trim)
+                }.value
+                try Task.checkCancellation()
+                let node = instrument.makeSourceNode(limiting: true)
+                graph.attach(node)
+                #if compiler(>=6.4)
+                if #available(macOS 27.0, iOS 27.0, *) {
+                    try graph.connectNode(node, to: graph.mainMixerNode, format: instrument.audioFormat)
+                } else {
+                    graph.connect(node, to: graph.mainMixerNode, format: instrument.audioFormat)
+                }
+                #else
+                graph.connect(node, to: graph.mainMixerNode, format: instrument.audioFormat)
+                #endif
+                graph.mainMixerNode.outputVolume = volume
+                engine = graph
+                graph.prepare()
+                try graph.start()
+                live = instrument
+                loading = false
+                observe(graph, token: token)
+                try connect(instrument)
+            } catch {
+                guard generation == token else { return }
+                message = error.localizedDescription
+                stop()
+            }
+        }
+    }
+
+    private func observe(_ graph: AVAudioEngine, token: UInt64) {
+        let center = NotificationCenter.default
+        let changed: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generation == token else { return }
+                self.message = "音声出力が変わりました。演奏を再開してください。"
+                self.stop()
+            }
+        }
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph,
+                                            queue: nil) { _ in changed() })
+        #if os(iOS)
+        for name in [AVAudioSession.mediaServicesWereLostNotification,
+                     AVAudioSession.mediaServicesWereResetNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { _ in changed() })
+        }
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            observers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
+                                                object: nil, queue: nil) { _ in changed() })
+            return
+        }
+        #endif
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
+                                            object: nil, queue: nil) { note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                changed()
+            }
+        })
+        #endif
+    }
+
+    func stop() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        loading = false
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+        disconnect()
+        engine?.stop()
+        engine = nil
+        live = nil
+        do { try buffer.restore() }
+        catch { message = "バッファ設定の復元に失敗しました。\(error.localizedDescription)" }
+    }
+
+    func close() {
+        stop()
+        if client != 0 { MIDIClientDispose(client); client = 0 }
+        inputs = []
+        inputID = 0
+    }
+}

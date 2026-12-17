@@ -173,7 +173,7 @@ check_variant() {
             "$work/c-client"
         elif [[ $sdk_name == iphoneos ]]; then
             xcrun --sdk "$sdk_name" swiftc -target "$target" -sdk "$sdk" -F "$search" -swift-version 6 \
-                -typecheck Examples/iOS/SoundFontPlayerView.swift
+                -DNEIRO_LIVE_EXAMPLE -typecheck Examples/iOS/SoundFontPlayerView.swift Examples/Live/*.swift
         fi
     done
 }

@@ -13,7 +13,7 @@ esac
 cd "$work"
 ln -s "$root" NeiroKit
 mkdir -p Tests/NeiroKitTests
-ln -s "$root"/Tests/NeiroKitTests/*.swift "$root"/Examples/iOS/*.swift Tests/NeiroKitTests/
+ln -s "$root"/Tests/NeiroKitTests/*.swift "$root"/Examples/iOS/*.swift "$root"/Examples/Live/*.swift Tests/NeiroKitTests/
 cat > Package.swift <<'SWIFT'
 // swift-tools-version: 6.2
 import PackageDescription
@@ -26,7 +26,7 @@ let package = Package(
             .product(name: "NeiroKit", package: "NeiroKit"),
             .product(name: "NeiroCore", package: "NeiroKit"),
             .product(name: "NeiroTestSupport", package: "NeiroKit"),
-        ]),
+        ], swiftSettings: [.define("NEIRO_LIVE_EXAMPLE")]),
     ]
 )
 SWIFT

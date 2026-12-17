@@ -18,6 +18,9 @@ struct SoundFontPlayerView: View {
     @State private var loading = false
     @State private var message: String?
     @State private var playback: Task<Void, Never>?
+    #if NEIRO_LIVE_EXAMPLE
+    @State private var live = false
+    #endif
     private struct Selection {
         let id = UUID()
         let url: URL
@@ -34,6 +37,13 @@ struct SoundFontPlayerView: View {
                     }
                     Button("Choose a SoundFont…") { choose(bank: true) }
                         .disabled(loading)
+                    #if NEIRO_LIVE_EXAMPLE
+                    Button {
+                        stop()
+                        live = true
+                    } label: { Label("ライブ演奏", systemImage: "pianokeys") }
+                    .disabled(font == nil || loading)
+                    #endif
                 }
                 Section("Song") {
                     if !title.isEmpty { Text(title) }
@@ -89,6 +99,13 @@ struct SoundFontPlayerView: View {
             }
         }
         .onDisappear { stop() }
+        #if NEIRO_LIVE_EXAMPLE
+        .sheet(isPresented: $live) {
+            if let font, let preset = font.presets.first {
+                LiveKeyboardView(font: font, preset: preset)
+            }
+        }
+        #endif
     }
 
     private func choose(bank: Bool) {

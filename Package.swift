@@ -19,8 +19,10 @@ let package = Package(
         .target(name: "NeiroKit", dependencies: ["NeiroCore", "NeiroAudio"]),
         .target(name: "NeiroTestSupport"),
         .executableTarget(name: "neiro", dependencies: ["NeiroKit", "NeiroTestSupport"]),
-        .executableTarget(name: "NeiroPlayer", dependencies: ["NeiroKit"]),
-        .testTarget(name: "NeiroKitTests", dependencies: ["NeiroKit", "NeiroCore", "NeiroTestSupport"]),
+        .target(name: "NeiroLiveExample", dependencies: ["NeiroKit"], path: "Examples/Live"),
+        .executableTarget(name: "NeiroPlayer", dependencies: ["NeiroKit", "NeiroLiveExample"]),
+        .testTarget(name: "NeiroKitTests",
+                    dependencies: ["NeiroKit", "NeiroCore", "NeiroTestSupport", "NeiroLiveExample"]),
     ],
     cxxLanguageStandard: .cxx17
 )

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import NeiroKit
+import NeiroLiveExample
 import SwiftUI
 
 @main
@@ -62,7 +63,7 @@ private struct PlayerView: View {
                 if library.loading {
                     ProgressView("音色を読み込み中…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let bank = library.bank {
-                    Presets(bank: bank, audition: library.audition)
+                    Presets(bank: bank, audition: library.audition, stop: library.stop)
                         .id(library.selected)
                 } else {
                     VStack(spacing: 16) {
@@ -129,8 +130,15 @@ private struct Presets: View {
     }
     let bank: SoundFont
     let audition: (SoundFont.Preset) -> Void
+    let stop: () -> Void
     @State private var filter = ""
     @State private var selected: Int?
+    @State private var performance: Row?
+
+    private func playLive(_ index: Int) {
+        stop()
+        performance = Row(id: index, preset: bank.presets[index])
+    }
     private var rows: [Row] {
         bank.presets.enumerated().compactMap { i, p in
             guard filter.isEmpty || p.name.localizedCaseInsensitiveContains(filter) ||
@@ -150,6 +158,11 @@ private struct Presets: View {
             Button {
                 if let selected { audition(bank.presets[selected]) }
             } label: { Label("試聴", systemImage: "speaker.wave.2") }
+            .disabled(selected == nil)
+            Button {
+                if let selected { playLive(selected) }
+            } label: { Label("演奏", systemImage: "pianokeys") }
+            .help("画面鍵盤、キーボード、MIDI 入力で演奏")
             .disabled(selected == nil)
         }
         .padding(18)
@@ -171,11 +184,13 @@ private struct Presets: View {
         .contextMenu(forSelectionType: Int.self) { ids in
             if let id = ids.first {
                 Button("試聴") { audition(bank.presets[id]) }
+                Button("ライブ演奏…") { playLive(id) }
             }
         } primaryAction: { ids in
             if let id = ids.first { audition(bank.presets[id]) }
         }
         .onChange(of: filter) { _ in selected = nil }
+        .sheet(item: $performance) { row in LiveKeyboardView(font: bank, preset: row.preset) }
     }
 }
 
