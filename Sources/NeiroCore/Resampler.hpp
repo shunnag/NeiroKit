@@ -17,11 +17,11 @@ class Resampler {
         Table();
     };
 
-    static const Table &table();
+    const Table *kernels = nullptr;
     const Band *band = nullptr;
 
 public:
-    static void prepare() { (void)table(); }
+    void prepare();
     void setStride(double step);
     float sample(const Bank &bank, const Region &region, double position,
                  bool loop, bool wrapped) const;

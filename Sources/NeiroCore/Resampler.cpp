@@ -30,14 +30,16 @@ Resampler::Table::Table() {
     }
 }
 
-const Resampler::Table &Resampler::table() {
+void Resampler::prepare() {
+    // Only called while creating a synth. Keep the function-local static's
+    // initialization guard off the audio callback, even on the first note.
     static const Table shared;
-    return shared;
+    kernels = &shared;
 }
 
 void Resampler::setStride(double step) {
     int index = std::max(1, int(bands / std::max(step, 1.0))) - 1;
-    band = &table().data[index];
+    band = &kernels->data[index];
 }
 
 float Resampler::sample(const Bank &bank, const Region &r, double position,

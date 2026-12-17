@@ -24,6 +24,7 @@ jobs:
             exit 1
           fi
       - run: swift --version
+      - run: Scripts/check-realtime.sh
       - run: swift test
       - run: swift build -c release
       - run: Scripts/test-core.sh

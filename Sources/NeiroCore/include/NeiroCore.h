@@ -18,6 +18,16 @@ typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
 typedef struct NeiroLive NeiroLive;
 
+/* Also checked transitively by Scripts/check-realtime.sh. */
+#if defined(__has_attribute)
+#  if __has_attribute(nonblocking)
+#    define NEIRO_REALTIME __attribute__((nonblocking))
+#  endif
+#endif
+#ifndef NEIRO_REALTIME
+#  define NEIRO_REALTIME
+#endif
+
 typedef struct {
     uint16_t bank, program;
 } NeiroPresetAddress;
@@ -208,16 +218,17 @@ void neiro_live_free(NeiroLive *live);
  * ticks, or 0 for the next render. Returns 0 for invalid input or overflow.
  * On overflow pending notes are silenced to avoid a lost Note Off. */
 int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,
-                    uint8_t data2, uint64_t host_time);
+                    uint8_t data2, uint64_t host_time) NEIRO_REALTIME;
 /* Discard pending events, notes and tails at the next nonempty render.
  * New messages can be sent immediately after panic. */
-void neiro_live_panic(NeiroLive *live);
-uint64_t neiro_live_overruns(const NeiroLive *live);
+void neiro_live_panic(NeiroLive *live) NEIRO_REALTIME;
+uint64_t neiro_live_overruns(const NeiroLive *live) NEIRO_REALTIME;
 /* Replace Float32 stereo output. host_time is the first frame's host clock
  * timestamp. Late events play immediately. Pass 0 to play all events without
  * scheduling. A single caller drives either layout. No lookahead or clipping. */
-void neiro_live_render(NeiroLive *live, float *interleaved, size_t frames, uint64_t host_time);
-void neiro_live_render_planar(NeiroLive *live, float *left, float *right, size_t frames, uint64_t host_time);
+void neiro_live_render(NeiroLive *live, float *interleaved, size_t frames, uint64_t host_time) NEIRO_REALTIME;
+void neiro_live_render_planar(NeiroLive *live, float *left, float *right, size_t frames,
+                              uint64_t host_time) NEIRO_REALTIME;
 
 #ifdef __cplusplus
 }

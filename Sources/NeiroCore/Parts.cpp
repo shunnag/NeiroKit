@@ -7,7 +7,7 @@ using namespace neiro;
 NeiroSynth::NeiroSynth(const NeiroBank &source, double sampleRate, unsigned polyphony)
     : bank(source.data), mapping(*bank), rate(sampleRate),
       modules{Module(rate), Module(rate)}, voices(polyphony) {
-    Resampler::prepare();
+    for (auto &voice : voices) voice.resampler.prepare();
     reset();
 }
 
@@ -45,8 +45,8 @@ void NeiroSynth::initialize(unsigned port, uint8_t profile, bool keepDefaults) {
         ch.input = i;
         ch.rhythm = i % 16 == 9;
         if (profile == NEIRO_GM) {
-            ch.receive.reset(bankSelect);
-            ch.receive.reset(nonRegistered);
+            ch.receive[bankSelect] = false;
+            ch.receive[nonRegistered] = false;
         } else if (profile != NEIRO_AUTO) {
             ch.cc[91] = 40;
             if (profile == NEIRO_XG) {

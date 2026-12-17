@@ -58,13 +58,13 @@ void NeiroSynth::initMT32(unsigned part) {
     }
     ch.bendSemitones = 12;
     ch.cc[10] = pan[slot];
-    ch.receive.reset(bankSelect);
-    ch.receive.reset(nonRegistered);
-    ch.receive.reset(polyPressure);
-    ch.receive.reset(channelPressure);
+    ch.receive[bankSelect] = false;
+    ch.receive[nonRegistered] = false;
+    ch.receive[polyPressure] = false;
+    ch.receive[channelPressure] = false;
     if (slot == 9) {
-        ch.receive.reset(programChange);
-        ch.receive.reset(panCC);
+        ch.receive[programChange] = false;
+        ch.receive[panCC] = false;
     }
     choose(part, programs[slot]);
 }

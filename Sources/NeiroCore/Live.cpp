@@ -172,23 +172,24 @@ void neiro_live_free(NeiroLive *live) {
     if (live && live->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete live;
 }
 
-int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t a, uint8_t b, uint64_t time) {
+int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t a, uint8_t b,
+                    uint64_t time) NEIRO_REALTIME {
     if (!live || port > 1 || status < 0x80 || status >= 0xf0 || a > 127 || b > 127) return 0;
     return live->submit({time, 0, 0, uint8_t(port), status, a, b});
 }
 
-void neiro_live_panic(NeiroLive *live) {
+void neiro_live_panic(NeiroLive *live) NEIRO_REALTIME {
     if (live) live->generation.fetch_add(1, std::memory_order_acq_rel);
 }
 
-uint64_t neiro_live_overruns(const NeiroLive *live) {
+uint64_t neiro_live_overruns(const NeiroLive *live) NEIRO_REALTIME {
     return live ? live->overruns.load(std::memory_order_relaxed) : 0;
 }
 
-void neiro_live_render(NeiroLive *live, float *pcm, size_t frames, uint64_t time) {
+void neiro_live_render(NeiroLive *live, float *pcm, size_t frames, uint64_t time) NEIRO_REALTIME {
     if (live && pcm && frames) live->render<2>(pcm, pcm + 1, frames, time);
 }
 
-void neiro_live_render_planar(NeiroLive *live, float *l, float *r, size_t frames, uint64_t time) {
+void neiro_live_render_planar(NeiroLive *live, float *l, float *r, size_t frames, uint64_t time) NEIRO_REALTIME {
     if (live && l && r && frames) live->render<1>(l, r, frames, time);
 }

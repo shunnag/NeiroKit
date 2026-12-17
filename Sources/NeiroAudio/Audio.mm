@@ -37,10 +37,19 @@ AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate) {
     Owner owner(live);
     AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
     auto block = ^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, AVAudioFrameCount frames,
-                           AudioBufferList *out) {
+                           AudioBufferList *out) NEIRO_REALTIME {
         return render(owner.value, silent, stamp, frames, out);
     };
-    AVAudioSourceNode *node = [[AVAudioSourceNode alloc] initWithFormat:format renderBlock:block];
+    AVAudioSourceNode *node;
+#if (defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0) || \
+    (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0)
+    if (@available(macOS 27.0, iOS 27.0, *)) {
+        node = [[AVAudioSourceNode alloc] initWithFormat:format realtimeSafeRenderBlock:block];
+    } else
+#endif
+    {
+        node = [[AVAudioSourceNode alloc] initWithFormat:format renderBlock:block];
+    }
 #if !__has_feature(objc_arc)
     [format release];
 #endif
@@ -75,7 +84,7 @@ OSStatus neiro_midi_input(NeiroLive *live, unsigned port, int group, MIDIClientR
                           CFStringRef name, MIDIPortRef *result) {
     Owner owner(live);
     return MIDIInputPortCreateWithProtocol(client, name, kMIDIProtocol_1_0, result,
-                                          ^(const MIDIEventList *events, void *) {
+                                          ^(const MIDIEventList *events, void *) NEIRO_REALTIME {
         neiro_midi_receive(owner.value, port, group, events);
     });
 }

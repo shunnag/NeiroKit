@@ -111,7 +111,9 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
 void Voice::start(const Channel &ch, const Preset &tone, const Region &r,
                   int part, int k, int sampleKey, int vel,
                   uint64_t serial, double rate) {
+    const auto prepared = resampler;
     *this = Voice{};
+    resampler = prepared;
     region = &r;
     preset = &tone;
     position = r.begin;
