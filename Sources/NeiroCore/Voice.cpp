@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Synth.hpp"
+#include "ResamplerSpan.hpp"
 #include <utility>
 
 namespace neiro {
@@ -233,7 +234,7 @@ float Voice::tick(const Bank *bank, double rate) {
 size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frames) {
     size_t n = 0;
     while (n < frames && region) {
-        const size_t count = std::min<size_t>(frames - n, 16 - (age & 15));
+        size_t count = std::min<size_t>(frames - n, 16 - (age & 15));
         const auto stable = [count](const Envelope &e) {
             return e.stage == Envelope::sustain || e.stage == Envelope::done || e.remaining >= int(count);
         };
@@ -250,19 +251,32 @@ size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frame
             if (dirtied || !(age & 15)) control(rate, modulation.level, true);
             const int mode = region->gen[modes] & 3;
             const bool loop = mode == 1 || (mode == 3 && !releasing());
-            if (resampler.span(bank, *region, position, stride, loop, wrapped, samples + n, count)) {
-                // No crossings or parameter changes inside this interval.
-                // Moving the modulation envelope separately leaves the dry
-                // path free of per-sample branches.
+            float amp = volume.level;
+            auto filtered = [&](float x) {
+                float sample = filter.processActive(x) * gain * amp * modGain;
+                amp = amp * volume.multiplier + volume.delta;
+                return sample;
+            };
+            // Interleave the serial filter with the next group of sinc reads
+            // only while the pitch and coefficients are constant. With a
+            // changing stride it is faster to finish the interpolation first.
+            bool fused = false;
+#if defined(__aarch64__)
+            if (steady && !filter.bypass) {
+                // No control changes are due. Stop at the next envelope
+                // boundary or the end of this request, never a future block.
+                size_t length = frames - n;
+                if (volume.remaining) length = std::min(length, size_t(volume.remaining));
+                if (modulation.remaining) length = std::min(length, size_t(modulation.remaining));
+                fused = resampler.span(bank, *region, position, stride, loop, wrapped, samples + n, length, filtered);
+                if (fused) count = length;
+            }
+#endif
+            if (fused || resampler.span(bank, *region, position, stride, loop, wrapped, samples + n, count)) {
                 modulation.move(count);
-                float amp = volume.level;
                 if (!filter.bypass) {
-                    // The IIR and envelope recurrences are independent. Run
-                    // them together, without storing the filtered block and
-                    // reading it back. A sustained envelope steps by 1*x+0.
-                    for (size_t i = n; i < n + count; ++i) {
-                        samples[i] = filter.process(samples[i]) * gain * amp * modGain;
-                        amp = amp * volume.multiplier + volume.delta;
+                    if (!fused) {
+                        for (size_t i = n; i < n + count; ++i) samples[i] = filtered(samples[i]);
                     }
                     volume.level = amp;
                 } else if (!volume.remaining || (volume.multiplier == 1 && volume.delta == 0)) {

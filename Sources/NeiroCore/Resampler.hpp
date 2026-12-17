@@ -27,10 +27,14 @@ class Resampler {
 public:
     void prepare();
     void setStride(double step);
-    // Up to one control interval. A playhead that crosses an end point
+    // Up to one mix block. A playhead that crosses an end point
     // needs the scalar path. Failure leaves the cursor unchanged.
     bool span(const Bank &bank, const Region &region, double &position, double step,
               bool loop, bool wrapped, float *output, size_t count) const;
+    // See ResamplerSpan.hpp. A failed read never calls the processor.
+    template<class Process>
+    bool span(const Bank &bank, const Region &region, double &position, double step,
+              bool loop, bool wrapped, float *output, size_t count, Process process) const;
     float sample(const Bank &bank, const Region &region, double position,
                  bool loop, bool wrapped) const;
 };

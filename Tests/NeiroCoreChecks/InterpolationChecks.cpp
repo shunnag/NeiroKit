@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Compare every successful batched read with the original one-frame operation.
-#include "Resampler.hpp"
+#include "ResamplerSpan.hpp"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -54,11 +54,13 @@ int main(int argc, char **argv) {
                         for (double position : {double(begin), begin + .9999, begin + 14.9,
                                                 end - 29.1, end - 15.25, end - .04}) {
                             if (position < begin || position >= end) continue;
-                            for (size_t count : {4, 5, 8, 15, 16}) {
-                                float block[16];
+                            for (size_t count : {4, 5, 8, 15, 16, 17, 32, 63, 64}) {
+                                float block[64];
                                 double cursor = position;
-                                if (!filter.span(bank, r, cursor, stride, loop, wrapped, block, count)) {
-                                    assert(cursor == position);
+                                size_t processed = 0;
+                                auto apply = [&](float x) { return x * float(++processed); };
+                                if (!filter.span(bank, r, cursor, stride, loop, wrapped, block, count, apply)) {
+                                    assert(cursor == position && processed == 0);
                                     ++scalar;
                                     continue;
                                 }
@@ -66,11 +68,11 @@ int main(int argc, char **argv) {
                                 for (size_t i = 0; i < count; ++i) {
                                     assert(p < end);
                                     const float one = filter.sample(bank, r, p, loop, wrapped);
-                                    assert(std::isfinite(one) && one == block[i]);
+                                    assert(std::isfinite(one) && one * float(i + 1) == block[i]);
                                     p += stride;
                                     ++verified;
                                 }
-                                assert(cursor == p);
+                                assert(cursor == p && processed == count);
                             }
                         }
                     }

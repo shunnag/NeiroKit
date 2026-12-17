@@ -66,6 +66,30 @@ import Testing
     }
 }
 
+@Test func steadyFilterTracksScalarOutputAcrossControllerAndEnvelopeChanges() throws {
+    let shape: [Fixture.Generator] = [
+        (8, 8_600), (9, 90), (33, -32768), (34, -8_100), (35, -32768),
+        (36, -5_400), (37, 70), (38, -7_200), (54, 1), (53, 0)
+    ]
+    let bank = try Fixture.bank(Fixture.sf2(depth: 24, zones: [.init(generators: shape)]))
+    let ref = try Synthesizer(soundFont: bank, sampleRate: 96_000)
+    let mapped = try Synthesizer(soundFont: bank, sampleRate: 96_000)
+    let ready = try bank.preparing([.init(bank: 0, program: 0)])
+    let decoded = try Synthesizer(soundFont: ready, sampleRate: 96_000)
+    func play(_ message: [UInt8], _ frames: Int) {
+        for synth in [ref, mapped, decoded] { synth.send(message) }
+        let expected = (0..<frames).flatMap { _ in ref.render(frames: 1) }
+        #expect(expected.elementsEqual(mapped.render(frames: frames)))
+        #expect(expected.elementsEqual(decoded.render(frames: frames)))
+    }
+    play([0x90, 40, 111, 69, 87, 89, 99], 4097)
+    play([0xb0, 1, 92], 733)
+    play([0xb0, 1, 0, 11, 69], 984)
+    play([0xe0, 127, 127], 383)
+    play([0xb0, 123, 0], 5341)
+    #expect(decoded.activeVoices == 0)
+}
+
 @Test func loopsShorterThanTheSincWindowKeepTheirHistory() throws {
     for length in [1, 2, 3, 15, 17, 31, 32, 33] {
         // Source 0 spans 0..<100. Loop a short middle segment until key-up,

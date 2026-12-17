@@ -45,8 +45,8 @@ struct Filter {
     bool bypass = true;
 
     void configure(double sampleRate, float cents, float q);
-    float process(float x) {
-        if (bypass) return x;
+    float process(float x) { return bypass ? x : processActive(x); }
+    float processActive(float x) {
         double y = b0 * (x + 2 * x1 + x2) - a1 * y1 - a2 * y2;
         x2 = x1; x1 = x; y2 = y1; y1 = y;
         return static_cast<float>(y);
