@@ -20,7 +20,11 @@
 
 PCCORE pccore;
 NP2CFG np2cfg;
+#if defined(CPUCORE_IA32)
 I386CORE i386core;
+#else
+I286CORE i286core;
+#endif
 SOUNDID g_nSoundID;
 _CS4231 cs4231;
 static NeiroPort midi;
@@ -62,11 +66,26 @@ static void SOUNDCALL other_source(void *unused, SINT32 *pcm, UINT count) {
     for (UINT i = 0; i < count * 2; ++i) pcm[i] += 123;
 }
 
+// Compare the complete stereo mix between the two builds, without storing
+// any samples. Include the quiet prefix before a mid-buffer UART write.
+static uint64_t mixHash;
+static size_t mixedFrames;
+
+static const SINT32 *lock_mix(void) {
+    const SINT32 *buffer = sound_pcmlock();
+    assert(buffer);
+    for (int i = 0; i < frames * 2; ++i) {
+        mixHash ^= (uint32_t)buffer[i];
+        mixHash *= UINT64_C(1099511628211);
+    }
+    mixedFrames += frames;
+    return buffer;
+}
+
 static int pull(unsigned batches) {
     int peak = 0;
     for (unsigned i = 0; i < batches; ++i) {
-        const SINT32 *buffer = sound_pcmlock();
-        assert(buffer);
+        const SINT32 *buffer = lock_mix();
         for (int j = 0; j < frames * 2; ++j) {
             int value = abs(buffer[j] - 123);
             if (value > peak) peak = value;
@@ -181,6 +200,8 @@ static void verify_checkpoint(void) {
 #endif
 
 static void verify(unsigned rate, const NeiroBank *bank) {
+    mixHash = UINT64_C(14695981039346656037);
+    mixedFrames = 0;
     assert(sound_create(rate, 20) == SUCCESS);
     sound_changeclock();
 #if NEIRO_PORT_EXTENDED
@@ -217,8 +238,7 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         UINT8 bytes[] = {0xf0, 0x7e, 0x7f, 0x09, 0x01, 0xf7,
                          0xc0, 0, 0x90, 60, 100, 64, 100, 67, 100};
         uart(bytes, sizeof bytes);
-        const SINT32 *first = sound_pcmlock();
-        assert(first);
+        const SINT32 *first = lock_mix();
         for (unsigned j = 0; j < 2 * (rate / 400); ++j) assert(first[j] == 123);
         sound_pcmunlock(first);
         int peak = pull(rate / frames / 4);
@@ -247,6 +267,8 @@ static void verify(unsigned rate, const NeiroBank *bank) {
     assert(pull(2) == 0);
     sound_destroy();
     neiro_port_dispose(&midi);
+    printf("PCM %u Hz, %zu stereo frames, checksum %016llx\n",
+           rate, mixedFrames, (unsigned long long)mixHash);
 }
 
 int main(int argc, char **argv) {

@@ -20,7 +20,25 @@ Scripts/build-xcframework.sh
 Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2" .build/NeiroKit.xcframework
 ```
 
-`check.sh` はローカルの NP2A から `cbus/mpu98ii.c` と `sound/sound.c` を直接コンパイルし、NeiroKit と一時的にリンクします。`Check.c` は割り込み、タイマー、録音、ホストの音声デバイスの代役です。実際の MPU-98II に UART コマンドを送り、MIDI のバイト列を出力します。既存のミキサーに加えた別の定数信号を基準に、次の点を検査します。
+`check.sh` はローカルの NP2A から `cbus/mpu98ii.c` と `sound/sound.c` を直接コンパイルし、NeiroKit と一時的にリンクします。`Check.c` は割り込み、タイマー、録音、ホストの音声デバイスの代役です。MPU-98II の実装に UART コマンドを送り、MIDI のバイト列を出力します。
+
+### PC-9821 と PC-9801 の比較
+
+`Sources/NP2Core` で IA-32 構成を検査します。`Sources/NP2Core98` もある場合は i286 構成でも同じ MIDI を入力し、出力レートごとに左右両チャンネルの全フレームから計算したチェックサムと件数を比較します。成功時には `IA-32 and i286 results match` と表示します。音声はファイルに保存しません。比較するのは各 CPU 構成でビルドした MPU とミキサーです。ゲスト CPU の命令実行や、両コアを同じプロセスで起動した際の動作は別に確認してください。
+
+外部音源がなくても、次の手順で正弦波のテスト音源を一時生成して同じ検査ができます。
+
+```sh
+(
+    set -eu
+    temp=$(mktemp -d)
+    trap 'if [ -f "$temp/test.sf2" ]; then unlink "$temp/test.sf2"; fi; rmdir "$temp"' EXIT
+    swift run -c release neiro make-test-bank "$temp/test.sf2" --name "MPU Test"
+    Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "$temp/test.sf2"
+)
+```
+
+既存のミキサーに加えた別の定数信号を基準に、次の点を検査します。
 
 - ゲスト時刻を進めた 2.5 ms の範囲には新しい音が混ざらない
 - 0.4.0 以降では、音源を読み込んだ直後にファイル記述子を閉じても発音できる。出力レートや初期モードが不正なら、それぞれ別のエラーコードを返して元のシンセを維持する

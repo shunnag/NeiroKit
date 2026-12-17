@@ -6,9 +6,9 @@ if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
     exit 2
 fi
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-host="$1/Sources/NP2Core"
-up="$host/upstream"
+bank=$2
 src="$here/../../Sources/NeiroCore"
+search=
 if [ "$#" -eq 3 ]; then
     search=$(CDPATH= cd -- "$3/macos-arm64_x86_64" && pwd)
     headers="-F$search"
@@ -17,14 +17,39 @@ else
 fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/neiro-port.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
-for file in "$here/NeiroPort.c" "$here/Check.c" "$up/cbus/mpu98ii.c" "$up/sound/sound.c"; do
-    xcrun clang -std=gnu11 -O2 -I"$host/port/include" -I"$up" -I"$up/i386c" -I"$up/i386c/ia32" \
-        "$headers" -DSUPPORT_SOUND_SB16 -DSUPPORT_SMPU98 -DCPUCORE_IA32 -DVAEG_FIX \
-        -DOSLANG_UTF8 -DOSLINEBREAK_LF -c "$file" -o "$out/$(basename "$file").o"
-done
-if [ "$#" -eq 3 ]; then
-    xcrun clang -F"$search" -framework NeiroKit -Xlinker -rpath -Xlinker "$search" "$out"/*.o -o "$out/check"
-else
-    xcrun clang++ -std=c++17 -O2 -I"$src/include" "$src"/*.cpp "$out"/*.o -o "$out/check"
+if [ -z "$search" ]; then
+    # The synthesizer is identical for both guest CPU configurations.
+    mkdir "$out/lib"
+    (cd "$out/lib" && xcrun clang++ -std=c++17 -O2 -I"$src/include" -c "$src"/*.cpp)
 fi
-"$out/check" "$2"
+
+check_core() {
+    dir="$out/$1"
+    host=$2
+    up="$host/upstream"
+    mkdir "$dir"
+    echo "Testing MPU-98II and mixer ($1)"
+    case "$1" in
+        ia32) set -- -I"$up/i386c" -I"$up/i386c/ia32" -DCPUCORE_IA32 ;;
+        i286) set -- -I"$up/i286c" ;;
+    esac
+    for file in "$here/NeiroPort.c" "$here/Check.c" "$up/cbus/mpu98ii.c" "$up/sound/sound.c"; do
+        xcrun clang -std=gnu11 -O2 -I"$host/port/include" -I"$up" "$@" \
+            "$headers" -DSUPPORT_SOUND_SB16 -DSUPPORT_SMPU98 -DVAEG_FIX \
+            -DOSLANG_UTF8 -DOSLINEBREAK_LF -c "$file" -o "$dir/$(basename "$file").o"
+    done
+    if [ -n "$search" ]; then
+        xcrun clang -F"$search" -framework NeiroKit -Xlinker -rpath -Xlinker "$search" "$dir"/*.o -o "$dir/check"
+    else
+        xcrun clang++ "$out/lib"/*.o "$dir"/*.o -o "$dir/check"
+    fi
+    "$dir/check" "$bank" > "$dir/result"
+    cat "$dir/result"
+}
+
+check_core ia32 "$1/Sources/NP2Core"
+if [ -d "$1/Sources/NP2Core98" ]; then
+    check_core i286 "$1/Sources/NP2Core98"
+    diff -u "$out/ia32/result" "$out/i286/result"
+    echo "IA-32 and i286 results match"
+fi
