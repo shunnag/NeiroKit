@@ -52,6 +52,13 @@ public final class Synthesizer {
     /// Releases every note, including pedal-held notes, allowing release tails to play.
     public func releaseNotes() { neiro_synth_release_notes(handle) }
 
+    /// Advances active notes silently. Effect tails and filter history are
+    /// discarded. Surviving voices fade in over the next two milliseconds.
+    public func advance(frames: Int) {
+        precondition(frames >= 0)
+        neiro_synth_advance(handle, frames)
+    }
+
     /// Selects an exact preset on a zero-based channel. Returns false without changing
     /// the current selection if the channel or requested preset is unavailable.
     @discardableResult

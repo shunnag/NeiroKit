@@ -11,6 +11,7 @@ constexpr size_t blockSize = 64;
 // for separate channels and 2 for adjacent samples in an interleaved buffer.
 template<size_t stride, bool add>
 void NeiroSynth::render(float *outL, float *outR, size_t frames) {
+    if (frames) skipping = false;
     struct Mix {
         float left[blockSize]{}, right[blockSize]{};
         float insertL[blockSize]{}, insertR[blockSize]{};
@@ -92,6 +93,14 @@ void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count) {
 void neiro_synth_release_notes(NeiroSynth *synth) {
     if (synth) for (unsigned i = 0; i < synth->channels.size(); ++i) synth->release(i, true);
 }
+void neiro_synth_advance(NeiroSynth *synth, size_t frames) {
+    if (!synth || !frames) return;
+    if (!synth->skipping) {
+        for (auto &module : synth->modules) module.effects.clear();
+        synth->skipping = true;
+    }
+    for (auto &voice : synth->voices) if (voice.region) voice.advance(frames, synth->rate);
+}
 void neiro_synth_render(NeiroSynth *synth, float *pcm, size_t frames) {
     if (synth && pcm && frames) synth->render<2, false>(pcm, pcm + 1, frames);
 }
@@ -111,6 +120,7 @@ void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *pcm, size_t frames) {
         size_t n = std::min(frames, blockSize);
         synth->render<2, false>(block, block + 1, n);
         for (size_t i = 0; i < 2 * n; ++i) {
+            if (std::isnan(block[i])) continue; // A NaN contributes silence to this channel.
             double value = std::round(block[i] * 32768.) + pcm[i];
             pcm[i] = int32_t(std::clamp(value, double(INT32_MIN), double(INT32_MAX)));
         }

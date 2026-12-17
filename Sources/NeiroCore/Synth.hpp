@@ -59,6 +59,7 @@ struct Voice {
     uint64_t note = 0, age = 0;
     int channel = 0, key = 0, pitchKey = 0, velocity = 0;
     bool pressed = false, sostenuto = false, dirtied = false, wrapped = false;
+    unsigned fadeFrame = 0, fadeLength = 0;
     double position = 0, stride = 1, cents = 0;
     float left = 0, right = 0, gain = 0, modGain = 1, reverbSend = 0, chorusSend = 0;
     float delaySend = 0, dry = 1, randomPosition = 0;
@@ -67,6 +68,7 @@ struct Voice {
     DrumKey drumKey;
     bool percussion = false;
     float cutoff = 0, q = 0, filterLFO = 0, filterEnv = 0;
+    float controlCutoff = 0, controlMod = 0;
     float pitchEnv = 0, pitchVibrato = 0, pitchLFO = 0, volumeLFO = 0;
     Envelope volume, modulation;
     Resampler resampler;
@@ -78,8 +80,11 @@ struct Voice {
                uint64_t note, double rate);
     void off() { volume.finish(); modulation.finish(); }
     bool releasing() const { return volume.stage >= Envelope::release; }
-    void control(double rate, float env);
+    void control(double rate, float env, bool audible);
+    void prepareOutput(double rate);
+    template<bool audible> float tick(const Bank *bank, double rate);
     float next(const Bank &bank, double rate);
+    void advance(size_t frames, double rate);
 };
 
 // Delay storage is sized once for the output rate, off the render path.
@@ -148,6 +153,7 @@ struct NeiroSynth {
     float gain = 0.5f;
     uint8_t preferred = NEIRO_AUTO, device = 0;
     bool dual = false;
+    bool skipping = false;
     std::array<neiro::Channel, 32> channels;
     std::array<neiro::Module, 2> modules;
     std::array<neiro::MIDIStream, 2> streams;

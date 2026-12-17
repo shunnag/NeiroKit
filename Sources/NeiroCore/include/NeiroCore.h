@@ -142,6 +142,11 @@ void neiro_synth_send_port(NeiroSynth *synth, unsigned port, const uint8_t *byte
 int neiro_synth_select(NeiroSynth *synth, unsigned channel, unsigned bank, unsigned program);
 void neiro_synth_release_notes(NeiroSynth *synth);
 
+/* Move by output frames without reading samples or producing PCM. Preserves
+ * note timing, envelopes and pitch modulation. Drops filter and effect history,
+ * fading surviving voices back in over 2 ms. Zero frames has no effect. */
+void neiro_synth_advance(NeiroSynth *synth, size_t frames);
+
 /* Render replaces samples. Mix adds to an initialized destination. Interleaved
  * stereo buffers hold 2 * frames samples in LR order. For planar stereo supply
  * two non-overlapping buffers of frames samples each. Float output preserves
@@ -152,7 +157,10 @@ void neiro_synth_render(NeiroSynth *synth, float *interleaved, size_t frames);
 void neiro_synth_render_planar(NeiroSynth *synth, float *left, float *right, size_t frames);
 void neiro_synth_mix_f32(NeiroSynth *synth, float *interleaved, size_t frames);
 void neiro_synth_mix_planar(NeiroSynth *synth, float *left, float *right, size_t frames);
-/* Signed 32-bit accumulator, 16-bit PCM scale, saturating at INT32 limits. */
+/* Add round(sample * 32768) per channel. NaN contributes zero. Overflow and
+ * signed infinities saturate at INT32 limits. The host performs PCM16 clipping.
+ * One full-scale mono voice at centered pan, unity controls and gain g has
+ * nominal peak g / sqrt(2) per channel (-9.03 dBFS at the default gain 0.5). */
 void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *interleaved, size_t frames);
 
 #ifdef __cplusplus

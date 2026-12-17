@@ -132,24 +132,32 @@ void Voice::start(const Channel &ch, const Region &r, int part, int k, int vel,
     update(ch, rate, true);
 }
 
-void Voice::control(double rate, float env) {
+void Voice::control(double rate, float env, bool audible) {
     float mod = lfo.value(age);
     double pitch = cents + pitchVibrato * vibrato.value(age) + pitchLFO * mod + pitchEnv * env;
     if (age < glideFrames) pitch += glideCents * (1.0 - double(age) / glideFrames);
     stride = (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
-    resampler.setStride(stride);
-    modGain = volumeLFO ? std::pow(10.f, std::clamp(mod * volumeLFO, -960.f, 120.f) / 200.f) : 1;
-    filter.configure(rate, cutoff + filterEnv * env + filterLFO * mod, q);
+    controlCutoff = cutoff + filterEnv * env + filterLFO * mod;
+    controlMod = mod;
+    if (audible) prepareOutput(rate);
     dirtied = false;
 }
 
-float Voice::next(const Bank &bank, double rate) {
+void Voice::prepareOutput(double rate) {
+    resampler.setStride(stride);
+    modGain = volumeLFO ? std::pow(10.f, std::clamp(controlMod * volumeLFO, -960.f, 120.f) / 200.f) : 1;
+    filter.configure(rate, controlCutoff, q);
+}
+
+template<bool audible>
+float Voice::tick(const Bank *bank, double rate) {
     float amplitude = volume.next();
     if (volume.stage == Envelope::done) { region = nullptr; return 0; }
     float env = modulation.next();
     if (volume.stage == Envelope::delay) { ++age; return 0; }
     // Anchor control updates to the voice clock, independent of host buffer size.
-    if (dirtied || (age & 15) == 0) control(rate, env);
+    if (dirtied || (age & 15) == 0) control(rate, env, audible);
+    else if (audible && fadeLength && !fadeFrame) prepareOutput(rate);
     ++age;
     const Region &r = *region;
     int mode = r.gen[modes] & 3;
@@ -160,9 +168,59 @@ float Voice::next(const Bank &bank, double rate) {
         position = r.loopBegin + std::fmod(position - r.loopBegin, length);
     }
     if (position >= r.end) { region = nullptr; return 0; }
-    float sample = resampler.sample(bank, r, position, loop, wrapped);
+    if constexpr (!audible) {
+        position += stride;
+        return 0;
+    }
+    float sample = resampler.sample(*bank, r, position, loop, wrapped);
     position += stride;
+    if (fadeFrame < fadeLength) amplitude *= float(fadeFrame++) / fadeLength;
     return filter.process(sample) * gain * amplitude * modGain;
+}
+
+float Voice::next(const Bank &bank, double rate) {
+    return tick<true>(&bank, rate);
+}
+
+void Voice::advance(size_t frames, double rate) {
+    // A control step, an envelope transition or a loop wrap needs the same
+    // clock work as an audible frame. Batch only the frames between events.
+    auto limit = [](const Envelope &e, size_t n) {
+        return e.stage == Envelope::sustain || e.stage == Envelope::done
+            ? n : std::min(n, size_t(e.remaining));
+    };
+    auto move = [](Envelope &e, size_t n) {
+        if (!e.remaining) return;
+        e.remaining -= int(n);
+        if (e.delta == 0 && e.multiplier == 1) return;
+        // Preserve the rounding of Envelope::next even during long attacks.
+        for (size_t i = 0; i < n; ++i) e.level = e.level * e.multiplier + e.delta;
+    };
+    while (region && frames) {
+        if (volume.stage == Envelope::done) { region = nullptr; break; }
+        size_t n = dirtied || !(age & 15) ? 0 : std::min<size_t>(frames, 16 - (age & 15));
+        n = limit(modulation, limit(volume, n));
+        if (n && volume.stage != Envelope::delay) {
+            const int mode = region->gen[modes] & 3;
+            const bool loop = mode == 1 || (mode == 3 && !releasing());
+            const double end = loop ? region->loopEnd : region->end;
+            size_t moved = 0;
+            while (moved < n && position < end) { position += stride; ++moved; }
+            n = moved;
+        }
+        if (n) {
+            move(volume, n);
+            move(modulation, n);
+            age += n;
+            frames -= n;
+        } else {
+            tick<false>(nullptr, rate);
+            --frames;
+        }
+    }
+    filter.x1 = filter.x2 = filter.y1 = filter.y2 = 0;
+    fadeFrame = 0;
+    fadeLength = unsigned(std::round(rate * 0.002));
 }
 
 } // namespace neiro

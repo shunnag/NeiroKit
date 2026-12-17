@@ -83,6 +83,15 @@ public final class MIDIRenderer {
         return done
     }
 
+    /// Skips output frames, processing events at the same times as rendering.
+    /// Returns the actual distance, clamped to the end of the sequence.
+    @discardableResult
+    public func advance(frames: Int) -> Int {
+        precondition(frames >= 0)
+        guard frames != 0 else { return 0 }
+        return render(frames: frames) { synthesizer.advance(frames: $0.count) }
+    }
+
     private func render(frames requested: Int, write: (Range<Int>) -> Void) -> Int {
         var done = 0
         dispatchEvents()
