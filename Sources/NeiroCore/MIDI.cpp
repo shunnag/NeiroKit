@@ -35,7 +35,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
     uint64_t serial = ++noteSerial;
     tone->play(sampleKey, velocity, [&](const Region &r) {
         Voice *candidate = nullptr;
-        for (auto &v : voices) {
+        for (auto &v : voices.slots) {
             if (!v.region) {
                 candidate = &v;
                 if (!r.gen[exclusiveClass]) break;
@@ -54,6 +54,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
         }
         if (!candidate || (candidate->region && candidate->note == serial)) return false;
         candidate->start(ch, *tone, r, part, key, sampleKey, velocity, serial, rate);
+        voices.include(candidate);
         return true;
     });
     ch.lastKey = key;
@@ -125,6 +126,7 @@ void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value, uint32_
             break;
         case 120:
             for (auto &v : voices) if (v.channel == int(part)) v.region = nullptr;
+            voices.trim();
             if (std::none_of(voices.begin(), voices.end(), [&](const Voice &v) {
                 return v.region && bus(v.channel) == bus(part);
             })) modules[bus(part)].effects.clear();

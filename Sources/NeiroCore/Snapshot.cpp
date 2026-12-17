@@ -308,6 +308,7 @@ struct Image {
 
     void commit(NeiroSynth &s) const noexcept {
         for (auto &voice : s.voices) voice.region = nullptr;
+        s.voices.trim();
         s.dual = dual;
         s.skipping = false;
         s.noteSerial = serial;

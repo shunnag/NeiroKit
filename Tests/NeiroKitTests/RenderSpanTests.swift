@@ -2,6 +2,33 @@
 import NeiroKit
 import Testing
 
+@Test func sparseVoicesSurviveTrimmingAndAnIdleInstrumentCanRestart() throws {
+    let small = try Fixture.synth(polyphony: 8)
+    let large = try Fixture.synth(polyphony: 1024)
+    for s in [small, large] {
+        #expect(s.render(frames: 73).allSatisfy { $0 == 0 })
+        s.send([0x90, 60, 110, 0x91, 62, 110, 0x92, 67, 110, 0x93, 69, 110])
+        _ = s.render(frames: 128)
+        s.send([0xb1, 120, 0, 0xb3, 120, 0])
+        #expect(s.activeVoices == 2)
+        s.send([0xe2, 0, 68, 0x91, 65, 91])
+        #expect(s.activeVoices == 3)
+    }
+    let reference = small.render(frames: 513)
+    #expect(peak(reference) > 0)
+    #expect(large.render(frames: 513) == reference)
+    for s in [small, large] {
+        s.send([0xb0, 120, 0, 0xb1, 120, 0, 0xb2, 120, 0])
+        #expect(s.activeVoices == 0)
+        #expect(s.render(frames: 97).allSatisfy { $0 == 0 })
+        s.send([0x90, 65, 105])
+        #expect(peak(s.render(frames: 128)) > 0)
+        s.releaseNotes()
+        s.advance(frames: 44_000)
+        #expect(s.activeVoices == 0)
+    }
+}
+
 /// A one-frame request always uses the individual-sample path. Compare it
 /// with large and irregular requests through envelope, loop and filter changes.
 @Test func batchedRenderingPreservesIndividualSamples() throws {

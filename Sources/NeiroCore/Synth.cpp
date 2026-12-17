@@ -31,6 +31,16 @@ template<size_t stride, bool add>
 void NeiroSynth::render(float *outL, float *outR, size_t frames) {
     if (frames) skipping = false;
     while (frames) {
+        if (silent()) {
+            if constexpr (!add) {
+                if constexpr (stride == 2) std::fill_n(outL, 2 * frames, 0.f);
+                else {
+                    std::fill_n(outL, frames, 0.f);
+                    std::fill_n(outR, frames, 0.f);
+                }
+            }
+            return;
+        }
         size_t count = std::min(blockSize, frames);
         Mix mix[2]{};
         for (auto &v : voices) {
@@ -46,6 +56,7 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             else if (v.reverbSend) m.add<1>(v, samples, active, insert);
             else m.add<0>(v, samples, active, insert);
         }
+        voices.trim();
         for (unsigned b = 0; b <= unsigned(dual); ++b) {
             auto &m = mix[b];
             auto &module = modules[b];
@@ -115,6 +126,7 @@ void neiro_synth_advance(NeiroSynth *synth, size_t frames) {
         synth->skipping = true;
     }
     for (auto &voice : synth->voices) if (voice.region) voice.advance(frames, synth->rate);
+    synth->voices.trim();
 }
 void neiro_synth_render(NeiroSynth *synth, float *pcm, size_t frames) {
     if (synth && pcm && frames) synth->render<2, false>(pcm, pcm + 1, frames);
@@ -132,6 +144,10 @@ void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *pcm, size_t frames) {
     if (!synth || !pcm) return;
     float block[blockSize * 2];
     while (frames) {
+        if (synth->silent()) {
+            synth->skipping = false;
+            return;
+        }
         size_t n = std::min(frames, blockSize);
         synth->render<2, false>(block, block + 1, n);
         for (size_t i = 0; i < 2 * n; ++i) {

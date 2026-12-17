@@ -95,6 +95,24 @@ struct Voice {
     void advance(size_t frames, double rate);
 };
 
+// The allocator still examines every slot in the original order. Rendering
+// and controllers can stop after the last occupied slot, even on hosts that
+// reserve hundreds of voices. Holes within the range are never compacted.
+struct VoicePool {
+    explicit VoicePool(size_t count) : slots(count) {
+        for (auto &voice : slots) voice.resampler.prepare();
+    }
+    std::vector<Voice> slots;
+    size_t limit = 0;
+
+    auto begin() { return slots.begin(); }
+    auto end() { return slots.begin() + limit; }
+    auto begin() const { return slots.begin(); }
+    auto end() const { return slots.begin() + limit; }
+    void include(const Voice *v) { limit = std::max(limit, size_t(v - slots.data()) + 1); }
+    void trim() { while (limit && !slots[limit - 1].region) --limit; }
+};
+
 struct Mix {
     static constexpr size_t blockSize = 64;
     float left[blockSize]{}, right[blockSize]{};
@@ -182,10 +200,13 @@ struct NeiroSynth {
     std::array<neiro::MIDIStream, 2> streams;
     std::array<neiro::DrumSetup, 4> sharedDrums;
     std::array<neiro::DrumSetup, 32> localDrums;
-    std::vector<neiro::Voice> voices;
+    neiro::VoicePool voices;
     uint64_t noteSerial = 0;
 
     NeiroSynth(const NeiroBank &source, double rate, unsigned polyphony);
+    bool silent() const {
+        return !voices.limit && !modules[0].effects.hasTail() && (!dual || !modules[1].effects.hasTail());
+    }
     unsigned bus(unsigned part) const { return dual ? part / 16 : 0; }
     uint8_t mode(unsigned part) const { return modules[bus(part)].profile; }
     void reset();

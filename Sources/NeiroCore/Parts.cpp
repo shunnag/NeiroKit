@@ -7,7 +7,6 @@ using namespace neiro;
 NeiroSynth::NeiroSynth(const NeiroBank &source, double sampleRate, unsigned polyphony)
     : bank(source.data), mapping(*bank), rate(sampleRate),
       modules{Module(rate), Module(rate)}, voices(polyphony) {
-    for (auto &voice : voices) voice.resampler.prepare();
     reset();
 }
 
@@ -35,6 +34,7 @@ void NeiroSynth::initialize(unsigned port, uint8_t profile, bool keepDefaults) {
     modules[dual ? port : 0].reset(profile, dual);
     for (auto &v : voices)
         if (v.channel >= int(start) && v.channel < int(end)) v.region = nullptr;
+    voices.trim();
     for (unsigned i = start / 8; i < end / 8; ++i) sharedDrums[i] = DrumSetup{};
     for (unsigned i = start; i < end; ++i) {
         auto &ch = channels[i];
