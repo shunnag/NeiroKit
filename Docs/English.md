@@ -2,7 +2,7 @@
 
 [日本語](../README.md) · [SwiftUI for iOS](../Examples/iOS/) · [MIDI profile reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
 
-NeiroKit plays Standard MIDI Files and turns a stream of MIDI bytes into stereo PCM on macOS 13+ and iOS 16+. The Swift and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. `MIDIPlayer` uses AVAudioEngine. Apps with their own audio graphs can render directly to buffers. The package has no third-party dependencies.
+NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files and turns MIDI byte streams into stereo PCM on macOS 13+ and iOS 16+. The Swift, Objective-C++ and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. `MIDIPlayer` uses AVAudioEngine. Apps with their own audio graphs can render directly to buffers. The package has no third-party dependencies.
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.2")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -83,6 +83,45 @@ For interactive playback, keep the player on your view model. The async call ret
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
 The default `SoundFont(url:)` maps the source file read-only until the last user releases it. For small files that the provider may replace, use `try SoundFont(url: url, storage: .copy)` or `try entry.open(storage: .copy)`. This reads the entire bank into memory and releases file access after loading. Consider the device's memory budget before choosing this option.
+
+## Live performance
+
+Use `LiveInstrument` for keyboards or other interactive MIDI input on both macOS and iOS. The host owns the engine, session and device selection. For an example with MIDI device discovery, hot unplugging and an on-screen keyboard, see [Examples/Live](../Examples/Live/). Add these Swift files to the iOS example and define `NEIRO_LIVE_EXAMPLE` in the app target to enable the performance sheet. On the Mac, select a preset and click **演奏**.
+
+```swift
+import AVFAudio
+import CoreMIDI
+import NeiroKit
+
+func prepare(_ font: SoundFont, sampleRate: Double) throws -> LiveInstrument {
+    try LiveInstrument(soundFont: font, preset: .init(bank: 0, program: 0),
+                       sampleRate: sampleRate, trimDefaultDelay: true)
+}
+
+func attach(_ live: LiveInstrument, to engine: AVAudioEngine) throws {
+    let node = live.makeSourceNode(limiting: true)
+    engine.attach(node)
+    engine.connect(node, to: engine.mainMixerNode, format: live.audioFormat)
+    engine.prepare()
+    try engine.start()
+}
+```
+
+Activate the host's audio session before checking the output rate. Use the actual rate from `engine.outputNode.outputFormat(forBus: 0).sampleRate`. Prepare the preset off the audio and UI threads, then attach it. Keep the engine and instrument alive. On a route change or an interruption, stop the graph and check the new format before restarting.
+
+- Send complete MIDI 1.0 channel voice messages with `live.send(0x90, 60, 106)` and `live.send(0x80, 60)`. Pass a Core MIDI host timestamp in `at:` to schedule an event. Zero requests the next render. Late events move to the first frame, and future events use the nearest sample offset. Timestamps are host ticks.
+- Use `try live.makeMIDIInputPort(client: client)` to create an input on your Core MIDI client. Use `MIDIPortConnectSource` to connect a selected endpoint. Disconnect the source, dispose the port and call `live.panic()` on teardown. If you already receive MIDI 1.0 packets, forward the borrowed list with `live.receive(events)`. A group filter can select one UMP group from 0 through 15. Live input skips SysEx and MIDI 2.0 channel voice messages.
+- Multiple threads can submit events. Use one output consumer per instrument. Hosts providing their own buffers can call `live.render(left:right:at:)` with the first frame's output time. Zero drains pending events without applying their timestamps. The input and pending queues hold 1,024 events each. An overflow increments `overruns` and triggers a reset to avoid stuck notes. A panic resets controllers, programs, notes, pending events and tails on the next nonempty render.
+- The initializer above fixes the selected preset on all channels and ignores program changes. To switch programs, call `font.preparing(_:maximumSampleBytes:)` with all required presets and pass the resulting bank to `LiveInstrument(prepared:sampleRate:)`. Only those presets are available for lookup. The default 64 MiB allowance covers shared decoded PCM. Metadata, voice state and effects require additional memory.
+- The default is to preserve SF2 timing. `trimDefaultDelay: true` skips the common envelope delay if the earliest layer starts at the normal SF2 minimum of 1/1,024 s. It retains relative layer offsets, attacks and any actual silence in the PCM. `limiting: true` uses a linked stereo limiter with no lookahead. Raw float output may exceed ±1.
+
+`lastRenderFrameCount` shows the most recent render size. Try 128 or 64 frames when the route supports them. A 64-frame block lasts 1.33 ms at 48 kHz. The total input-to-output time also depends on event delivery, callback timing, the attack and the output device. The library never changes the system output settings.
+
+### Benchmarks
+
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.5.2` tag to compare PCM hashes under the same compiler. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+
+`Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
 ## MIDI profiles and mappings
 
@@ -144,7 +183,7 @@ void mix_then_send(NeiroSynth *synth, int32_t *stereo, size_t elapsed_frames, ui
 
 This mixer adds a signal at 16-bit PCM scale to a signed 32-bit stereo buffer. The Float32 equivalents are `neiro_synth_mix_f32` for interleaved PCM and `neiro_synth_mix_planar` for separate channels. To overwrite the destination, use `neiro_synth_render` or `neiro_synth_render_planar`. Release the synth with `neiro_synth_free`. See [NeiroPort.c](../Examples/NP2A/NeiroPort.c) for an adapter with guest-clock synchronization, reset and disconnect handling.
 
-A bank can be shared by independent synths. Serialize calls to each synth and renderer. Keep the mapped SF2 file unchanged while it is open. Reading samples can cause page faults. Synthesize on a producer or emulation thread, outside the hardware audio callback.
+A bank can be shared by independent synths. Serialize calls to each synth and renderer. Keep the mapped SF2 file unchanged while it is open. Reading samples can cause page faults. Use a producer or emulation thread for ordinary synths. For real-time rendering prepare presets with `neiro_bank_prepare` and create a `NeiroLive` that takes ownership of the synth on success.
 
 Use `neiro_bank_open_ex` or `neiro_bank_open_fd` with `NEIRO_BANK_MAPPED` or `NEIRO_BANK_COPY`. The file descriptor stays open at its original offset. `neiro_bank_open_memory` copies the data. These calls, `neiro_synth_create_ex` and `neiro_synth_configure_ex` accept an optional `NeiroErrorInfo *`. Use the stable code for localization. The zero-based rule index is `SIZE_MAX` when no rule applies. See the [host guide](Host.md) for details.
 
@@ -155,8 +194,8 @@ Use `neiro_synth_advance` to skip audio. To set a mix level, start with a full-s
 - SMF formats 0 and 1, tempo changes, PPQ and SMPTE timing, split SysEx events and up to two MIDI ports per file (FF 21).
 - Two independent 16-channel input streams, 32 parts, running status, percussion, pitch bend, RPN, NRPN, pressure, modulation, portamento, volume, expression, pan, sustain and sostenuto.
 - GM1, selected GS and XG messages, receive switches, master and part parameters, shared drum setups, per-key edits, GS delay and XG Variation types 05–08 in system and insertion modes. Instrument aliases and effects are approximations. Full hardware emulation, bulk dumps and the complete GS/XG parameter sets are outside the current scope.
-- Uncompressed SF2 with 16-bit or 24-bit samples, layered zones, loops, envelopes, LFOs, filters, common modulators, exclusive classes, 32-tap resampling, chorus and reverb. The default limit is 256 sample voices, configurable up to 1,024. Layers use separate voices.
-- SF3, DLS, SMF format 2, and discovery or capture of external MIDI devices are unsupported.
+- Uncompressed SF2 with 16-bit or 24-bit samples, layered zones, loops, envelopes, LFOs, filters, common modulators, exclusive classes, 32-tap resampling, chorus and reverb. The default limit is 64 sample voices for live instruments and 256 for ordinary synths, configurable up to 1,024. Layers use separate voices.
+- SF3, DLS and SMF format 2 are unsupported.
 
 ## Verification
 

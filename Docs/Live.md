@@ -1,0 +1,195 @@
+# MIDI キーボードで演奏する
+
+[導入](../README.md) · [SwiftUI の演奏画面](../Examples/Live/) · [iOS アプリの作り方](../Examples/iOS/) · [C API](../Sources/NeiroCore/include/NeiroCore.h) · [English](English.md#live-performance)
+
+`LiveInstrument` は macOS 13・iOS 16 以降で使える低遅延の演奏用シンセです。選んだ音色の波形を演奏前に展開し、出力側が要求したフレームだけを合成します。音声セッション・接続する機器・バッファの設定はアプリで決めます。
+
+| やりたいこと | 使う API |
+| --- | --- |
+| USB 鍵盤や仮想 MIDI 入力で弾く | `LiveInstrument.makeMIDIInputPort` と `makeSourceNode` |
+| アプリが持っている入力を渡す | `send` でメッセージを 1 件ずつ、または `receive` で MIDI 1.0 の `MIDIEventList` を渡す |
+| 既存のミキサーに合わせて発音する | `LiveInstrument.render` または `neiro_live_render_planar` |
+| MIDI ファイルを先読みして再生する | `MIDIPlayer`、`MIDIRenderer` |
+| ランニングステータス、SysEx、エミュレーターの仮想時刻を使う | 直列に操作する `Synthesizer` または `NeiroSynth`。詳しくは[ホストガイド](Host.md) |
+
+## まず弾いてみる
+
+Mac では [NeiroPlayer](../README.md#mac-で試す) に手元の SF2 を追加し、音色を選んで **演奏** を押します。画面の鍵盤をクリックすると、A W S E D F T G Y H U J K でドから 1 オクターブ上のドまで弾けます。iPhone と iPad では複数の指で和音を弾けます。横向きで設定が隠れる場合は縦向きで音源やバッファを選んでください。
+
+**MIDI 入力** で機器を選ぶまで外部入力には接続しません。機器と画面の鍵盤には別のポートを使います。音が止まらないときは **全消音** を押します。音色名のボタンから別の音色を検索できます。音色の切り替え時には演奏を停止し、選んだ音色だけを準備し直します。
+
+## アプリで音声グラフを作る
+
+アプリで音声出力を有効にし、実際の出力レートを確認してから楽器を作ります。次の例は SF2 のバンク 0・プログラム 0 を選びます。別の音色は `font.presets` で選んだ番号に置き換えてください。
+
+```swift
+import AVFAudio
+import CoreMIDI
+import Foundation
+import NeiroKit
+
+@MainActor
+func startInstrument(url: URL) async throws -> (AVAudioEngine, LiveInstrument) {
+    let graph = AVAudioEngine()
+    let output = graph.outputNode.outputFormat(forBus: 0)
+    let rate = output.sampleRate
+    guard rate > 0, output.channelCount > 0 else {
+        throw NeiroError.output("No audio output")
+    }
+    let live = try await Task.detached(priority: .userInitiated) {
+        let font = try SoundFont(url: url)
+        return try LiveInstrument(soundFont: font, preset: .init(bank: 0, program: 0),
+                                  sampleRate: rate, polyphony: 64, trimDefaultDelay: true)
+    }.value
+    try Task.checkCancellation()
+    let node = live.makeSourceNode(limiting: true)
+    graph.attach(node)
+    graph.connect(node, to: graph.mainMixerNode, format: live.audioFormat)
+    graph.prepare()
+    try graph.start()
+    return (graph, live)
+}
+```
+
+返された `graph` と `live` を演奏中は保持します。上の例に MIDI クライアントは不要です。アプリのボタンでも、押したときに `live.send(0x90, 60, 106)`、離したときに `live.send(0x80, 60)` を呼べば演奏できます。接続時には `live.audioFormat` を指定します。接続前にノードから得た形式が実際のレートと一致するとは限りません。
+
+`limiting: true` はステレオ左右に同じゲインをかけ、ピークを抑えます。先読みはなく、ゲインは約 80 ms の時定数で戻ります。既定は `false` です。生の Float32 は ±1 を超えることがあるので、ほかの音と混ぜるアプリでは最終出力で音量を管理してください。
+
+### Core MIDI を接続する
+
+ホストが所有する `MIDIClientRef` とユーザーが選んだ入力元を渡します。入力ポート内のコールバックから直接イベントを渡すため、アプリのメインスレッドや描画周期を経由しません。
+
+```swift
+func connect(_ live: LiveInstrument, client: MIDIClientRef,
+             source: MIDIEndpointRef) throws -> MIDIPortRef {
+    let port = try live.makeMIDIInputPort(client: client, name: "Keyboard", port: .a)
+    let status = MIDIPortConnectSource(port, source, nil)
+    guard status == noErr else {
+        MIDIPortDispose(port)
+        throw NeiroError.invalidMIDI("Core MIDI \(status)")
+    }
+    return port
+}
+```
+
+- ポートと音声ノードはそれぞれ楽器を保持します。接続解除時は `MIDIPortDisconnectSource`、`MIDIPortDispose`、`live.panic()` の順で処理します。演奏を終えたら `graph.stop()` を呼び、アプリが作ったクライアントは利用者がいなくなった時点で `MIDIClientDispose` します。
+- 受け取れるのは MIDI 1.0 のチャンネルボイスメッセージです。`.a` と `.b` は各 16 チャンネルです。`group:` は UMP の 0〜15 を指定し、省略時は全グループをそのポートに送ります。MIDI 2.0 のチャンネルボイス、クロック、SysEx はこの入力では処理しません。
+- すでに MIDI 1.0 の入力を受けている場合は、コールバック中に `live.receive(events)` を呼べます。引数のリストは呼び出し中だけ参照し、受理した件数を返します。接続を二重にすると音も重複します。
+
+[Performance.swift](../Examples/Live/Performance.swift) に入力機器の列挙、抜き差し、割り込み、音声グラフの破棄を含む実装があります。
+
+## 時刻とスレッド
+
+`live.send(0x90, 60, 106, port: .a, at: t)` の `t` は Core MIDI の `MIDITimeStamp` と同じホストクロックの tick 値です。秒やナノ秒の数値をそのまま渡さないでください。`0` は次の処理機会に発音します。受信済みの時刻付きパケットは、本来のタイムスタンプを保って渡せます。
+
+音声ノードは各ブロックの先頭の `mHostTime` を使います。すでに過ぎたイベントは先頭に寄せ、未来のイベントは該当ブロック内で最も近いサンプル位置に反映します。レンダー開始後に到着した入力は次のブロックで処理します。同じタイムスタンプのイベントは入力順に適用します。離鍵と再打鍵の順序、ペダルの状態を保ちます。
+
+独自のミキサーでは、事前に確保した左右の Float32 バッファに直接書き込めます。
+
+```swift
+func fill(_ live: LiveInstrument, left: UnsafeMutableBufferPointer<Float>,
+          right: UnsafeMutableBufferPointer<Float>, firstFrameHostTime: UInt64) {
+    live.render(left: left, right: right, at: firstFrameHostTime)
+}
+```
+
+- `at:` は先頭フレームの出力時刻を渡します。`0` でレンダーすると時刻指定を使わずに待機中のイベントも処理します。左右のフレーム数をそろえてください。左右交互の出力には `render(into:at:)` を使います。
+- 入力は複数スレッドから送れます。出力は 1 楽器につき 1 系統とし、`makeSourceNode` と手動レンダーを並行して使わないでください。準備した音色のデータは別々の楽器から共有できます。
+- 受信キューと時刻待ちキューは各 1,024 件です。長い曲の全イベントをまとめて投入する用途には `MIDIRenderer` を使ってください。入力あふれは `overruns` に記録され、自動で全消音し、離鍵の欠落による鳴り続けを防ぎます。`send` は不正なメッセージや受信キュー超過で `false` を返します。
+- `panic()` は次の空でないレンダーで待機イベント、発音、残響を破棄し、チャンネルとコントローラーを初期状態に戻します。楽器の固定音色は維持します。切断時や演奏をやり直すときに使います。
+- ネイティブの入力と出力のコールバック内では SF2 のファイルを読まず、ヒープ確保やロック待ちを行いません。`Scripts/check-realtime.sh` は対応する Clang で呼び出し先も含めて静的に検査します。ホスト側のコードや OS のスケジュールを含めた時間の保証はありません。
+
+## 音色とメモリ
+
+`LiveInstrument(soundFont:preset:sampleRate:)` は全チャンネルを指定の音色に固定します。プログラムチェンジでは切り替わりません。演奏中のプログラムチェンジが必要な場合は次のように、使う音色をすべて先に選びます。
+
+```swift
+func prepareBand(_ font: SoundFont, rate: Double) throws -> LiveInstrument {
+    let ready = try font.preparing([
+        .init(bank: 0, program: 0),
+        .init(bank: 0, program: 32),
+        .init(bank: 128, program: 0)
+    ], maximumSampleBytes: 96 * 1024 * 1024)
+    return try LiveInstrument(prepared: ready, sampleRate: rate, configuration: .init(profile: .gm))
+}
+```
+
+指定したプリセットが元の SF2 に存在しない場合は準備に失敗します。準備したバンクに含まれる音色だけが音色検索や代替の対象です。演奏中に足りない音色をディスクから追加読み込みすることはありません。[音色マップ](MIDI.md) で使う代替先も準備に含めてください。
+
+デコード後の PCM は共有範囲を一度だけ保持します。`maximumSampleBytes` は既定で 64 MiB です。`preparedSampleBytes` で実際の PCM 容量を確認できます。メタデータ、エフェクト、ボイス用領域、展開前の SF2 はこの上限に含みません。上限を超えると初期化エラーになります。リリース中の音や重なったレイヤーも 1 ボイスずつ使うため、既定の 64 ボイスで足りないときは `polyphony` を増やしてください。
+
+### C / C++ のホスト
+
+```c
+#include <NeiroCore.h>
+
+NeiroLive *instrument(NeiroBank *bank, double rate, NeiroErrorInfo *error) {
+    NeiroPresetAddress piano = {0, 0};
+    NeiroBank *ready = neiro_bank_prepare(bank, &piano, 1, 64u * 1024u * 1024u, error);
+    if (!ready) return NULL;
+    NeiroSynth *synth = neiro_synth_create_ex(ready, rate, 64, error);
+    neiro_bank_free(ready);
+    if (!synth) return NULL;
+    NeiroLive *live = neiro_live_create_ex(synth, &piano, NEIRO_LIVE_TRIM_DEFAULT_DELAY, error);
+    if (!live) neiro_synth_free(synth);
+    return live;
+}
+```
+
+成功時に `synth` の所有権が `live` に移ります。以降は `neiro_live_send(live, 0, 0x90, 60, 106, hostTime)` と `neiro_live_render_planar(live, left, right, frames, hostTime)` を使います。`hostTime` はそれぞれイベントと出力先頭の時刻です。入力元と出力先を停止し、コールバックが終了してから `neiro_live_free` で解放します。別の所有者が必要なら、接続時に `neiro_live_retain` し、所有者ごとに 1 回解放します。作成に失敗した場合は呼び出し元が `synth` を解放します。
+
+## レイテンシを調整する
+
+1. まず有線の出力と標準バッファで動作を確認します。鍵盤画面には実際のコールバック長と時間を表示します。`live.lastRenderFrameCount` は最初の処理が終わるまでは 0 です。
+2. まず 128 フレームを試し、安定していれば 64 フレームを試します。48 kHz の 64 フレームは約 1.33 ms、96 kHz では約 0.67 ms です。これは 1 ブロックの長さです。入力機器、転送、次のコールバックまでの待ち時間、出力機器、音色の立ち上がりも遅延に含まれます。
+3. SF2 の既定の遅延を省いてよいときは `trimDefaultDelay: true` を使います。API の既定値は `false`、演奏画面では有効です。鍵ごとに最も早い音量エンベロープの遅延が標準の −12,000 timecents（1/1,024 秒）相当なら、そのフレーム数を全レイヤーから一緒に除きます。明示的なゼロ遅延、全層がさらに遅い音色、波形自体の無音、アタックの長さはそのままです。オリジナルのタイミングを優先する場合は無効にします。
+4. 音が途切れた場合はバッファを戻し、同時発音数と出力経路を見直します。`overruns` は MIDI キュー超過の件数で、オーディオの処理時間超過は別に測定します。
+
+**macOS** のバッファ変更は他のアプリに影響し得ます。演奏画面の **標準** は変更を行いません。短い設定を選んだときだけ元の値を記憶し、停止時に同じ機器がその値を使っていれば復元を試みます。別のアプリがその後変更した値は上書きしません。異常終了時は復元できないことがあります。
+
+**iOS** ではホスト側で `AVAudioSession` のカテゴリを選び、アクティブ化の前に [希望する入出力バッファ時間](https://developer.apple.com/documentation/avfaudio/avaudiosession/setpreferrediobufferduration%28_%3A%29) を設定します。アクティブ化後に実際の `sampleRate` と `ioBufferDuration` を読み直してください。機器やほかのアプリの状況によって異なる値になることがあります。[Apple の設定手順](https://developer.apple.com/library/archive/qa/qa1631/_index.html) と [サンプルの設定コード](../Examples/Live/OutputBuffer.swift) を参照してください。経路変更や割り込みの後は、出力を再確認してから音声グラフを組み直します。
+
+## 測定を再現する
+
+Mac でリポジトリのルートから実行します。無指定では一時ディレクトリに正弦波の SF2 を生成して使い、デバイスを開きません。`--bank` で手元のバンク 0・プログラム 0 のある SF2 を選べます。録音は保存しません。
+
+```sh
+Scripts/benchmark.sh
+Scripts/benchmark.sh --bank "/path/to/bank.sf2" --compare --all-presets
+Scripts/benchmark.sh --frames 128 --seconds 8
+Scripts/benchmark.sh --metal
+```
+
+- `--compare` は Git タグ `0.5.2` が手元にある場合に使えます。同一の Apple Clang とビルド設定で旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
+- 発音開始も含めた PCM ハッシュが一致しないと終了コードが失敗になります。`--all-presets` は全音色に同一の演奏を与え、32・64・128・49 フレームを交互に使って比較します。展開する PCM の上限はこのテストでは 1 音色あたり 256 MiB です。ハッシュは同一アーキテクチャ・コンパイラ・音源・試験条件で比較してください。
+- `controllers` は 96 kHz・64 フレームでピッチベンド、アフタータッチ、モジュレーション、エクスプレッションを読み込んだ後のレンダーを測ります。`events` が正なら同時刻、負なら 1 ブロック内に等間隔で配置します。別途ペダル操作も加えます。
+- `--metal` は Apple Silicon で 32 タップの補間計算を切り出し、CPU SIMD、GPU 実行時間、コマンド作成から GPU 完了を待つまでの時間を個別に測ります。合成器全体を GPU 化した比較ではありません。短いブロックを出力直前に作るライブ経路では、GPU への送信や完了待ちを挟まずに CPU で合成します。
+
+### 出力機器での測定
+
+`--device` は非公開の仮想 Core MIDI 音源からノート 69 を送り、実際の音声コールバックで左右いずれかの振幅が 0.000001 以上になる最初の位置を調べます。リミッターを含む通常のソースノードと同じレンダー処理を通した後、デバイスに渡す前にバッファをゼロにします。マイクは使いません。
+
+```sh
+Scripts/benchmark.sh --device --notes 500
+Scripts/benchmark.sh --bank "/path/to/bank.sf2" --device --built-in --compare-trim
+```
+
+次のコマンドは **内蔵出力の共有バッファを一時変更します**。ほかのアプリの音が途切れる場合があります。`--quantum` を外すとバッファを変更しません。`--built-in` は測定プロセスの出力にだけ内蔵機器を指定します。測定終了時に元の値への復元を試み、結果を表示します。
+
+```sh
+Scripts/benchmark.sh --bank "/path/to/bank.sf2" --device --built-in --quantum 128 --compare-trim
+Scripts/benchmark.sh --bank "/path/to/bank.sf2" --device --built-in --quantum 64 --compare-trim
+```
+
+`--compare-trim` は標準無音を残す場合と省く場合を各 500 打鍵ずつ測ります。`--trim` だけを指定すると省く場合のみを測ります。`--notes` で打鍵数を変更できます。音色がノート 69、強さ 115 で発音することを確認してください。
+
+| 表示 | 測定している区間 |
+| --- | --- |
+| `source to MIDI receiver` | 仮想音源から Core MIDI 受信まで |
+| `render cost of first audible block` | 発音位置を含むブロックの合成とリミッター処理 |
+| `MIDI receiver to PCM ready` | 受信から発音位置を含む PCM の完成まで |
+| `source to onset host timestamp` | 送信から音声コールバックの先頭ホスト時刻に発音位置を足した時刻まで |
+
+各行の単位は ms です。p99 は測定値の 99% が収まる時間です。最後の行は出力タイムスタンプに基づく推定値であり、物理鍵盤からスピーカーまでの音響測定は含みません。`render cost exceeded budget` は処理時間がそのブロックの長さを超えた回数です。システム全体の音切れを検出する計器ではありません。
+
+[Apple のホストクロックの説明](https://developer.apple.com/library/archive/documentation/MusicAudio/Conceptual/CoreAudioOverview/CoreAudioEssentials/CoreAudioEssentials.html) · [AVAudioSourceNode](https://developer.apple.com/documentation/avfaudio/avaudiosourcenode) · [Core MIDI 受信ブロック](https://developer.apple.com/documentation/coremidi/midireceiveblock) · [Clang の関数効果解析](https://clang.llvm.org/docs/FunctionEffectAnalysis.html)

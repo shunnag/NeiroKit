@@ -3,17 +3,23 @@
 [![macOS and iOS](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml/badge.svg)](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**macOS 13・iOS 16 以降のアプリで使える MIDI 再生フレームワークです。** MIDI ファイルを再生するほか、MIDI バイト列を外部 SoundFont 2 で合成して、自分のアプリのミキサーに渡せます。
+**macOS 13・iOS 16 以降で MIDI キーボードの演奏と MIDI ファイルの再生ができるフレームワークです。** ユーザーが選んだ SoundFont 2 で音を合成し、AVAudioEngine またはアプリのミキサーに渡せます。
 
-[English guide](Docs/English.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
+[English guide](Docs/English.md) · [ライブ演奏と測定](Docs/Live.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
 
-MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。`MIDIPlayer` は AVAudioEngine で再生します。`MIDIRenderer` と `Synthesizer` は音声デバイスを開かずに使えます。サードパーティーのライブラリへの依存はありません。
+MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。Core MIDI と音声ノードのコールバックは Objective-C++ で接続します。サードパーティーのライブラリへの依存はありません。
+
+| 用途 | 使う API |
+| --- | --- |
+| 外部 MIDI 入力、画面鍵盤、ライブ演奏 | [`LiveInstrument`](Docs/Live.md) |
+| MIDI ファイルの再生、一時停止、音量調整 | [`MIDIPlayer`](#swift-から再生する) |
+| アプリのミキサー、MIDI バイト列、オフライン合成 | [`Synthesizer`・`MIDIRenderer`](Docs/Host.md) |
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
 ## iPhone・iPad で試す
 
-Xcode の iOS アプリに下記の `NeiroKit` プロダクトを追加し、[SoundFontPlayerView.swift](Examples/iOS/SoundFontPlayerView.swift) をターゲットに入れます。`WindowGroup { SoundFontPlayerView() }` で「ファイル」から音源と曲を選んで再生できます。音声セッションの設定はアプリが管理します。[ブックマーク、割り込み、実機での確認手順](Examples/iOS/) も参照してください。
+Xcode の iOS アプリに下記の `NeiroKit` プロダクトを追加し、[SoundFontPlayerView.swift](Examples/iOS/SoundFontPlayerView.swift) をターゲットに入れます。`WindowGroup { SoundFontPlayerView() }` で「ファイル」から音源と曲を選んで再生できます。[ライブ演奏の追加手順](Examples/iOS/#ライブ演奏を追加する) に従うと、マルチタッチ鍵盤や外部 MIDI 入力も使えます。
 
 ## Mac で試す
 
@@ -28,6 +34,7 @@ open .build/NeiroPlayer.app
 
 1. **SoundFont を追加**（⇧⌘O）で 1 個以上の `.sf2` を選択します。`.7z` や `.zip` は先に展開してください。
 2. サイドバーで音源を選びます。名前、バンク番号、プログラム番号で音色を検索し、ダブルクリックで試聴できます。
+   音色を選んで **演奏** を押すと、画面鍵盤、Mac のキーボード、Core MIDI からその音色で演奏できます。
 3. **MIDI 音色設定**（スライダーのボタン）で初期モードを選べます。初代 SC-55 向けの曲は「SC-55（初代）」、初期化メッセージのない XG 曲は「XG」、MT-32 向けの曲は「MT-32・CM-32L」を試してください。「追加」で特定の音色を試聴して差し替えられます。
 4. **MIDI を開く**（⌘O）で `.mid` または `.midi` を選び、スペースキーで再生・一時停止します。曲中の音色は MIDI のプログラムチェンジに従います。
 
@@ -57,15 +64,15 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.2")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
 
 | プロダクト | 用途 |
 | --- | --- |
-| `.product(name: "NeiroKit", package: "NeiroKit")` | Swift からのファイル再生、音源管理、PCM 合成 |
-| `.product(name: "NeiroCore", package: "NeiroKit")` | C／C++ からの逐次 MIDI 入力とミキサーへの加算 |
+| `.product(name: "NeiroKit", package: "NeiroKit")` | Swift からのライブ演奏、ファイル再生、音源管理、PCM 合成 |
+| `.product(name: "NeiroCore", package: "NeiroKit")` | C／C++ からの時刻付き MIDI 入力、逐次合成、ミキサーへの加算 |
 | `.product(name: "NeiroTestSupport", package: "NeiroKit")` | テスト専用の正弦波 SF2 生成 |
 
 外部ファイルを使う場合の読み込み方式、エラーの分類、無音での時間送り、ミキサーの基準レベル、テスト音源の生成方法は [アプリへの組み込み](Docs/Host.md) にまとめています。
@@ -77,6 +84,22 @@ Scripts/build-xcframework.sh
 ```
 
 生成された `.build/NeiroKit.xcframework` を Xcode のターゲットに追加し、アプリ側で **Embed & Sign** を選びます。macOS（arm64・x86_64）、iOS 実機（arm64）、iOS Simulator（arm64・x86_64）の 3 種類を含みます。Swift は `import NeiroKit`、C は `#include <NeiroKit/NeiroCore.h>` で使えます。SwiftPM 版と XCFramework 版は同じターゲットに重複してリンクしないでください。
+
+## キーボードで演奏する
+
+出力レートが確定したら、読み込み用のスレッドで楽器を作ります。音色の波形を事前に展開するため、入力のたびに音源を読み込む必要はありません。
+
+```swift
+import AVFAudio
+import NeiroKit
+
+func piano(_ bank: SoundFont, rate: Double) throws -> LiveInstrument {
+    try LiveInstrument(soundFont: bank, preset: .init(bank: 0, program: 0),
+                       sampleRate: rate, trimDefaultDelay: true)
+}
+```
+
+`live.makeSourceNode(limiting: true)` を `live.audioFormat` で AVAudioEngine につなぎます。押鍵時は `live.send(0x90, 60, 106)`、離鍵時は `live.send(0x80, 60)` で中央のドを演奏できます。時刻付きの入力、外部機器の接続、C からの利用、バッファの選び方は [ライブ演奏ガイド](Docs/Live.md) を参照してください。
 
 ## Swift から再生する
 
@@ -193,26 +216,29 @@ MIDI 入力の時刻までの音声を合成してから、その入力をシン
 | --- | --- |
 | MIDI ファイル | SMF 形式 0・1、複数トラック、MIDI Port（FF 21）、テンポ変更、PPQ・SMPTE、SysEx の継続 |
 | MIDI ストリーム | A／B 各 16 チャンネル、32 パート、ピッチベンド、RPN・NRPN、ペダル、ポルタメント、アフタータッチ |
+| ライブ演奏 | Core MIDI の MIDI 1.0 チャンネルボイス、時刻付きイベント、複数入力、AVAudioSourceNode、手動レンダー、全消音 |
 | MT-32・CM-32L・CM-64 の LA 部 | 専用バンクと GM 代替音色、リズムと効果音、受信チャンネル、12 半音のベンド幅、音量とリバーブ。転送音色は無視します。[対応範囲](Docs/MIDI.md#mt-32cm-32lcm-64) |
 | GM・GS・XG | モード変更、SC-55・SC-88・SC-88Pro・XG の音色選択、効果音、ドラムの共有とキー別編集、主要なマスター／パート設定、SF2 ごとの上書き |
 | SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
-| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、XG Variation のディレイ 4 種。既定 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
+| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、XG Variation のディレイ 4 種。既定はライブ 64 ボイス、通常のシンセ 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
 | 出力 | AVAudioEngine、AVAudioPCMBuffer、Float32 ステレオ（左右別・左右交互）、Int32 ミキサー、PCM WAV |
 
-SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2、外部 MIDI デバイスの列挙・入力には未対応です。音色は選択した SF2 に依存します。GS／XG の全パラメーター、機種ごとのエフェクトや音源ハードウェアの完全な再現は対象外です。
+SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2 には未対応です。ライブ入力では SysEx と MIDI 2.0 のメッセージは処理しません。音色は選択した SF2 に依存します。GS／XG の全パラメーター、機種ごとのエフェクトや音源ハードウェアの完全な再現は対象外です。
 
-`SoundFont` は複数のシンセで共有できます。`Synthesizer` と `MIDIRenderer` はそれぞれ 1 本の直列実行経路で操作してください。既定のメモリマップでは、使用中の SF2 を直接書き換えたり切り詰めたりしないでください。`SoundFont(url: url, storage: .copy)` は全体をメモリに読み込み、開いた後は元ファイルを解放します。合成はハードウェアのリアルタイムコールバックの外で行います。プレーヤーと WAV 出力にはステレオリミッターがあります。生の PCM はホスト側で音量調整できるようにヘッドルームを保持します。
+`SoundFont` は複数のシンセで共有できます。`Synthesizer` と `MIDIRenderer` はそれぞれ 1 本の直列実行経路で、音声デバイスのコールバック外で操作してください。`LiveInstrument` には複数の送信元から入力でき、出力側は 1 系統でレンダーします。既定のメモリマップでは使用中の SF2 を変更しないでください。生の PCM は ±1 を超えることがあります。プレーヤーと WAV 出力にはステレオリミッターがあります。
 
 ## テスト
 
 ```sh
 swift test
 swift test -c release
+Scripts/check-realtime.sh
+Scripts/benchmark.sh
 Scripts/test-ios.sh --build-only
 Scripts/test-ios.sh --simulator
 ```
 
-通常のテストと GitHub Actions は波形と MIDI をメモリ上で生成します。追加のローカル検証は環境変数で個別に有効にできます。
+通常のテストと GitHub Actions は波形と MIDI を生成して使います。ベンチマークは既定でデバイスを開きません。[旧版との比較、全音色の照合、実出力タイミングの測定](Docs/Live.md#測定を再現する) も可能です。追加のローカル検証は環境変数で個別に有効にできます。
 
 ```sh
 NEIRO_SF2="/path/to/bank.sf2" \

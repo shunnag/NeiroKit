@@ -23,6 +23,14 @@ struct PlayerApp: App {
 
 4. 端末で **Choose a SoundFont** をタップし、展開済みの `.sf2` を選びます。**Choose a MIDI file** で `.mid` または `.midi` を開き、**Play** をタップします。最初の動作確認には、端末に保存した小さな音源がおすすめです。
 
+## ライブ演奏を追加する
+
+1. 同じアプリターゲットに [Examples/Live](../Live/) の Swift ファイルをすべて追加します。アプリが `NeiroKit` にリンクしていることを確認してください。
+2. アプリターゲットの **Build Settings → Active Compilation Conditions** に `NEIRO_LIVE_EXAMPLE` を追加します。Debug と Release の両方に指定します。ファイル再生だけの例はこの手順なしで引き続き使えます。
+3. 「Choose a SoundFont」で SF2 を選び、**ライブ演奏** を開きます。画面上部の音色名を押すと、名前やバンク番号で音色を探せます。マルチタッチ鍵盤で和音を弾けます。MIDI 機器を使う場合は **MIDI 入力** で選択します。
+
+既存アプリからは `LiveKeyboardView(font: font, preset: preset)` をシートで表示できます。自作の演奏画面では `LiveInstrument` だけを利用できます。バッファの希望値や音声セッションはアプリで決めます。表示される時間は 1 ブロック分の長さです。割り込みや端末の出力変更があった場合は、再開ボタンで出力を確認し直します。[ライブ演奏ガイド](../../Docs/Live.md) に API の例と測定方法があります。
+
 ## ファイルを扱うとき
 
 - `SoundFontReference(url:)` に選択した URL をそのまま渡します。iOS ではアクセス可能な間に最小限のブックマークを作ります。パス文字列に変換すると、選択時のアクセス権を失う場合があります。
