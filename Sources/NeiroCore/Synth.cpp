@@ -5,6 +5,30 @@
 
 namespace {
 constexpr size_t blockSize = 64;
+
+struct Mix {
+    float left[blockSize]{}, right[blockSize]{};
+    float insertL[blockSize]{}, insertR[blockSize]{};
+    float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
+    bool sends = false;
+
+    // Most parts are dry or have just reverb. Pick the last send needed
+    // once per voice so the vector loop never reads or writes unused buses.
+    template<unsigned last>
+    void add(const neiro::Voice &v, const float *samples, size_t n, bool insert) {
+        auto *l = insert ? insertL : left;
+        auto *r = insert ? insertR : right;
+        sends |= insert || last != 0;
+        for (size_t i = 0; i < n; ++i) {
+            const float sample = samples[i];
+            l[i] += sample * v.left * v.dry;
+            r[i] += sample * v.right * v.dry;
+            if constexpr (last >= 1) room[i] += sample * v.reverbSend;
+            if constexpr (last >= 2) chorus[i] += sample * v.chorusSend;
+            if constexpr (last >= 3) delay[i] += sample * v.delaySend;
+        }
+    }
+};
 }
 
 // All destinations use the same voice, effects and timing path. Stride is 1
@@ -12,12 +36,6 @@ constexpr size_t blockSize = 64;
 template<size_t stride, bool add>
 void NeiroSynth::render(float *outL, float *outR, size_t frames) {
     if (frames) skipping = false;
-    struct Mix {
-        float left[blockSize]{}, right[blockSize]{};
-        float insertL[blockSize]{}, insertR[blockSize]{};
-        float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
-        bool sends = false;
-    };
     while (frames) {
         size_t count = std::min(blockSize, frames);
         Mix mix[2]{};
@@ -25,21 +43,14 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             if (!v.region) continue;
             auto &m = mix[bus(v.channel)];
             bool insert = modules[bus(v.channel)].effects.variation.inserts(v.channel);
-            m.sends |= insert || v.reverbSend || v.chorusSend || v.delaySend;
-            float *left = insert ? m.insertL : m.left;
-            float *right = insert ? m.insertR : m.right;
             // Separate the serial filter from the independent mix lanes.
             // This is scratch space for the current request, never lookahead.
             alignas(16) float samples[blockSize];
             const size_t active = v.render(*bank, rate, samples, count);
-            for (size_t i = 0; i < active; ++i) {
-                const float sample = samples[i];
-                left[i] += sample * v.left * v.dry;
-                right[i] += sample * v.right * v.dry;
-                m.room[i] += sample * v.reverbSend;
-                m.chorus[i] += sample * v.chorusSend;
-                m.delay[i] += sample * v.delaySend;
-            }
+            if (v.delaySend) m.add<3>(v, samples, active, insert);
+            else if (v.chorusSend) m.add<2>(v, samples, active, insert);
+            else if (v.reverbSend) m.add<1>(v, samples, active, insert);
+            else m.add<0>(v, samples, active, insert);
         }
         for (unsigned b = 0; b <= unsigned(dual); ++b) {
             auto &m = mix[b];
