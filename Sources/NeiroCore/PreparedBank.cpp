@@ -25,6 +25,16 @@ Bank::Bank(const Bank &source, const NeiroPresetAddress *list, size_t count, siz
     std::vector<Region *> ranges;
     for (auto *preset : selected) {
         auto &copy = presets.emplace_back(*preset);
+        if (copy.regions.size() >= 32 && copy.groups.empty()) {
+            copy.groups.resize((copy.regions.size() + 63) / 64);
+            for (size_t i = 0; i < copy.regions.size(); ++i) {
+                const auto &r = copy.regions[i];
+                auto &g = copy.groups[i / 64];
+                const uint64_t bit = uint64_t(1) << (i % 64);
+                for (int k = r.lowKey; k <= r.highKey; ++k) g.keys[k] |= bit;
+                for (int v = r.lowVelocity; v <= r.highVelocity; ++v) g.velocities[v] |= bit;
+            }
+        }
         for (auto &region : copy.regions) ranges.push_back(&region);
     }
     std::sort(ranges.begin(), ranges.end(), [](auto *a, auto *b) { return a->begin < b->begin; });

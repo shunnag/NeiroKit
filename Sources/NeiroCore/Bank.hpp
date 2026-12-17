@@ -50,6 +50,32 @@ struct Preset {
     std::string name;
     uint16_t bank, program;
     std::vector<Region> regions;
+
+    // Prepared multisamples can have hundreds of regions. Intersect the
+    // matching key and velocity bits without scanning their generator data.
+    struct Group { std::array<uint64_t, 128> keys{}, velocities{}; };
+    std::vector<Group> groups{};
+
+    template<class Start>
+    void play(int key, int velocity, Start start) const {
+        if (groups.empty()) {
+            for (const auto &r : regions) {
+                if (key < r.lowKey || key > r.highKey ||
+                    velocity < r.lowVelocity || velocity > r.highVelocity) continue;
+                if (!start(r)) return;
+            }
+            return;
+        }
+        size_t offset = 0;
+        for (const auto &g : groups) {
+            uint64_t bits = g.keys[key] & g.velocities[velocity];
+            while (bits) {
+                if (!start(regions[offset + __builtin_ctzll(bits)])) return;
+                bits &= bits - 1;
+            }
+            offset += 64;
+        }
+    }
 };
 
 class BankBytes {

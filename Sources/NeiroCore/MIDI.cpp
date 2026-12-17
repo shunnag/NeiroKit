@@ -33,9 +33,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
         }
     }
     uint64_t serial = ++noteSerial;
-    for (const auto &r : tone->regions) {
-        if (sampleKey < r.lowKey || sampleKey > r.highKey ||
-            velocity < r.lowVelocity || velocity > r.highVelocity) continue;
+    tone->play(sampleKey, velocity, [&](const Region &r) {
         Voice *candidate = nullptr;
         for (auto &v : voices) {
             if (!v.region) {
@@ -54,9 +52,10 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
             if (!candidate || (v.releasing() && !candidate->releasing()) ||
                 (v.releasing() == candidate->releasing() && v.note < candidate->note)) candidate = &v;
         }
-        if (!candidate || (candidate->region && candidate->note == serial)) break;
+        if (!candidate || (candidate->region && candidate->note == serial)) return false;
         candidate->start(ch, *tone, r, part, key, sampleKey, velocity, serial, rate);
-    }
+        return true;
+    });
     ch.lastKey = key;
     ch.portamentoSource = -1;
 }

@@ -81,3 +81,34 @@ private let second = SoundFontAddress(bank: 0, program: 1)
     #expect(throws: NeiroError.self) { try swift.preparing([first], maximumSampleBytes: -1) }
     #expect(throws: NeiroError.self) { try swift.preparing([.init(bank: 2, program: 1)]) }
 }
+
+@Test func preparedRegionMasksKeepSF2OrderAndInclusiveRanges() throws {
+    // Overlap key and velocity ranges across the 63/64 and 127/128 boundaries.
+    // Different tuning makes both layer order and voice stealing observable.
+    var zones: [Fixture.Zone] = []
+    for index in 0..<141 {
+        let key = index * 37 % 128
+        let velocity = (index * 13) % 128
+        let ranges: [Fixture.Generator] = [
+            (43, key | (min(127, key + 17) << 8)),
+            (44, velocity | (min(127, velocity + 64) << 8))
+        ]
+        zones.append(.init(generators: ranges + Fixture.base + [(52, index - 70), (53, index % 2)]))
+    }
+    let bank = try Fixture.bank(Fixture.sf2(depth: 24, zones: zones))
+    let copy = try bank.preparing([first]).preparing([first])
+    for limit in [2, 32] {
+        let source = try Synthesizer(soundFont: bank, polyphony: limit)
+        let prepared = try Synthesizer(soundFont: copy, polyphony: limit)
+        for key in UInt8(0)...127 {
+            for velocity: UInt8 in [1, 63, 64, 127] {
+                for synth in [source, prepared] {
+                    synth.send([0xb0, 120, 0, 0x90, key, velocity])
+                }
+                #expect(source.activeVoices == prepared.activeVoices)
+                let expected = source.render(frames: 33)
+                #expect(prepared.render(frames: 33) == expected)
+            }
+        }
+    }
+}
