@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #import "NeiroAudio.h"
 #include "NeiroCore.h"
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -15,7 +17,27 @@ struct Owner {
     Owner &operator=(const Owner &) = delete;
 };
 
-OSStatus render(NeiroLive *live, BOOL *silence, const AudioTimeStamp *stamp,
+// Optional final gain stage. One gain for the stereo pair with instantaneous
+// attack and 80 ms recovery, with no lookahead or block of extra latency.
+struct Limiter {
+    double gain, recovery;
+
+    void process(float *left, float *right, UInt32 frames) {
+        for (UInt32 i = 0; i < frames; ++i) {
+            if (!std::isfinite(left[i]) || !std::isfinite(right[i])) {
+                left[i] = right[i] = 0;
+                continue;
+            }
+            double peak = std::max(std::abs(left[i]), std::abs(right[i]));
+            gain += (1 - gain) * recovery;
+            if (peak * gain > 0.999) gain = 0.999 / peak;
+            left[i] *= float(gain);
+            right[i] *= float(gain);
+        }
+    }
+};
+
+OSStatus render(NeiroLive *live, Limiter *limiter, BOOL *silence, const AudioTimeStamp *stamp,
                 UInt32 frames, AudioBufferList *out) {
     if (!frames) return noErr;
     if (out->mNumberBuffers != 2) return kAudio_ParamError;
@@ -25,20 +47,23 @@ OSStatus render(NeiroLive *live, BOOL *silence, const AudioTimeStamp *stamp,
             frames > buffers[i].mDataByteSize / sizeof(float)) return kAudio_ParamError;
     }
     uint64_t time = (stamp->mFlags & kAudioTimeStampHostTimeValid) ? stamp->mHostTime : 0;
-    neiro_live_render_planar(live, static_cast<float *>(buffers[0].mData),
-                             static_cast<float *>(buffers[1].mData), frames, time);
+    auto *left = static_cast<float *>(buffers[0].mData);
+    auto *right = static_cast<float *>(buffers[1].mData);
+    neiro_live_render_planar(live, left, right, frames, time);
+    if (limiter) limiter->process(left, right, frames);
     *silence = NO;
     return noErr;
 }
 
 } // namespace
 
-AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate) {
+AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate, BOOL limit) {
     Owner owner(live);
+    __block Limiter limiter{1, 1 - std::exp(-1 / (0.080 * rate))};
     AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
     auto block = ^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, AVAudioFrameCount frames,
                            AudioBufferList *out) NEIRO_REALTIME {
-        return render(owner.value, silent, stamp, frames, out);
+        return render(owner.value, limit ? &limiter : nullptr, silent, stamp, frames, out);
     };
     AVAudioSourceNode *node;
 #if (defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0) || \

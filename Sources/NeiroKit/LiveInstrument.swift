@@ -76,6 +76,10 @@ public final class LiveInstrument: @unchecked Sendable {
     /// Queue overruns automatically trigger panic to prevent stuck notes.
     public var overruns: UInt64 { neiro_live_overruns(handle) }
 
+    /// Last completed host request, or zero before the first render. For a
+    /// device estimate use this together with the route's presentation latency.
+    public var lastRenderFrameCount: Int { neiro_live_last_frames(handle) }
+
     /// Single output consumer. Pass the host time of frame 0 or zero for
     /// immediate, untimed playback. Output can exceed ±1 before final mixing.
     public func render(into stereo: UnsafeMutableBufferPointer<Float>, at hostTime: UInt64 = 0) {

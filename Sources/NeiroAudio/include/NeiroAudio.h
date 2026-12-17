@@ -13,7 +13,7 @@ extern "C" {
 struct NeiroLive;
 
 NS_ASSUME_NONNULL_BEGIN
-AVAudioSourceNode *neiro_audio_source(struct NeiroLive *live, double rate) NS_RETURNS_RETAINED;
+AVAudioSourceNode *neiro_audio_source(struct NeiroLive *live, double rate, BOOL limit) NS_RETURNS_RETAINED;
 OSStatus neiro_midi_input(struct NeiroLive *live, unsigned port, int group, MIDIClientRef client,
                           CFStringRef name, MIDIPortRef *result);
 unsigned neiro_midi_receive(struct NeiroLive *live, unsigned port, int group,

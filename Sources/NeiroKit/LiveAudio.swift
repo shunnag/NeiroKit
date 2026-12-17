@@ -14,8 +14,9 @@ public extension LiveInstrument {
     /// Connect with this instrument's audioFormat. Use one node per instrument.
     /// The engine requests its next block directly, with no player-node queue.
     /// Session category, hardware buffer size and final mix gain belong to the host.
-    func makeSourceNode() -> AVAudioSourceNode {
-        neiro_audio_source(handle, sampleRate)
+    /// Set limiting for direct speaker output to bound peaks without lookahead.
+    func makeSourceNode(limiting: Bool = false) -> AVAudioSourceNode {
+        neiro_audio_source(handle, sampleRate, limiting)
     }
 
     /// Create a Core MIDI 1.0 input port on the host's client. Connect the

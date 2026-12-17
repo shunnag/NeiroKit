@@ -8,6 +8,7 @@ namespace {
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<size_t>::is_always_lock_free);
 constexpr size_t capacity = 1024;
 
 struct Event {
@@ -47,6 +48,7 @@ struct NeiroLive {
     alignas(128) std::atomic<uint64_t> write{0}, occupied{0};
     std::atomic<uint64_t> generation{0}, overruns{0}, references{1};
     alignas(128) uint64_t read = 0;
+    std::atomic<size_t> lastFrames{0};
     std::atomic_flag rendering = ATOMIC_FLAG_INIT;
     uint64_t playing = 0;
     size_t count = 0;
@@ -184,6 +186,7 @@ struct NeiroLive {
             if (trimFrames && synth->noteSerial != previous) trimLeadIn(previous);
         }
         renderUntil(frames);
+        lastFrames.store(frames, std::memory_order_relaxed);
         rendering.clear(std::memory_order_release);
     }
 };
@@ -234,6 +237,10 @@ void neiro_live_panic(NeiroLive *live) NEIRO_REALTIME {
 
 uint64_t neiro_live_overruns(const NeiroLive *live) NEIRO_REALTIME {
     return live ? live->overruns.load(std::memory_order_relaxed) : 0;
+}
+
+size_t neiro_live_last_frames(const NeiroLive *live) NEIRO_REALTIME {
+    return live ? live->lastFrames.load(std::memory_order_relaxed) : 0;
 }
 
 void neiro_live_render(NeiroLive *live, float *pcm, size_t frames, uint64_t time) NEIRO_REALTIME {

@@ -231,6 +231,9 @@ int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data
  * New messages can be sent immediately after panic. */
 void neiro_live_panic(NeiroLive *live) NEIRO_REALTIME;
 uint64_t neiro_live_overruns(const NeiroLive *live) NEIRO_REALTIME;
+/* Last nonempty render quantum, zero before rendering. This is the host's
+ * actual request size, not a device latency or end-to-end measurement. */
+size_t neiro_live_last_frames(const NeiroLive *live) NEIRO_REALTIME;
 /* Replace Float32 stereo output. host_time is the first frame's host clock
  * timestamp. Late events play immediately. Pass 0 to play all events without
  * scheduling. A single caller drives either layout. No lookahead or clipping. */

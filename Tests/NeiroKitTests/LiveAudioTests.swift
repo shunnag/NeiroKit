@@ -107,3 +107,37 @@ func privateCoreMIDISourcePlaysThroughAnInputPort() async throws {
     #expect(live.overruns == 0)
 }
 #endif
+
+@Test func optionalSourceLimiterBoundsChordsWithoutLookahead() throws {
+    let live = try LiveInstrument(soundFont: Fixture.bank(), preset: .init(bank: 0, program: 0),
+                                  sampleRate: 48_000, gain: 8)
+    #expect(live.lastRenderFrameCount == 0)
+    let source = live.makeSourceNode(limiting: true)
+    let engine = AVAudioEngine()
+    let format = live.audioFormat
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64))
+    try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 64)
+    engine.attach(source)
+    engine.connect(source, to: engine.mainMixerNode, format: format)
+    try engine.start()
+    defer { engine.stop() }
+    let ref = try Synthesizer(soundFont: Fixture.bank())
+    ref.setGain(8)
+    for key: UInt8 in [60, 64, 67] {
+        #expect(live.send(0x90, key, 127))
+        ref.send([0x90, key, 127])
+    }
+    let raw = ref.render(frames: 64)
+    #expect(peak(raw) > 1)
+    let status = try engine.renderOffline(64, to: buffer)
+    #expect(status == .success)
+    #expect(live.lastRenderFrameCount == 64)
+    let channels = try #require(buffer.floatChannelData)
+    let pcm = (0..<64).flatMap { [channels[0][$0], channels[1][$0]] }
+    #expect(pcm.allSatisfy { abs($0) <= 1 })
+    #expect(peak(pcm) > 0.99)
+    #expect(raw.firstIndex { abs($0) > 0.001 } == pcm.firstIndex { abs($0) > 0.001 })
+    live.panic()
+    #expect(try engine.renderOffline(37, to: buffer) == .success)
+    #expect(live.lastRenderFrameCount == 37)
+}
