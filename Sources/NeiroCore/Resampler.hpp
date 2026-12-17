@@ -17,14 +17,18 @@ class Resampler {
         Table();
     };
 
+    static constexpr size_t maxPoints = 96;
+    bool boundarySpan(const Bank &bank, const Region &region, double &position, double step,
+                      bool loop, bool wrapped, float *output, size_t count) const;
+
     const Table *kernels = nullptr;
     const Band *band = nullptr;
 
 public:
     void prepare();
     void setStride(double step);
-    // One control interval wholly inside a sample or loop. No cursor
-    // changes on failure, so boundaries can use the ordinary scalar path.
+    // Up to one control interval. A playhead that crosses an end point
+    // needs the scalar path. Failure leaves the cursor unchanged.
     bool span(const Bank &bank, const Region &region, double &position, double step,
               bool loop, bool wrapped, float *output, size_t count) const;
     float sample(const Bank &bank, const Region &region, double position,

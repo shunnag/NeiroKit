@@ -43,6 +43,16 @@ void Resampler::setStride(double step) {
 }
 
 namespace {
+// Keep the single rounding of the original scalar boundary sum, even
+// if the compiler vectorizes the loads and separate accumulators.
+inline float edgeAdd(float sum, float weight, float sample) {
+#if defined(__ARM_FEATURE_FMA)
+    return std::fma(weight, sample, sum);
+#else
+    return sum + weight * sample;
+#endif
+}
+
 inline float dot32(const float *samples, const float *kernel) {
     simd_float4 sum = 0;
     for (int k = 0; k < 32; k += 4) {
@@ -58,11 +68,11 @@ inline float dot32(const float *samples, const float *kernel) {
 bool Resampler::span(const Bank &bank, const Region &r, double &position, double step,
                      bool loop, bool wrapped, float *output, size_t count) const {
     static_assert(taps == 32);
-    constexpr size_t maxPoints = 96;
     const auto begin = wrapped ? r.loopBegin : r.begin;
     const auto end = loop ? r.loopEnd : r.end;
     const double first = position - (taps / 2 - 1);
-    if (first < begin || first + (count - 1) * step + taps + 1 > end) return false;
+    if (first < begin || first + (count - 1) * step + taps + 1 > end)
+        return boundarySpan(bank, r, position, step, loop, wrapped, output, count);
     const size_t start = size_t(first);
     const float *samples;
     alignas(16) float scratch[maxPoints];
@@ -84,6 +94,62 @@ bool Resampler::span(const Bank &bank, const Region &r, double &position, double
         const int phase = int((p - center) * phases + 0.5);
         output[i] = dot32(samples + (center - (taps / 2 - 1) - start), coeff[phase].data());
         p += step;
+    }
+    position = p;
+    return true;
+}
+
+bool Resampler::boundarySpan(const Bank &bank, const Region &r, double &position, double step,
+                             bool loop, bool wrapped, float *output, size_t count) const {
+    const auto begin = wrapped ? r.loopBegin : r.begin;
+    const auto end = loop ? r.loopEnd : r.end;
+    // Near an attack or wrap, build a padded source interval once.
+    // Each playhead must stay within this pass through the sample.
+    if (count > 16 || position < begin || position + (count - 1) * step >= end) return false;
+    int64_t start = int64_t(position) - (taps / 2 - 1);
+    alignas(16) float scratch[maxPoints];
+    const float *input[16], *weights[16];
+    bool edge[16];
+    int64_t limit = start;
+    double p = position;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t c = int64_t(p), a = c - (taps / 2 - 1);
+        limit = a + taps;
+        if (c >= end || limit - start > int64_t(maxPoints)) return false;
+        edge[i] = a < begin || limit > end;
+        input[i] = scratch + (a - start);
+        weights[i] = (*band)[int((p - c) * phases + 0.5)].data();
+        p += step;
+    }
+    for (int64_t i = start; i < limit; ++i) {
+        int64_t j = i;
+        if (i < begin) {
+            if (!wrapped) { scratch[i - start] = 0; continue; }
+            j = int64_t(r.loopEnd) - 1 - (int64_t(r.loopBegin) - 1 - i) % (r.loopEnd - r.loopBegin);
+        } else if (i >= end) {
+            if (!loop) { scratch[i - start] = 0; continue; }
+            j = r.loopBegin + (i - end) % (r.loopEnd - r.loopBegin);
+        }
+        scratch[i - start] = bank.sample(r, j);
+    }
+    for (size_t i = 0; i < count; ) {
+        if (!edge[i]) {
+            output[i] = dot32(input[i], weights[i]);
+            ++i;
+        } else if (i + 4 <= count && edge[i + 1] && edge[i + 2] && edge[i + 3]) {
+            // Four independent sums overlap while keeping tap order.
+            float sums[4]{};
+            for (int k = 0; k < taps; ++k) {
+                for (int j = 0; j < 4; ++j)
+                    sums[j] = edgeAdd(sums[j], weights[i + j][k], input[i + j][k]);
+            }
+            std::copy_n(sums, 4, output + i);
+            i += 4;
+        } else {
+            float sum = 0;
+            for (int k = 0; k < taps; ++k) sum = edgeAdd(sum, weights[i][k], input[i][k]);
+            output[i++] = sum;
+        }
     }
     position = p;
     return true;
@@ -125,13 +191,7 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
     int64_t index = first;
     int k = 0;
     auto accumulate = [&](float weight, float value) {
-#if defined(__ARM_FEATURE_FMA)
-        // Keep the original single rounding even when Clang vectorizes
-        // the loads and would otherwise round each product separately.
-        result = std::fma(weight, value, result);
-#else
-        result += weight * value;
-#endif
+        result = edgeAdd(result, weight, value);
     };
     if (wrapped && index < r.loopBegin) {
         const int64_t length = int64_t(r.loopEnd) - r.loopBegin;

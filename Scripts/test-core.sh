@@ -21,7 +21,7 @@ root=$PWD
     cd "$work"
     flags=(-std=c++17 -O2 -Wall -Wextra -Wpedantic -I"$root/Sources/NeiroCore" -I"$root/Sources/NeiroCore/include")
     xcrun clang++ "${flags[@]}" -c "$root"/Sources/NeiroCore/*.cpp
-    for name in HostChecks LiveChecks; do
+    for name in HostChecks LiveChecks InterpolationChecks; do
         xcrun clang++ "${flags[@]}" ./*.o "$root/Tests/NeiroCoreChecks/$name.cpp" -o "$name"
         "./$name" "$work/sine.sf2"
     done
