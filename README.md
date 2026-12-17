@@ -64,7 +64,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.1")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.2")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -118,6 +118,8 @@ func play(songURL: URL, bankURL: URL) async throws {
 ```
 
 `play` は曲の終了または停止まで待ちます。音量調整、一時停止、再開、停止には同じ `MIDIPlayer` を保持して `volume`、`pause()`、`resume()`、`stop()` を使います。`state`、`currentTime`、`duration` を SwiftUI から監視できます。大きなファイルの解析は UI スレッドの外で行うと、読み込み中も操作できます。
+
+ファイル再生では、音の合成と次のバッファの補充を画面更新とは別に行います。途中はプレーヤーが[バッファを処理した時点](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/datarendered)で補充するため、Bluetooth などで機器の出力に時間がかかっても次の補充を待たせません。曲末のみ[機器での再生完了](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/dataplayedback)を待ちます。`currentTime` は出力経路の遅延を考慮した表示用の概算です。鍵盤入力は引き続き `LiveInstrument` を使います。
 
 ### 追加した音源を次回も開く
 

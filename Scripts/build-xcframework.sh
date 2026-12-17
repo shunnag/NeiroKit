@@ -62,8 +62,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>9</string>
-    <key>CFBundleShortVersionString</key><string>0.6.1</string>
+    <key>CFBundleVersion</key><string>10</string>
+    <key>CFBundleShortVersionString</key><string>0.6.2</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>

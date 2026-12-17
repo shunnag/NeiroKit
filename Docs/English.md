@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.1")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.2")
 ```
 
 Choose a product in your target's dependencies.
@@ -79,6 +79,8 @@ func play(songURL: URL, bankURL: URL) async throws {
 ```
 
 For interactive playback, keep the player on your view model. The async call returns when the song finishes or stops. Observe `state`, `currentTime` and `duration`, set `volume`, and call `pause()`, `resume()` or `stop()`. Parse large files off the main actor as in the [sample app](../Sources/NeiroPlayer/Library.swift).
+
+File synthesis and queue refills run independently of UI updates. The player [refills after rendering](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/datarendered) so that downstream latency on routes such as Bluetooth cannot delay the next refill. Only the last buffer waits for [device playback to finish](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/dataplayedback). The display position (`currentTime`) estimates audible progress using the output presentation latency. Live instruments use their own render path.
 
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
