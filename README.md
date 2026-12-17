@@ -57,7 +57,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.1")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.2")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。

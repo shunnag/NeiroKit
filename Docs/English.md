@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.1")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.2")
 ```
 
 Choose a product in your target's dependencies.
