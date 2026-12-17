@@ -5,12 +5,13 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
+Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim]
                              [--built-in [--quantum 64|128]]
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --compare builds the local 0.5.2 git tag and verifies matching PCM.
+--all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --built-in targets the built-in output for this process only.
 --quantum temporarily changes the shared built-in buffer until normal exit.
@@ -20,13 +21,14 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no
+offline=no hardware=no sweep=no
 while (($#)); do
     case "$1" in
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --seconds) offline=yes; seconds=${2:?Missing duration}; shift ;;
         --compare) offline=yes; compare=yes ;;
+        --all-presets) offline=yes; sweep=yes ;;
         --device) device=yes ;;
         --built-in) hardware=yes; builtin=yes ;;
         --quantum) hardware=yes; quantum=${2:?Missing I/O quantum}; shift ;;
@@ -89,6 +91,10 @@ run_render() {
     echo "# $name, 48000 Hz"
     "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
     cut -d, -f1-4,13 "$work/$name.csv" > "$work/$name.hashes"
+    if [[ $sweep == yes ]]; then
+        "$cxx" "${flags[@]}" "$@" Benchmarks/Presets.cpp -o "$work/sweep"
+        "$work/sweep" "$bank" | tee -a "$work/$name.hashes"
+    fi
 }
 if [[ $compare == yes ]]; then
     compile "$work/Sources/NeiroCore" "$work/baseline"
