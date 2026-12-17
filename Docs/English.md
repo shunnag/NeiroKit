@@ -61,6 +61,8 @@ All three library products support macOS and iOS with Swift 6.2+. The desktop pl
 
 For tests, `import NeiroTestSupport` and call `TestSoundFont.data()` or `try TestSoundFont.write(to: url)`. On a Mac you can also run `swift run -c release neiro make-test-bank /path/to/new.sf2`. Both generate the same small bank of sine waves. At note 69, bank 0 programs 0 and 1 play 440 Hz and 880 Hz. Bank 128 program 0 plays 440 Hz. The generator requires a new destination and is separate from the playback libraries and XCFramework.
 
+To verify bank replacement with `neiro_bank_name`, give two banks distinct names using `TestSoundFont.data(name: "Bank A")`, `try TestSoundFont.write(to: url, name: "Bank B")` or the CLI option `--name "Bank B"`. The default is `Neiro Sine`. The [SF2 INAM field](https://www.polyphone.io/doc/files/sf_specifications_v2.04.pdf#page=17) holds up to 255 printable ASCII bytes plus one or two NULs for even length. The generator escapes other scalars as `\u{...}`, stops before exceeding the byte limit, removes trailing spaces and uses the default for an empty result.
+
 ## Swift playback
 
 ```swift

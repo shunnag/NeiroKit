@@ -136,6 +136,7 @@ int load_settings(NeiroSynth *s, const void *bytes, size_t size) {
 
 ```sh
 swift run -c release neiro make-test-bank /path/to/new.sf2
+swift run -c release neiro make-test-bank /path/to/other.sf2 --name "Bank B"
 ```
 
 または SwiftPM のテストターゲットに `.product(name: "NeiroTestSupport", package: "NeiroKit")` を追加します。テスト専用の製品は演奏用のライブラリや XCFramework には含まれません。
@@ -144,7 +145,13 @@ swift run -c release neiro make-test-bank /path/to/new.sf2
 import NeiroTestSupport
 
 let bytes = TestSoundFont.data()
-try TestSoundFont.write(to: newURL)
+let other = TestSoundFont.data(name: "Bank B")
+try TestSoundFont.write(to: newURL, name: "Bank A")
+try TestSoundFont.write(to: otherURL, name: "Bank B")
 ```
+
+名前を省略すると `Neiro Sine` になります。音源を差し替えた後に `SoundFont.name` または `neiro_bank_name` で読み分けられます。変更するのはファイル内のバンク名と関連するサイズだけです。プリセットの番号、名前、発音は同じです。
+
+[SF2 2.04 の 5.3 節](https://www.polyphone.io/doc/files/sf_specifications_v2.04.pdf#page=17) に合わせて、`INAM` には最大 255 バイトの ASCII 文字列を入れ、末尾に 1 個か 2 個の NUL を足して偶数長にします。印字可能な ASCII 以外は `\u{97F3}`（音）のように表し、上限を超える文字以降を省きます。末尾のスペースは除き、空なら既定名を使います。判定に使う名前は短い英数字で先頭から違いを付けてください。
 
 数式から生成した 44,000 Hz、16 ビット、ピーク 16,384 の正弦波サンプルを 1 つ使います。ノート 69 でバンク 0 のプログラム 0 は 440 Hz、プログラム 1 は 880 Hz、バンク 128 のプログラム 0 は 440 Hz です。出力先に既存のファイルがあれば失敗します。生成したデータはホスト側のテスト終了時に破棄できます。

@@ -6,7 +6,7 @@ import NeiroTestSupport
 @main
 struct Command {
     static let usage = """
-    neiro make-test-bank <new.sf2>
+    neiro make-test-bank <new.sf2> [--name <bank name>]
     neiro inspect <bank.sf2>
     neiro probe   <bank.sf2>
     neiro play    <bank.sf2> <song.mid>
@@ -18,6 +18,7 @@ struct Command {
     MIDI bank and program numbers are decimal and zero-based.
 
     Make-test-bank writes an original sine fixture and never replaces an existing file.
+    The bank name defaults to Neiro Sine. Use up to 255 printable ASCII characters.
     Other commands need a local SF2. Probe renders without using the speakers.
     """
 
@@ -25,18 +26,21 @@ struct Command {
         var args = Array(CommandLine.arguments.dropFirst())
         if args == ["--help"] || args == ["-h"] { print(usage); return }
         do {
-            if args.first == "make-test-bank" {
-                guard args.count == 2 else { throw NeiroError.output(usage) }
-                try TestSoundFont.write(to: URL(fileURLWithPath: args[1]))
-                print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
-                return
-            }
             func option(_ flag: String) throws -> String? {
                 guard let i = args.firstIndex(of: flag) else { return nil }
                 guard i + 1 < args.count else { throw NeiroError.output(usage) }
                 let value = args[i + 1]
                 args.removeSubrange(i...(i + 1))
                 return value
+            }
+            if args.first == "make-test-bank" {
+                let name = try option("--name")
+                guard args.count == 2, !args[1].hasPrefix("--") else { throw NeiroError.output(usage) }
+                let destination = URL(fileURLWithPath: args[1])
+                if let name { try TestSoundFont.write(to: destination, name: name) }
+                else { try TestSoundFont.write(to: destination) }
+                print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
+                return
             }
             let map = try option("--map")
             let profile = try option("--profile")

@@ -5,12 +5,20 @@ import Foundation
 /// At note 69, bank 0 programs 0 and 1 produce 440 Hz and 880 Hz. Bank 128
 /// program 0 uses the untransposed instrument. The source peak is 16384 / 32768.
 public enum TestSoundFont {
-    /// Generates the complete RIFF file in memory, including one looped sample.
+    private static let defaultName = "Neiro Sine"
+
+    /// Generates the original "Neiro Sine" fixture, including one looped sample.
     public static func data() -> Data {
+        data(name: defaultName)
+    }
+
+    /// Sets the INFO/INAM bank title. Use short, distinct printable ASCII names
+    /// for exact round trips. The presets and samples are independent of the name.
+    public static func data(name: String) -> Data {
         var info = Data("INFO".utf8)
         info.chunk("ifil", Data([2, 0, 4, 0]))
         info.chunk("isng", Data("EMU8000\0".utf8))
-        info.chunk("INAM", Data("Neiro Sine\0\0".utf8))
+        info.chunk("INAM", bankTitle(name))
 
         var pcm = Data()
         for i in 0..<400 {
@@ -73,7 +81,34 @@ public enum TestSoundFont {
 
     /// Writes a new test bank. An existing file is never overwritten.
     public static func write(to url: URL) throws {
-        try data().write(to: url, options: .withoutOverwriting)
+        try write(to: url, name: defaultName)
+    }
+
+    /// Writes the same bytes as data(name:) to a new file.
+    public static func write(to url: URL, name: String) throws {
+        try data(name: name).write(to: url, options: .withoutOverwriting)
+    }
+
+    // SF2 2.04 §5.3 counts the one or two NULs inside the 256-byte limit.
+    // Escape each non-printable or non-ASCII scalar as one indivisible unit.
+    private static func bankTitle(_ name: String) -> Data {
+        var title = Data()
+        for scalar in name.unicodeScalars {
+            if title.count == 255 { break }
+            if (0x20...0x7e).contains(scalar.value) {
+                title.append(UInt8(scalar.value))
+            } else {
+                let escape = "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
+                guard title.count + escape.utf8.count <= 255 else { break }
+                title.append(contentsOf: escape.utf8)
+            }
+        }
+        // The reader discards trailing spaces. Don't produce an unnamed bank.
+        while title.last == 0x20 { title.removeLast() }
+        if title.isEmpty { title = Data(defaultName.utf8) }
+        title.append(0)
+        if !title.count.isMultiple(of: 2) { title.append(0) }
+        return title
     }
 }
 

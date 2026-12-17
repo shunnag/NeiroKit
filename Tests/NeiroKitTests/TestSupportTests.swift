@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import NeiroCore
 import NeiroKit
 import NeiroTestSupport
 import Testing
@@ -35,5 +36,56 @@ import Testing
     let marker = Data("existing".utf8)
     try marker.write(to: url)
     #expect(throws: (any Error).self) { try TestSoundFont.write(to: url) }
+    #expect(throws: (any Error).self) { try TestSoundFont.write(to: url, name: "Other") }
     #expect(try Data(contentsOf: url) == marker)
+}
+
+@Test func namedTestBanksKeepTheSameSamplesAndIdentifyTheReplacement() throws {
+    let original: () -> Data = TestSoundFont.data
+    let writeOriginal: (URL) throws -> Void = TestSoundFont.write
+    let a = original()
+    #expect(a == TestSoundFont.data(name: "Neiro Sine"))
+    let b = TestSoundFont.data(name: "Second Set")
+    #expect(a.count == b.count && a != b)
+    let sdta = try #require(a.range(of: Data("sdta".utf8)))
+    #expect(a[sdta.lowerBound...] == b[sdta.lowerBound...])
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sf2")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try writeOriginal(url)
+    let first = try SoundFont(url: url, storage: .copy)
+    try FileManager.default.removeItem(at: url)
+    try TestSoundFont.write(to: url, name: "Second Set")
+    let second = try SoundFont(url: url)
+    #expect(first.name == "Neiro Sine" && second.name == "Second Set")
+    #expect(first.presets == second.presets)
+    #expect(try Data(contentsOf: url) == b)
+    let lhs = try Synthesizer(soundFont: first), rhs = try Synthesizer(soundFont: second)
+    for s in [lhs, rhs] { s.send([0x90, 69, 127]) }
+    #expect(lhs.render(frames: 2048) == rhs.render(frames: 2048))
+}
+
+@Test func generatedBankNamesAreEvenTerminatedAndReadableThroughC() throws {
+    let long = String(repeating: "X", count: 255)
+    let almostFull = String(repeating: "x", count: 250)
+    let cases = [
+        ("", "Neiro Sine"), ("   ", "Neiro Sine"), ("A", "A"), ("AB", "AB"),
+        ("  Case A  ", "  Case A"), ("a\0b", "a\\u{0}b"), ("音色", "\\u{97F3}\\u{8272}"),
+        ("\n🎵", "\\u{A}\\u{1F3B5}"), (almostFull + "音", almostFull),
+        (almostFull + "\0", almostFull + "\\u{0}"), (long, long), (long + "overflow", long)
+    ]
+    for (requested, expected) in cases {
+        let file = TestSoundFont.data(name: requested)
+        let field = try #require(file.range(of: Data("INAM".utf8))).upperBound
+        let n = file[field..<(field + 4)].reversed().reduce(0) { $0 * 256 + Int($1) }
+        try #require(n <= 256 && n.isMultiple(of: 2))
+        let start = field + 4
+        let payload = Data(expected.utf8) + Data(count: expected.utf8.count.isMultiple(of: 2) ? 2 : 1)
+        #expect(file[start..<(start + n)] == payload)
+        #expect(file[(start + n)..<(start + n + 4)] == Data("LIST".utf8))
+        let handle = file.withUnsafeBytes { neiro_bank_open_memory($0.baseAddress, $0.count, nil) }
+        let bank = try #require(handle)
+        defer { neiro_bank_free(bank) }
+        #expect(String(cString: neiro_bank_name(bank)) == expected)
+    }
 }

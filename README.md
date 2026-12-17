@@ -43,6 +43,7 @@ swift run -c release neiro resolve "/path/to/bank.sf2" 0 0 68 --profile mt32
 swift run -c release neiro play    "/path/to/bank.sf2" "/path/to/song.mid"
 swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/path/to/new.wav"
 swift run -c release neiro make-test-bank "/path/to/new.sf2"
+swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 ```
 
 `inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
