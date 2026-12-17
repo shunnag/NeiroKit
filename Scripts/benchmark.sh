@@ -6,13 +6,15 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
+       Scripts/benchmark.sh --live-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --metal
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
---compare builds the local 0.5.2 git tag and verifies matching PCM.
+--live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
+--compare builds the local 0.5.2 tag (0.6.0 for --live-cpu) and verifies matching PCM.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --trim skips eligible SF2 default delays. --compare-trim measures both policies.
@@ -24,13 +26,14 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no
+offline=no hardware=no sweep=no metal=no live=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --seconds) offline=yes; seconds=${2:?Missing duration}; shift ;;
+        --live-cpu) offline=yes; live=yes ;;
         --compare) offline=yes; compare=yes ;;
         --all-presets) offline=yes; sweep=yes ;;
         --device) device=yes ;;
@@ -46,6 +49,7 @@ while (($#)); do
     shift
 done
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
+      $live == yes && $sweep == yes ||
       -n $quantum && ( $builtin != yes || ! $quantum =~ ^(64|128)$ ) ]]; then
     usage >&2
     exit 2
@@ -66,7 +70,9 @@ if [[ $metal == yes ]]; then
     exit
 fi
 if [[ $compare == yes ]]; then
-    git archive refs/tags/0.5.2 Sources/NeiroCore | tar -x -C "$work"
+    tag=0.5.2
+    if [[ $live == yes ]]; then tag=0.6.0; fi
+    git archive "refs/tags/$tag" Sources/NeiroCore | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
     swift build -c release --product neiro >&2
@@ -84,6 +90,23 @@ compile() {
 }
 compile "$root/Sources/NeiroCore" "$work/current"
 current=(-ISources/NeiroCore/include "$work"/current/*.o)
+if [[ $live == yes ]]; then
+    run_live() {
+        local name=$1
+        shift
+        "$cxx" "${flags[@]}" "$@" Benchmarks/Instrument.cpp -o "$work/$name"
+        echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
+        "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
+        cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+    }
+    if [[ $compare == yes ]]; then
+        compile "$work/Sources/NeiroCore" "$work/baseline"
+        run_live v0.6.0 -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+    fi
+    run_live instrument "${current[@]}"
+    if [[ $compare == yes ]]; then diff -u "$work/v0.6.0.hashes" "$work/instrument.hashes"; fi
+    exit
+fi
 "$cxx" "${flags[@]}" -fobjc-arc "${current[@]}" -ISources/NeiroAudio/include \
     Sources/NeiroAudio/Audio.mm Benchmarks/LiveLatency.mm -framework CoreMIDI \
     -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
