@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
-       Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim]
+       Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --metal
 
@@ -15,6 +15,7 @@ Default: generated sine bank, offline, 64 frames, 4 s per case.
 --compare builds the local 0.5.2 git tag and verifies matching PCM.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
+--trim skips eligible SF2 default delays. --compare-trim measures both policies.
 --built-in targets the built-in output for this process only.
 --quantum temporarily changes the shared built-in buffer until normal exit.
 It can interrupt other audio. Omit this option to leave device settings alone.
@@ -36,7 +37,9 @@ while (($#)); do
         --built-in) hardware=yes; builtin=yes ;;
         --quantum) hardware=yes; quantum=${2:?Missing I/O quantum}; shift ;;
         --notes) hardware=yes; notes=${2:?Missing note count}; shift ;;
-        --trim) hardware=yes; trim=yes ;;
+        --trim|--compare-trim)
+            if [[ $trim != no ]]; then usage >&2; exit 2; fi
+            hardware=yes; trim=$1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -87,7 +90,7 @@ current=(-ISources/NeiroCore/include "$work"/current/*.o)
 if [[ $device == yes ]]; then
     args=(--notes "$notes")
     if [[ $builtin == yes ]]; then args+=(--built-in); fi
-    if [[ $trim == yes ]]; then args+=(--trim); fi
+    if [[ $trim != no ]]; then args+=("$trim"); fi
     if [[ -n $quantum ]]; then args+=(--quantum "$quantum"); fi
     "$work/device" "$bank" "${args[@]}"
     exit

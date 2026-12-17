@@ -218,7 +218,7 @@ enum NeiroLiveOptions {
 };
 NeiroLive *neiro_live_create_ex(NeiroSynth *synth, const NeiroPresetAddress *fixed_preset,
                                 unsigned options, NeiroErrorInfo *error);
-NeiroLive *neiro_live_retain(NeiroLive *live);
+NeiroLive *neiro_live_retain(NeiroLive *live) NEIRO_REALTIME;
 void neiro_live_free(NeiroLive *live);
 
 /* One complete MIDI 1.0 channel voice message on port 0 or 1. Use data2=0

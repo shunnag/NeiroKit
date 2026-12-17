@@ -11,7 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <mach/mach_time.h>
+#include <CoreAudio/HostTime.h>
 #include <unistd.h>
 #include <vector>
 
@@ -34,9 +34,9 @@ struct Probe {
     unsigned offset{}, quantum{};
 
     OSStatus render(BOOL *silence, const AudioTimeStamp *stamp, UInt32 frames, AudioBufferList *out) {
-        auto begin = mach_absolute_time();
+        auto begin = AudioGetCurrentHostTime();
         OSStatus result = neiro::audio::render(live, &limiter, silence, stamp, frames, out);
-        auto end = mach_absolute_time();
+        auto end = AudioGetCurrentHostTime();
         if (result) return result;
         blocks.fetch_add(1, std::memory_order_relaxed);
         if (end - begin > frames * ticksPerFrame) overruns.fetch_add(1, std::memory_order_relaxed);
@@ -78,31 +78,11 @@ void waitFor(Test test, const char *failure) {
     }
     check(false, failure);
 }
-} // namespace
-
-int main(int argc, char **argv) {
+int measure(const char *path, int count, bool trim, UInt32 quantum) {
     @autoreleasepool {
-        if (argc < 2) return 2;
-        int count = 500;
-        bool trim = false, builtIn = false;
-        UInt32 quantum = 0;
-        for (int i = 2; i < argc; ++i) {
-            if (!std::strcmp(argv[i], "--trim")) trim = true;
-            else if (!std::strcmp(argv[i], "--built-in")) builtIn = true;
-            else if (!std::strcmp(argv[i], "--notes") && i + 1 < argc) count = std::atoi(argv[++i]);
-            else if (!std::strcmp(argv[i], "--quantum") && i + 1 < argc) {
-                ++i;
-                if (!std::strcmp(argv[i], "64")) quantum = 64;
-                else if (!std::strcmp(argv[i], "128")) quantum = 128;
-                else return 2;
-            } else return 2;
-        }
-        if (quantum && !builtIn) return 2;
-        if (count <= 0 || count > 10000) return 2;
         AVAudioEngine *engine = [[AVAudioEngine alloc] init];
-        if (builtIn) {
-            output::device = output::builtIn();
-            check(output::device, "Expected one built-in output");
+        if (output::device) {
+            check(output::device == output::builtIn(), "Built-in output changed");
             AUAudioUnit *unit = engine.outputNode.AUAudioUnit;
             if (unit.deviceID != output::device)
                 check([unit setDeviceID:output::device error:nil], "Cannot open the built-in output");
@@ -111,7 +91,7 @@ int main(int argc, char **argv) {
         const double rate = [engine.outputNode outputFormatForBus:0].sampleRate;
         check(rate > 0, "No active audio output");
         NeiroErrorInfo info{};
-        auto *bank = neiro_bank_open_ex(argv[1], NEIRO_BANK_MAPPED, &info);
+        auto *bank = neiro_bank_open_ex(path, NEIRO_BANK_MAPPED, &info);
         check(bank, info.message);
         NeiroPresetAddress preset{};
         auto *prepared = neiro_bank_prepare(bank, &preset, 1, 256U << 20, &info);
@@ -125,9 +105,7 @@ int main(int argc, char **argv) {
         p->live = neiro_live_create_ex(s, &preset, trim ? NEIRO_LIVE_TRIM_DEFAULT_DELAY : 0, &info);
         check(p->live, info.message);
         p->limiter = {1, 1 - std::exp(-1 / (0.080 * rate))};
-        mach_timebase_info_data_t tb{};
-        mach_timebase_info(&tb);
-        const double ms = tb.numer / (1e6 * tb.denom);
+        const double ms = 1000. / AudioGetHostClockFrequency();
         p->ticksPerFrame = 1000. / (rate * ms);
 
         MIDIClientRef client;
@@ -138,24 +116,26 @@ int main(int argc, char **argv) {
               "Failed to create virtual source");
         check(!MIDIObjectSetIntegerProperty(source, kMIDIPropertyPrivate, 1), "Cannot make source private");
         check(!MIDIInputPortCreateWithProtocol(client, CFSTR("Timing"), kMIDIProtocol_1_0, &input,
-            ^(const MIDIEventList *events, void *) {
-                p->received.store(mach_absolute_time(), std::memory_order_release);
+            ^(const MIDIEventList *events, void *) NEIRO_REALTIME {
+                p->received.store(AudioGetCurrentHostTime(), std::memory_order_release);
                 neiro_midi_receive(p->live, 0, -1, events);
             }), "Cannot open input port");
         check(!MIDIPortConnectSource(input, source, nullptr), "Cannot connect private source");
 
         AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
-        check(output::configure(quantum), "Unsupported hardware quantum");
-        AVAudioSourceNode *node = [[AVAudioSourceNode alloc] initWithFormat:fmt
-            renderBlock:^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, UInt32 frames, AudioBufferList *out) {
-                return p->render(silent, stamp, frames, out);
-            }];
+        if (quantum && !output::requested)
+            check(output::configure(quantum), "Unsupported hardware quantum");
+        auto block = ^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, UInt32 frames,
+                               AudioBufferList *out) NEIRO_REALTIME {
+            return p->render(silent, stamp, frames, out);
+        };
+        AVAudioSourceNode *node = neiro::audio::sourceNode(fmt, block);
         [engine attachNode:node];
         [engine connect:node to:engine.mainMixerNode format:fmt];
         [engine prepare];
         NSError *error = nil;
         check([engine startAndReturnError:&error], "Could not start AVAudioEngine");
-        if (builtIn)
+        if (output::device)
             check(engine.outputNode.AUAudioUnit.deviceID == output::device, "Built-in device not active");
         std::vector<double> transport, dsp, rendered, presented;
         unsigned late = 0, shortest = UINT32_MAX, longest = 0;
@@ -170,7 +150,7 @@ int main(int argc, char **argv) {
             MIDIEventPacket *packet = MIDIEventListInit(&events, kMIDIProtocol_1_0);
             const UInt32 word = MIDI1UPNoteOn(0, 0, 69, 115);
             p->armed.store(true, std::memory_order_release);
-            uint64_t sent = mach_absolute_time();
+            uint64_t sent = AudioGetCurrentHostTime();
             check(MIDIEventListAdd(&events, sizeof events, packet, sent, 1, &word), "Could not build packet");
             check(!MIDIReceivedEventList(source, &events), "MIDI send failed");
             waitFor([&] { return !p->armed.load(std::memory_order_acquire); },
@@ -186,7 +166,6 @@ int main(int argc, char **argv) {
             if ((p->ready - p->entered) * ms > 1000. * p->quantum / rate) ++late;
         }
         [engine stop];
-        const bool restored = output::restore();
         MIDIPortDisconnectSource(input, source);
         MIDIPortDispose(input);
         MIDIEndpointDispose(source);
@@ -206,6 +185,36 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "The observed render size differs from the requested size.\n");
             return 1;
         }
-        return late || overflow || !restored || p->overruns.load() ? 1 : 0;
+        return late || overflow || p->overruns.load() ? 1 : 0;
     }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    int count = 500;
+    bool trim = false, both = false, builtIn = false;
+    UInt32 quantum = 0;
+    for (int i = 2; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--trim")) trim = true;
+        else if (!std::strcmp(argv[i], "--compare-trim")) both = true;
+        else if (!std::strcmp(argv[i], "--built-in")) builtIn = true;
+        else if (!std::strcmp(argv[i], "--notes") && i + 1 < argc) count = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--quantum") && i + 1 < argc) {
+            ++i;
+            if (!std::strcmp(argv[i], "64")) quantum = 64;
+            else if (!std::strcmp(argv[i], "128")) quantum = 128;
+            else return 2;
+        } else return 2;
+    }
+    if (quantum && !builtIn) return 2;
+    if (count <= 0 || count > 10000) return 2;
+    if (trim && both) return 2;
+    if (builtIn) {
+        output::device = output::builtIn();
+        check(output::device, "Expected one built-in output");
+    }
+    int result = measure(argv[1], count, trim, quantum);
+    if (both && !output::interrupted) result |= measure(argv[1], count, true, quantum);
+    return output::restore() ? result : 1;
 }

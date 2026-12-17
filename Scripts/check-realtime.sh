@@ -15,4 +15,14 @@ fi
 } | xcrun clang++ -x objective-c++ -std=c++17 -fobjc-arc -mmacosx-version-min=13.0 \
     -I. -ISources/NeiroCore/include -ISources/NeiroAudio/include \
     -Werror=function-effects -fsyntax-only -
+# Also check the actual bridge as an independent translation unit. Only
+# newer SDKs declare the Core Audio clock used by the probe realtime-safe.
+files=(Sources/NeiroAudio/Audio.mm)
+if printf '#include <CoreAudio/HostTime.h>\n#ifndef CA_REALTIME_API\n#error missing\n#endif\n' |
+    xcrun clang++ -x c++ -fsyntax-only - 2>/dev/null; then
+    files+=(Benchmarks/LiveLatency.mm)
+fi
+xcrun clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=13.0 \
+    -ISources/NeiroCore/include -ISources/NeiroAudio/include \
+    -Werror=function-effects -fsyntax-only "${files[@]}"
 echo "Verified the nonblocking MIDI input and audio callbacks."

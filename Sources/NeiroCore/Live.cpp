@@ -216,7 +216,7 @@ NeiroLive *neiro_live_create_ex(NeiroSynth *synth, const NeiroPresetAddress *add
     });
 }
 
-NeiroLive *neiro_live_retain(NeiroLive *live) {
+NeiroLive *neiro_live_retain(NeiroLive *live) NEIRO_REALTIME {
     if (live) live->references.fetch_add(1, std::memory_order_relaxed);
     return live;
 }

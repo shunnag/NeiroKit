@@ -24,23 +24,15 @@ AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate, BOOL limit) 
                            AudioBufferList *out) NEIRO_REALTIME {
         return neiro::audio::render(owner.value, limit ? &limiter : nullptr, silent, stamp, frames, out);
     };
-    AVAudioSourceNode *node;
-#if (defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0) || \
-    (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0)
-    if (@available(macOS 27.0, iOS 27.0, *)) {
-        node = [[AVAudioSourceNode alloc] initWithFormat:format realtimeSafeRenderBlock:block];
-    } else
-#endif
-    {
-        node = [[AVAudioSourceNode alloc] initWithFormat:format renderBlock:block];
-    }
+    auto *node = neiro::audio::sourceNode(format, block);
 #if !__has_feature(objc_arc)
     [format release];
 #endif
     return node;
 }
 
-unsigned neiro_midi_receive(NeiroLive *live, unsigned port, int group, const MIDIEventList *events) {
+unsigned neiro_midi_receive(NeiroLive *live, unsigned port, int group, const MIDIEventList *events)
+    NEIRO_REALTIME {
     if (events->protocol != kMIDIProtocol_1_0 || port > 1 || group < -1 || group > 15) return 0;
     // UMP message widths are determined by the high nibble, including for
     // reserved types. Never treat the continuation words of SysEx as notes.

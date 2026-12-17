@@ -28,7 +28,7 @@ struct Limiter {
 };
 
 inline OSStatus render(NeiroLive *live, Limiter *limiter, BOOL *silence, const AudioTimeStamp *stamp,
-                UInt32 frames, AudioBufferList *out) {
+                       UInt32 frames, AudioBufferList *out) {
     if (!frames) return noErr;
     if (out->mNumberBuffers != 2) return kAudio_ParamError;
     auto *buffers = out->mBuffers;
@@ -43,6 +43,21 @@ inline OSStatus render(NeiroLive *live, Limiter *limiter, BOOL *silence, const A
     if (limiter) limiter->process(left, right, frames);
     *silence = NO;
     return noErr;
+}
+
+template<class Block>
+inline AVAudioSourceNode *sourceNode(AVAudioFormat *format, Block block) NS_RETURNS_RETAINED {
+    AVAudioSourceNode *node;
+#if (defined(__MAC_27_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_27_0) || \
+    (defined(__IPHONE_27_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_0)
+    if (@available(macOS 27.0, iOS 27.0, *)) {
+        node = [[AVAudioSourceNode alloc] initWithFormat:format realtimeSafeRenderBlock:block];
+    } else
+#endif
+    {
+        node = [[AVAudioSourceNode alloc] initWithFormat:format renderBlock:block];
+    }
+    return node;
 }
 
 } // namespace neiro::audio
