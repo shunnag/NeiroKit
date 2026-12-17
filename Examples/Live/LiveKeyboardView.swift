@@ -76,7 +76,9 @@ public struct LiveKeyboardView: View {
             if !compact {
                 Divider()
                 HStack {
-                    Picker("MIDI 入力", selection: Binding(get: { session.inputID }, set: session.selectInput)) {
+                    Picker("MIDI 入力", selection: Binding(
+                        get: { session.inputID }, set: { session.selectInput($0) }
+                    )) {
                         Text("画面鍵盤のみ").tag(MIDIEndpointRef())
                         ForEach(session.inputs) { input in Text(input.name).tag(input.id) }
                     }
