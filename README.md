@@ -5,7 +5,7 @@
 
 **macOS 13・iOS 16 以降のアプリで使える MIDI 再生フレームワークです。** MIDI ファイルを再生するほか、MIDI バイト列を外部 SoundFont 2 で合成して、自分のアプリのミキサーに渡せます。
 
-[English guide](Docs/English.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
+[English guide](Docs/English.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
 
 MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。`MIDIPlayer` は AVAudioEngine で再生します。`MIDIRenderer` と `Synthesizer` は音声デバイスを開かずに使えます。サードパーティーのライブラリへの依存はありません。
 
@@ -28,7 +28,7 @@ open .build/NeiroPlayer.app
 
 1. **SoundFont を追加**（⇧⌘O）で 1 個以上の `.sf2` を選択します。`.7z` や `.zip` は先に展開してください。
 2. サイドバーで音源を選びます。名前、バンク番号、プログラム番号で音色を検索し、ダブルクリックで試聴できます。
-3. **MIDI 音色設定**（スライダーのボタン）で初期モードを選べます。初代 SC-55 向けの曲は「SC-55（初代）」、初期化メッセージのない XG 曲は「XG」を試してください。「追加」で特定の音色を試聴して差し替えられます。
+3. **MIDI 音色設定**（スライダーのボタン）で初期モードを選べます。初代 SC-55 向けの曲は「SC-55（初代）」、初期化メッセージのない XG 曲は「XG」、MT-32 向けの曲は「MT-32・CM-32L」を試してください。「追加」で特定の音色を試聴して差し替えられます。
 4. **MIDI を開く**（⌘O）で `.mid` または `.midi` を選び、スペースキーで再生・一時停止します。曲中の音色は MIDI のプログラムチェンジに従います。
 
 アプリはブックマーク、選択中の音源 ID、音源別の MIDI 設定を Mac に保存します。音源の切り替え時は再生を停止します。一覧から外すとその音源の設定が消え、元ファイルは残ります。音源を差し替えるときは、必要な設定を JSON に書き出し、再生を止めて一覧から外してください。
@@ -39,6 +39,7 @@ open .build/NeiroPlayer.app
 swift run -c release neiro inspect "/path/to/bank.sf2"
 swift run -c release neiro probe   "/path/to/bank.sf2"
 swift run -c release neiro resolve "/path/to/bank.sf2" 0 64 33 --profile xg
+swift run -c release neiro resolve "/path/to/bank.sf2" 0 0 68 --profile mt32
 swift run -c release neiro play    "/path/to/bank.sf2" "/path/to/song.mid"
 swift run -c release neiro render  "/path/to/bank.sf2" "/path/to/song.mid" "/path/to/new.wav"
 swift run -c release neiro make-test-bank "/path/to/new.sf2"
@@ -46,7 +47,7 @@ swift run -c release neiro make-test-bank "/path/to/new.sf2"
 
 `inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
 
-`resolve` は CC0、CC32、PC の順に 0〜127 を受け取り、実際の SF2 の番号と選択理由を表示します。`probe`、`resolve`、`play`、`render` には `--profile` と `--map` を指定できます。[GS・XG のマップと欠番処理](Docs/MIDI.md) と [JSON 設定例](Examples/Mappings/Custom.json) を参照してください。
+`resolve` は CC0、CC32、PC の順に 0〜127 を受け取り、実際の SF2 の番号と選択理由を表示します。`probe`、`resolve`、`play`、`render` には `--profile` と `--map` を指定できます。[音色マップと欠番処理](Docs/MIDI.md) と [JSON 設定例](Examples/Mappings/Custom.json) を参照してください。
 
 ## プロジェクトに追加する
 
@@ -179,6 +180,7 @@ MIDI 入力の時刻までの音声を合成してから、その入力をシン
 | --- | --- |
 | MIDI ファイル | SMF 形式 0・1、複数トラック、MIDI Port（FF 21）、テンポ変更、PPQ・SMPTE、SysEx の継続 |
 | MIDI ストリーム | A／B 各 16 チャンネル、32 パート、ピッチベンド、RPN・NRPN、ペダル、ポルタメント、アフタータッチ |
+| MT-32・CM-32L・CM-64 の LA 部 | 専用バンクと GM 代替音色、リズムと効果音、受信チャンネル、12 半音のベンド幅、音量とリバーブ。転送音色は無視します。[対応範囲](Docs/MIDI.md#mt-32cm-32lcm-64) |
 | GM・GS・XG | モード変更、SC-55・SC-88・SC-88Pro・XG の音色選択、効果音、ドラムの共有とキー別編集、主要なマスター／パート設定、SF2 ごとの上書き |
 | SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
 | 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、XG Variation のディレイ 4 種。既定 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |

@@ -76,7 +76,8 @@ struct Voice {
     LFO vibrato, lfo;
 
     void update(const Channel &ch, double rate, bool initial);
-    void start(const Channel &ch, const Region &r, int part, int key, int velocity,
+    void start(const Channel &ch, const Preset &tone, const Region &r,
+               int part, int key, int sampleKey, int velocity,
                uint64_t note, double rate);
     void off() { volume.finish(); modulation.finish(); }
     bool releasing() const { return volume.stage >= Envelope::release; }
@@ -107,6 +108,8 @@ class Effects {
     unsigned tail = 0;
 public:
     Variation variation;
+    // Raw controls are needed for independent mode, time and level messages.
+    std::array<uint8_t, 3> mtReverb{0, 5, 3};
     struct Settings {
         float roomLevel = 1, chorusLevel = 1, feedback = 1;
         float chorusToRoom = 0, chorusToDelay = 0, delayToRoom = 0;
@@ -124,6 +127,7 @@ public:
     void apply(float reverbIn, float chorusIn, float delayIn, float insertL, float insertR,
                float &left, float &right);
     void reset(unsigned profile, bool dual);
+    void setMTReverb(const std::array<uint8_t, 3> &values);
     void gsParameter(unsigned address, unsigned value);
     void xgParameter(unsigned address, unsigned value);
 };
@@ -167,6 +171,8 @@ struct NeiroSynth {
     uint8_t mode(unsigned part) const { return modules[bus(part)].profile; }
     void reset();
     void initialize(unsigned port, uint8_t profile, bool keepDefaults);
+    void initMT32(unsigned part);
+    const neiro::Preset *mt32Rhythm(const neiro::Channel &ch, int &sampleKey) const;
     uint8_t gsProfile() const;
     void choose(unsigned part, unsigned program);
     void setRhythm(unsigned part, unsigned rhythm);
@@ -181,6 +187,8 @@ struct NeiroSynth {
     void release(unsigned part, bool ignorePedals);
     void message(unsigned port, uint8_t status, uint8_t a, uint8_t b);
     void systemExclusive(unsigned port);
+    void mt32Message(unsigned port, unsigned high, unsigned mid, unsigned low,
+                     const uint8_t *data, size_t length);
     void gsMessage(unsigned port, unsigned high, unsigned mid, unsigned low,
                    const uint8_t *data, size_t length);
     void xgMessage(unsigned port, unsigned high, unsigned mid, unsigned low,

@@ -1,6 +1,8 @@
 # iPhone・iPad で音源を選んで再生する
 
-[SoundFontPlayerView.swift](SoundFontPlayerView.swift) は iOS 16 以降向けの SwiftUI 画面です。ユーザーが「ファイル」で選んだ SoundFont と MIDI ファイルを開き、再生・一時停止・再開・停止を行えます。音源の参照だけをアプリ内に保存します。サンプル音源や楽曲は含みません。
+[SoundFontPlayerView.swift](SoundFontPlayerView.swift) は iOS 16 以降向けの SwiftUI 画面です。「ファイル」で SoundFont と MIDI ファイルを選ぶと、再生・一時停止・再開・停止を行えます。音源の参照と初期モードをアプリ内に保存します。サンプル音源や楽曲は含みません。
+
+通常は「Initial mode」を「Automatic」にします。初期化メッセージがない曲では、作曲時に想定した [MIDI 音源](../../Docs/MIDI.md) を選べます。たとえば MT-32 用の曲は「MT-32 / CM-32L」を選択します。切り替えるときは先に再生を停止してください。
 
 ## アプリに追加する
 

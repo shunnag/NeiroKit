@@ -9,7 +9,7 @@ namespace neiro {
 struct Request {
     uint8_t map, kind, msb, lsb, program;
     uint8_t variation() const {
-        if (kind == NEIRO_DRUM || kind == NEIRO_SFX_KIT) return 0;
+        if (kind == NEIRO_DRUM || kind == NEIRO_SFX_KIT || map == NEIRO_MT32) return 0;
         return map == NEIRO_XG ? lsb : msb;
     }
 };
@@ -31,6 +31,7 @@ class ToneMap {
     std::bitset<128> melodicBanks;
     bool mixed;
     Choice gs(const Request &r) const;
+    Choice mt32(const Request &r) const;
     Choice xg(const Request &r, unsigned previousLSB) const;
     Choice basic(unsigned pc, uint8_t reason = NEIRO_MISSING_PRESET) const;
     const Rule *lookup(unsigned map, unsigned kind, unsigned variation, unsigned pc) const;

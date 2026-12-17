@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct SoundFontPlayerView: View {
     @StateObject private var player = MIDIPlayer()
     @AppStorage("example.selectedSoundFont") private var saved = Data()
+    @AppStorage("example.initialProfile") private var profile = MIDIProfile.automatic
     @State private var font: SoundFont?
     @State private var song: MIDIFile?
     @State private var title = ""
@@ -38,6 +39,17 @@ struct SoundFontPlayerView: View {
                     if !title.isEmpty { Text(title) }
                     Button("Choose a MIDI file…") { choose(bank: false) }
                         .disabled(loading)
+                    Picker("Initial mode", selection: $profile) {
+                        Text("Automatic").tag(MIDIProfile.automatic)
+                        Text("General MIDI").tag(MIDIProfile.gm)
+                        Text("GS · SC-55").tag(MIDIProfile.sc55)
+                        Text("GS · SC-55 map").tag(MIDIProfile.sc55Map)
+                        Text("GS · SC-88").tag(MIDIProfile.sc88)
+                        Text("GS · SC-88Pro").tag(MIDIProfile.sc88Pro)
+                        Text("XG").tag(MIDIProfile.xg)
+                        Text("MT-32 / CM-32L").tag(MIDIProfile.mt32)
+                    }
+                    .disabled(player.state == .playing || player.state == .paused)
                 }
                 Section {
                     if loading { ProgressView("Opening file…") }
@@ -119,7 +131,10 @@ struct SoundFontPlayerView: View {
         stop()
         message = nil
         playback = Task {
-            do { try await player.play(song, soundFont: font, polyphony: 64) }
+            do {
+                try await player.play(song, soundFont: font, polyphony: 64,
+                                      configuration: .init(profile: profile))
+            }
             catch is CancellationError { }
             catch { if !Task.isCancelled { message = error.localizedDescription } }
         }

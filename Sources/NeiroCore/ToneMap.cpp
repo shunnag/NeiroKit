@@ -69,9 +69,10 @@ void ToneMap::configure(const NeiroMappingRule *source, size_t count) {
     next.reserve(count);
     for (size_t i = 0; i < count; ++i) {
         const auto &r = source[i];
-        if (r.map > NEIRO_XG || r.kind > NEIRO_SFX_KIT || r.variation > 127 ||
+        if (r.map > NEIRO_MT32 || r.kind > NEIRO_SFX_KIT || r.variation > 127 ||
             r.program > 127 || r.silent > 1 ||
             (r.kind >= NEIRO_SFX && r.map != NEIRO_XG) ||
+            (r.map == NEIRO_MT32 && (r.variation || (r.kind == NEIRO_DRUM && r.program))) ||
             ((r.kind == NEIRO_DRUM || r.kind == NEIRO_SFX_KIT || r.map == NEIRO_GM) && r.variation))
             throw Failure{NEIRO_ERROR_RULE, "Invalid MIDI mapping address", i};
         auto p = r.silent ? nullptr : bank.find(r.bank, r.preset);
@@ -217,7 +218,8 @@ Choice ToneMap::resolve(const Request &r, unsigned previousLSB) const {
     if (auto rule = lookup(r.map, r.kind, r.variation(), r.program))
         return {rule->preset, NEIRO_RULE, r.variation()};
     if (r.map == NEIRO_XG) return xg(r, previousLSB);
-    if (r.map >= NEIRO_SC55) return gs(r);
+    if (r.map == NEIRO_MT32) return mt32(r);
+    if (r.map >= NEIRO_SC55 && r.map <= NEIRO_SC88_PRO) return gs(r);
     if (r.kind == NEIRO_DRUM) {
         if (auto p = bank.find(128, r.program)) return {p, NEIRO_EXACT};
         if (auto p = bank.find(128, 0)) return {p, NEIRO_FALLBACK, 0, NEIRO_MISSING_PRESET};

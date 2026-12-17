@@ -10,6 +10,13 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
         velocity < ch.lowVelocity || velocity > ch.highVelocity) return;
     const auto *drum = ch.drum ? &ch.drum->keys[key] : nullptr;
     if (drum && !drum->noteOn) return;
+    // Match Note Off to the original key when a kit uses another sample key.
+    int sampleKey = key;
+    const Preset *tone = ch.preset;
+    if (drum && mode(part) == NEIRO_MT32 && ch.selection.resolution != NEIRO_DIRECT) {
+        tone = mt32Rhythm(ch, sampleKey);
+        if (!tone) return;
+    }
     if (ch.velocityDepth != 64 || ch.velocityOffset != 64)
         velocity = std::clamp(velocity * ch.velocityDepth / 64 + 2 * (ch.velocityOffset - 64), 1, 127);
     bool mono = ch.mono && !(drum && mode(part) == NEIRO_XG);
@@ -26,8 +33,9 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
         }
     }
     uint64_t serial = ++noteSerial;
-    for (const auto &r : ch.preset->regions) {
-        if (key < r.lowKey || key > r.highKey || velocity < r.lowVelocity || velocity > r.highVelocity) continue;
+    for (const auto &r : tone->regions) {
+        if (sampleKey < r.lowKey || sampleKey > r.highKey ||
+            velocity < r.lowVelocity || velocity > r.highVelocity) continue;
         Voice *candidate = nullptr;
         for (auto &v : voices) {
             if (!v.region) {
@@ -36,7 +44,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
                 continue;
             }
             if (r.gen[exclusiveClass] && v.note != serial && v.channel == int(part) &&
-                v.preset == ch.preset && v.region->gen[exclusiveClass] == r.gen[exclusiveClass]) {
+                v.preset == tone && v.region->gen[exclusiveClass] == r.gen[exclusiveClass]) {
                 v.pressed = v.sostenuto = false;
                 v.volume.finish(int(rate * 0.005));
             }
@@ -47,7 +55,7 @@ void NeiroSynth::noteOn(unsigned part, int key, int velocity) {
                 (v.releasing() == candidate->releasing() && v.note < candidate->note)) candidate = &v;
         }
         if (!candidate || (candidate->region && candidate->note == serial)) break;
-        candidate->start(ch, r, part, key, velocity, serial, rate);
+        candidate->start(ch, *tone, r, part, key, sampleKey, velocity, serial, rate);
     }
     ch.lastKey = key;
     ch.portamentoSource = -1;
@@ -182,6 +190,8 @@ void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b) {
                 break;
             case 0xb0:
                 if (!allowed(ch, a)) break;
+                if (mode(part) == NEIRO_MT32 && a < 120 && a != 1 && a != 6 && a != 7 &&
+                    a != 10 && a != 11 && a != 64 && a != 100 && a != 101) break;
                 if (mode(part) == NEIRO_XG && ch.drum && (a == 67 || a == 84)) break;
                 if ((a == 0 || a == 32) && mode(part) == NEIRO_XG && part % 16 == 9 && ch.rhythm) break;
                 controllers(part, a, b);

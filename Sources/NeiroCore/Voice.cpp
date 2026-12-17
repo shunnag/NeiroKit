@@ -108,16 +108,17 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
     dirtied = true;
 }
 
-void Voice::start(const Channel &ch, const Region &r, int part, int k, int vel,
+void Voice::start(const Channel &ch, const Preset &tone, const Region &r,
+                  int part, int k, int sampleKey, int vel,
                   uint64_t serial, double rate) {
     *this = Voice{};
     region = &r;
-    preset = ch.preset;
+    preset = &tone;
     position = r.begin;
     channel = part;
     note = serial;
     key = k;
-    pitchKey = (r.gen[forcedKey] >= 0 && r.gen[forcedKey] <= 127) ? r.gen[forcedKey] : k;
+    pitchKey = (r.gen[forcedKey] >= 0 && r.gen[forcedKey] <= 127) ? r.gen[forcedKey] : sampleKey;
     velocity = (r.gen[forcedVelocity] >= 0 && r.gen[forcedVelocity] <= 127) ? r.gen[forcedVelocity] : vel;
     percussion = ch.drum != nullptr;
     if (percussion) drumKey = ch.drum->keys[key];

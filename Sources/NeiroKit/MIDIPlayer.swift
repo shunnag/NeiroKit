@@ -45,7 +45,8 @@ public final class MIDIPlayer: ObservableObject {
                      configuration: MIDIConfiguration) async throws {
         let renderer = try MIDIRenderer(file: file, soundFont: soundFont, sampleRate: Int(format.sampleRate),
                                         polyphony: polyphony, tail: tail, configuration: configuration)
-        if let preset, !renderer.synthesizer.select(bank: preset.bank, program: preset.program) {
+        if let preset, !renderer.synthesizer.select(bank: preset.bank, program: preset.program,
+                                                  channel: configuration.profile == .mt32 ? 1 : 0) {
             throw NeiroError.invalidSoundFont("Preset unavailable.")
         }
         try Task.checkCancellation()

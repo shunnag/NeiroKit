@@ -1,8 +1,8 @@
-# GS・XG の音色設定
+# GS・XG・MT-32 の音色設定
 
 [使い方](../README.md) · [JSON の例](../Examples/Mappings/Custom.json) · [Swift API](../Sources/NeiroKit/MIDIConfiguration.swift) · [C API](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](../Examples/NP2A/)
 
-NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに割り当てます。**PC-98 の初代 SC-55 向けの曲は `sc55`、XG 用で初期化のない曲は `xg`** から試してください。初期化メッセージがある曲は `automatic` で再生できます。
+NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに割り当てます。**PC-98 の初代 SC-55 向けの曲は `sc55`、XG 用で初期化のない曲は `xg`、MT-32 用は `mt32`** から試してください。初期化メッセージがある曲は `automatic` で再生できます。
 
 本書では CC0（MSB）、CC32（LSB）、プログラムチェンジ（PC）を **0 始まりの 10 進数**で書きます。音色表が 1〜128 表記なら PC から 1 を引きます。`8:3` は SF2 のバンク 8、プリセット番号 3 です。SysEx のバイト列とアドレスは 16 進数です。
 
@@ -23,9 +23,39 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 | `sc55` | 初代 SC-55 の欠番処理を使用。CC32 によるマップ切り替えは無効 |
 | `sc55Map` | 後期 GS 機の SC-55 マップ。未定義の指定では直前の音色を維持 |
 | `sc88`、`sc88Pro` | 対応する GS マップを既定に設定。未定義の指定では直前の音色を維持 |
+| `mt32` | MT-32、CM-32L と CM-64 の LA 部。専用バンク 127 を優先し、ない音色は GM で近似 |
 | `xg` | XG の通常音色、効果音、効果音キット、ドラムを分けて解決 |
 
 バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。GM System On や XG System On を受けるとそのモードに移ります。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
+
+### MT-32・CM-32L・CM-64
+
+`mt32` は旧来の MIDI データをユーザーの SF2 で演奏するモードです。機器の ROM は使いません。CM-64 のうち PCM 部は対象外です。**転送される音色データは無視します。** 独自音色やパッチの書き換えを使う曲では、作曲者の意図と大きく異なる楽器が鳴る場合があります。必要に応じて音色の割り当てを保存してください。
+
+```swift
+let synth = try Synthesizer(soundFont: bank, configuration: .init(profile: .mt32))
+synth.send([0xc1, 68, 0x91, 48, 100])   // MIDI チャンネル 2
+let tone = synth.selection(channel: 1)  // API のスロット番号は 0 始まり
+```
+
+- C では `neiro_synth_configure(synth, NEIRO_MT32, 0, NULL, 0)` を使います。プロファイル番号は 7 です。初期状態で A・B それぞれの MIDI チャンネル 2〜9 を通常音色、10 をリズムに使います。1 と 11〜16 は無音です。チャンネルを再割り当てしても、問い合わせ用のスロットは A が 1〜9、B が 17〜25 のままです。
+- 通常音色の初期 PC は順に `68, 48, 95, 78, 41, 3, 110, 122`、ベンド幅は上下 12 半音です。RPN 0 の CC6 で 0〜24 半音に変更できます。バンク選択は無視します。手動の規則、SF2 のバンク 127 の同じ PC、[楽器の種類から選んだ GM 代替音色](../Sources/NeiroCore/MT32.cpp) の順に探します。候補がなければ 0:0、さらに SF2 内で最初の通常音色の順に試します。
+- リズムの PC は固定です。手動の規則は `map: mt32`、`kind: drum`、`variation: 0`、`program: 0` で、CM-32L 配列のキットを割り当てます。既定では 128:127 を使います。発音キーは 35〜51、54、56、60〜73、75〜108 の 67 個です。音の長さと Note Off への反応は SF2 に依存します。
+- 専用キットがなければ 128:0 を使い、35 と 44 を 36 と 46 に読み替えます。76〜108 の効果音は 128:56 にある GS の効果音 52〜84 に対応します。標準キットのみで効果音キットがない場合、この範囲は無音です。演奏中のキーの読み替えはキットの選択結果に影響しません。
+
+モデル 16h の DT1 は機器 ID とチェックサムを確認してから反映します。システム領域には連続した書き込みもできます。次の表のアドレスは 16 進、値は 10 進です。
+
+| アドレス | 反映する内容 |
+| --- | --- |
+| `10 00 00` | マスターチューン。64 を中央に近似 |
+| `10 00 01`〜`10 00 03` | 残響のモード 0〜3、時間 0〜7、レベル 0〜7。ルーム、ホール、プレート、タップディレイを内蔵エフェクトで近似 |
+| `10 00 0D`〜`10 00 15` | 先頭 8 パートとリズムの受信先。0〜15 がチャンネル 1〜16、16 で停止。変更時はそのパートのノートとコントローラーをリセット |
+| `10 00 16` | マスター音量 0〜100 |
+| `7F xx xx` | MT-32 初期化 |
+
+`automatic` で有効なシステム設定や MT-32 初期化を受信すると、`mt32` に切り替わります。音色やディスプレイへの転送では切り替わりません。GM・GS・XG の演奏中はモデル 16h の設定を無視します。初期モードを `mt32` に指定した場合は、モデル 16h の初期化でこのモードに戻せます。非デュアル時の音量・残響・初期化は両ポートに共通です。
+
+番号と設定の確認には Roland の [MT-32 初期値](https://cdn.roland.com/assets/media/pdf/MT-32_OM.pdf#page=30)、[CM-32L の音色とリズム](https://cdn.roland.com/assets/media/pdf/CM-32L_OM.pdf#page=13)、[CM-32L のシステム領域](https://cdn.roland.com/assets/media/pdf/CM-32L_OM.pdf#page=31)、[CM-64 の LA 部と PCM 部](https://cdn.roland.com/assets/media/pdf/CM-64_OM.pdf#page=20)、[SC-88Pro の効果音配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) を参照しました。
 
 ### GS
 
@@ -58,11 +88,11 @@ swift run -c release neiro resolve /path/to/bank.sf2 0 0 25 --channel 10 --profi
 swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg --map Examples/Mappings/Custom.json
 ```
 
-`resolve` は起動直後のチャンネルに CC0、CC32、PC を送り、要求と実際の選択結果を表示します。`--channel` は 1〜16、既定は 1 です。直前の演奏に依存する選択を調べるには、同じシンセへ連続して MIDI を送ります。`probe`、`play`、`render` でも設定を使えます。`--profile` は JSON の初期モードだけを上書きします。
+`resolve` は起動直後のチャンネルに CC0、CC32、PC を送り、要求と実際の選択結果を表示します。`--channel` は 1〜16、既定は `mt32` が 2、ほかは 1 です。直前の演奏に依存する選択を調べるには、同じシンセへ連続して MIDI を送ります。`probe`、`play`、`render` でも設定を使えます。`--profile` は JSON の初期モードだけを上書きします。
 
 - `profile` の既定は `automatic`。`deviceNumber` は 0〜15 で、SysEx の機器 ID `10`〜`1F` に対応します。初期値は 0 です。
 - `mappings` 内の各規則は有効な `map`、`kind`、`variation`、`program` の組に一致します。`automatic` は初期化前の自動モード用で、全モードを対象にする指定ではありません。
-- `kind` の既定は `melodic`。`variation` の既定は 0、GS は CC0、XG 通常音色と効果音は CC32 です。GM と各キットは 0 固定です。`program` と `variation` の範囲は 0〜127 です。
+- `kind` の既定は `melodic`。`variation` の既定は 0、GS は CC0、XG 通常音色と効果音は CC32 です。GM、MT-32、各キットは 0 固定です。`program` と `variation` の範囲は 0〜127 です。
 - `target` は SF2 の `bank` と `program` を持つオブジェクトです。明示的な `null` で無音を選べます。重複、範囲外、存在しない宛先、65,536 件を超える規則は拒否します。失敗しても再生中のシンセの設定やノートは変わりません。
 
 | `selection().resolution` | 意味 |

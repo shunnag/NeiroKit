@@ -14,7 +14,7 @@ struct Command {
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
 
     Playback, probe and resolve accept --map <config.json> and --profile <name>.
-    Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg.
+    Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32.
     MIDI bank and program numbers are decimal and zero-based.
 
     Make-test-bank writes an original sine fixture and never replaces an existing file.
@@ -61,7 +61,7 @@ struct Command {
             case "resolve":
                 let address = args[2...4].compactMap { UInt8($0) }
                 guard address.count == 3, address.allSatisfy({ $0 < 128 }),
-                      let number = UInt8(channel ?? "1"), (1...16).contains(number)
+                      let number = UInt8(channel ?? (config.profile == .mt32 ? "2" : "1")), (1...16).contains(number)
                 else { throw NeiroError.output(usage) }
                 let ch = number - 1
                 let synth = try Synthesizer(soundFont: bank, configuration: config)
@@ -96,7 +96,7 @@ struct Command {
         let synth = try Synthesizer(soundFont: bank, configuration: config)
         var peak: Float = 0, squares = 0.0, maxVoices = 0, count = 0
         for key: UInt8 in [60, 64, 67, 72] {
-            synth.send([0x90, key, 100])
+            synth.send([config.profile == .mt32 ? 0x91 : 0x90, key, 100])
             maxVoices = max(maxVoices, synth.activeVoices)
             for value in synth.render(frames: 12000) {
                 guard value.isFinite else { throw NeiroError.output("Non-finite PCM.") }

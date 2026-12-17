@@ -61,7 +61,10 @@ void NeiroSynth::initialize(unsigned port, uint8_t profile, bool keepDefaults) {
         }
         localDrums[i] = DrumSetup{};
     }
-    for (unsigned i = start; i < end; ++i) choose(i, 0);
+    for (unsigned i = start; i < end; ++i) {
+        if (profile == NEIRO_MT32) initMT32(i);
+        else choose(i, 0);
+    }
 }
 
 void NeiroSynth::setInput(unsigned part, unsigned input) {
@@ -193,7 +196,7 @@ int neiro_synth_configure_ex(NeiroSynth *s, unsigned profile, unsigned device,
                              const NeiroMappingRule *rules, size_t count, NeiroErrorInfo *info) {
     return attempt(info, 0, [&] {
         if (!s) throw Failure{NEIRO_ERROR_ARGUMENT, "Missing synthesizer"};
-        if (profile > NEIRO_XG) throw Failure{NEIRO_ERROR_PROFILE, "Unknown MIDI profile"};
+        if (profile > NEIRO_MT32) throw Failure{NEIRO_ERROR_PROFILE, "Unknown MIDI profile"};
         if (device > 15) throw Failure{NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15"};
         s->mapping.configure(rules, count);
         s->preferred = profile;

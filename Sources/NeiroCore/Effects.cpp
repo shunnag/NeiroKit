@@ -54,8 +54,10 @@ void Effects::reset(unsigned profile, bool dual) {
     clear();
     variation.reset();
     settings = Settings{};
+    mtReverb = {0, 5, 3};
     settings.delayEnabled = !dual && (profile == NEIRO_SC88 || profile == NEIRO_SC88_PRO ||
                                      profile == NEIRO_SC55_MAP);
+    if (profile == NEIRO_MT32) setMTReverb(mtReverb);
 }
 
 namespace {
@@ -89,6 +91,10 @@ void Effects::apply(float reverbIn, float chorusIn, float delayIn, float insertL
                     float &left, float &right) {
     variation.apply(delayIn, insertL, insertR, reverbIn, chorusIn, left, right);
     const auto &s = settings;
+    if (mtReverb[0] == 3) {
+        delayIn = reverbIn;
+        reverbIn = 0;
+    }
     if (reverbIn || chorusIn || (s.delayEnabled && delayIn))
         tail = unsigned(rate * (s.delayEnabled ? 10 : 4));
     if (!tail) return;

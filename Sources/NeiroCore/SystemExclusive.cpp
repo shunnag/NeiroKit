@@ -36,11 +36,14 @@ void NeiroSynth::systemExclusive(unsigned port) {
         return;
     }
     if (s[1] != id) return;
-    if (s[0] == 0x41 && s[2] == 0x42 && s[3] == 0x12 && n >= 9 && n <= 136) {
+    if (s[0] == 0x41 && (s[2] == 0x42 || s[2] == 0x16) && s[3] == 0x12 &&
+        n >= 9 && n <= (s[2] == 0x42 ? 136u : 264u)) {
         // Check address, payload and checksum before changing any state.
         unsigned sum = 0;
         for (size_t i = 4; i < n; ++i) sum += s[i];
-        if (!(sum & 127)) gsMessage(port, s[4], s[5], s[6], s.data() + 7, n - 8);
+        if (sum & 127) return;
+        if (s[2] == 0x16) mt32Message(port, s[4], s[5], s[6], s.data() + 7, n - 8);
+        else gsMessage(port, s[4], s[5], s[6], s.data() + 7, n - 8);
     } else if (s[0] == 0x43 && s[2] == 0x4c && n >= 7) {
         xgMessage(port, s[3], s[4], s[5], s.data() + 6, n - 6);
     }
@@ -55,7 +58,7 @@ void NeiroSynth::gsMessage(unsigned port, unsigned high, unsigned mid, unsigned 
             dual = value;
             initialize(0, gsProfile(), true);
             if (dual) initialize(1, gsProfile(), true);
-        } else if (mid == 1 && low < 32) {
+        } else if (mid == 1 && low < 32 && mode(low) != NEIRO_MT32) {
             unsigned part = (low & 16) + blockPart(low & 15);
             setInput(part, (channels[part].input & ~16u) | (value << 4));
         }
@@ -69,7 +72,7 @@ void NeiroSynth::gsMessage(unsigned port, unsigned high, unsigned mid, unsigned 
         initialize(port, gsProfile(), true);
         return;
     }
-    if (module.profile == NEIRO_XG) return;
+    if (module.profile == NEIRO_XG || module.profile == NEIRO_MT32) return;
     if (high == 0x41) {
         if (mid >= 0x20 || length != 1) return;
         constexpr unsigned offsets[] = {255, 16, 2, 3, 4, 5, 6, 9, 10, 7};

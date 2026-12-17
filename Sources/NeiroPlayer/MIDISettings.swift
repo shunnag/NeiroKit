@@ -14,6 +14,7 @@ extension MIDIProfile {
         case .sc88: "GS・SC-88"
         case .sc88Pro: "GS・SC-88Pro"
         case .xg: "XG"
+        case .mt32: "MT-32・CM-32L"
         @unknown default: rawValue
         }
     }
@@ -76,7 +77,9 @@ struct MIDISettings: View {
                     Text(String(format: "機器 ID  %02Xh", Int(config.deviceNumber) + 16)).monospacedDigit()
                 }.fixedSize()
             }
-            Text("曲中の初期化メッセージでモードが切り替わります。自動の場合、GS Reset は SC-88Pro を選びます。")
+            Text(config.profile == .mt32
+                 ? "CM-64 は LA 側に対応します。初期受信は 2〜9 とリズムの 10 です。曲から転送される音色データは無視します。"
+                 : "曲中の初期化メッセージでモードが切り替わります。自動の場合、GS Reset は SC-88Pro を選びます。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
                 Text("この音源の割り当て").font(.headline)
@@ -218,9 +221,10 @@ private struct RuleEditor: View {
         }
     }
 
-    private var hasBank: Bool { map != .gm && kind != .drum && kind != .sfxKit }
+    private var hasBank: Bool { map != .gm && map != .mt32 && kind != .drum && kind != .sfxKit }
+    private var fixedKit: Bool { map == .mt32 && kind == .drum }
     private var result: MIDIMapping? {
-        guard let pc = UInt8(program), pc < 128, let b = UInt8(hasBank ? variation : "0"), b < 128,
+        guard let pc = UInt8(fixedKit ? "0" : program), pc < 128, let b = UInt8(hasBank ? variation : "0"), b < 128,
               mute || selected != nil else { return nil }
         let patch = selected.map { bank.presets[$0] }
         return MIDIMapping(map: map, kind: kind, variation: b, program: pc,
@@ -247,7 +251,7 @@ private struct RuleEditor: View {
                 Text(map == .xg ? "CC32" : "CC0")
                 TextField("0", text: hasBank ? $variation : .constant("0")).frame(width: 44).disabled(!hasBank)
                 Text("PC")
-                TextField("0", text: $program).frame(width: 44)
+                TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)
                 Text("0〜127、10 進数").foregroundStyle(.secondary)
                 Spacer()
                 Toggle("無音にする", isOn: $mute)

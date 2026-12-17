@@ -7,6 +7,9 @@ internal import NeiroCore
 /// switch to their respective modes regardless of the initial profile.
 public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
     case automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg
+    /// SF2 approximation. MT-32, CM-32L and the LA section of CM-64.
+    /// Channels 2 through 9 initially receive tones and channel 10 receives rhythm.
+    case mt32
 }
 
 /// Melodic variation and percussion programs occupy separate namespaces.
@@ -116,7 +119,8 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
             let isEffect = rule.kind == .sfx || rule.kind == .sfxKit
             guard rule.variation < 128, rule.program < 128,
                   !isEffect || rule.map == .xg,
-                  !(isKit || rule.map == .gm) || rule.variation == 0 else {
+                  !(isKit || rule.map == .gm || rule.map == .mt32) || rule.variation == 0,
+                  !(rule.map == .mt32 && isKit) || rule.program == 0 else {
                 throw NeiroError.invalidMapping("Invalid MIDI address in rule \(i + 1).")
             }
             let key = UInt32(rule.map.code) << 24 | UInt32(rule.kind.code) << 16 |

@@ -6,6 +6,8 @@ using namespace neiro;
 void NeiroSynth::dataEntry(unsigned part, unsigned cc, unsigned value) {
     auto &ch = channels[part];
     if (!ch.receive[ch.nrpn ? nonRegistered : registered]) return;
+    if (mode(part) == NEIRO_MT32 &&
+        (ch.nrpn || ch.paramMSB || ch.paramLSB || cc != 6 || value > 24)) return;
     if (!ch.nrpn) {
         if (ch.paramMSB != 0) return;
         int delta = cc == 96 ? 1 : cc == 97 ? -1 : 0;

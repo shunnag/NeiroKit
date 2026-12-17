@@ -51,7 +51,11 @@ enum NeiroBankStorage {
  * models the original unit's fallback, SC55_MAP selects the later map. */
 enum NeiroProfile {
     NEIRO_AUTO = 0, NEIRO_GM = 1, NEIRO_SC55 = 2, NEIRO_SC55_MAP = 3,
-    NEIRO_SC88 = 4, NEIRO_SC88_PRO = 5, NEIRO_XG = 6
+    NEIRO_SC88 = 4, NEIRO_SC88_PRO = 5, NEIRO_XG = 6,
+    /* SF2 approximation of MT-32 and the LA section of CM-32L/CM-64.
+     * Parts 1..8 and rhythm occupy zero-based slots 1..9 on each port.
+     * Initial receive channels are 2..10. No ROM or timbre upload support. */
+    NEIRO_MT32 = 7
 };
 enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT
@@ -67,7 +71,8 @@ enum NeiroSubstitutionReason {
 };
 
 /* Match an effective map, kind, variation and program (all zero-based).
- * Variation is GS CC0 or XG CC32, zero for kits. A silent rule mutes that
+ * Variation is GS CC0 or XG CC32, zero for kits, GM and MT-32. The MT-32
+ * rhythm address is drum program 0, in CM-32L key order. A silent rule mutes that
  * address. Otherwise bank/preset is an exact address in the loaded SF2. */
 typedef struct {
     uint8_t map, kind, variation, program;
