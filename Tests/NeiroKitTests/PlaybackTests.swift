@@ -80,3 +80,30 @@ func cancelledOrReplacedPlaybackCannotStopNewSong() async throws {
         #expect(player.currentTime == 0)
     }
 }
+
+/// Exercise the real player while its UI executor cannot run for longer
+/// than the complete file queue. Only the test player is muted.
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1"))
+func filePlaybackKeepsFeedingDuringMainThreadStalls() async throws {
+    let bank = try Fixture.bank()
+    let song = try MIDIFile(events: [.init(time: 0, bytes: [0x90, 69, 110])], duration: 3)
+    let player = MIDIPlayer()
+    player.volume = 0
+    let play = Task { try await player.play(song, soundFont: bank, tail: 0) }
+    defer { player.stop(); play.cancel() }
+    for _ in 0..<200 where player.currentTime == 0 {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let before = player.currentTime
+    try #require(before > 0)
+    // Synchronous by design. This is not a sleep on the rendering thread.
+    func blockUI() { Thread.sleep(forTimeInterval: 0.42) }
+    blockUI()
+    try await Task.sleep(for: .milliseconds(65))
+    #expect(player.currentTime - before > 0.33)
+    player.stop()
+    try await play.value
+    #expect(player.state == .stopped)
+    #expect(player.currentTime == 0)
+}

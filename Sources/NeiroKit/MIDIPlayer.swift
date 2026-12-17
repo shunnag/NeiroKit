@@ -2,6 +2,7 @@
 import AVFAudio
 import Combine
 import Foundation
+import os
 
 /// Native playback using a bounded queue of already-rendered audio.
 /// The audio device never runs the SF2 parser or reads the mapped sample pool.
@@ -18,16 +19,16 @@ public final class MIDIPlayer: ObservableObject {
         get { level }
         set {
             level = newValue.isFinite ? min(1, max(0, newValue)) : 0
-            node?.volume = level
+            producer?.node.volume = level
         }
     }
 
     private var level: Float = 1
     private var engine: AVAudioEngine?
-    private var node: AVAudioPlayerNode?
+    private var producer: BufferProducer?
+    private var primed = false
     private let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private var generation: UInt64 = 0
-    private var signal: AsyncStream<Int>.Continuation?
 
     public init() {}
 
@@ -55,16 +56,15 @@ public final class MIDIPlayer: ObservableObject {
         // Create the graph only for playback. Never reuse audio objects from
         // before a media services reset or set the host's session category.
         let engine = AVAudioEngine()
-        let node = AVAudioPlayerNode()
+        let length = renderer.totalFrames
+        let producer = BufferProducer(renderer)
+        let node = producer.node
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
         node.volume = level
         self.engine = engine
-        self.node = node
-        duration = Double(renderer.totalFrames) / format.sampleRate
-        let producer = BufferProducer(renderer)
-        let (stream, continuation) = AsyncStream<Int>.makeStream()
-        signal = continuation
+        self.producer = producer
+        duration = Double(length) / format.sampleRate
         // Hardware reconfiguration can stop AVAudioEngine before a pending
         // buffer completion fires. Wake the consumer instead of waiting forever.
         let observer = NotificationCenter.default.addObserver(
@@ -72,7 +72,7 @@ public final class MIDIPlayer: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generation == token, self.engine?.isRunning != true else { return }
-                continuation.finish()
+                producer.interrupt()
             }
         }
         #if os(iOS)
@@ -88,7 +88,6 @@ public final class MIDIPlayer: ObservableObject {
             #if os(iOS)
             for item in sessionObservers { NotificationCenter.default.removeObserver(item) }
             #endif
-            continuation.finish()
             if generation == token {
                 clearOutput()
                 if state != .finished {
@@ -100,59 +99,43 @@ public final class MIDIPlayer: ObservableObject {
         }
         try engine.start()
         state = .playing
-        var completion = stream.makeAsyncIterator()
-        var queued = 0, played = 0
-        var exhausted = false, started = false
-        while generation == token {
-            try Task.checkCancellation()
-            while queued < 5 && !exhausted {
-                let samples = await producer.next()
-                try Task.checkCancellation()
-                guard generation == token else { return }
-                guard !samples.isEmpty else { exhausted = true; break }
-                let frames = samples.count / 2
-                guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
-                      let channel = buffer.floatChannelData else {
-                    throw NeiroError.output("Could not allocate playback buffer.")
+        try await producer.prime()
+        try Task.checkCancellation()
+        guard generation == token else { return }
+        guard engine.isRunning else { throw NeiroError.output("The audio output device changed.") }
+        if length > 0 {
+            primed = true
+            if state == .playing { node.play() }
+            let latency = node.outputPresentationLatency
+            // Only the latest display position matters. A busy main thread
+            // must never hold up the next buffer or accumulate UI work.
+            let (positions, updates) = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let clock = Task { @MainActor [weak self] in
+                for await end in positions {
+                    guard let self, generation == token, state == .playing || state == .paused else { return }
+                    let time = PlaybackTiming.position(end: end, rate: format.sampleRate, latency: latency)
+                    if time > currentTime { currentTime = time }
                 }
-                buffer.frameLength = AVAudioFrameCount(frames)
-                for i in 0..<frames {
-                    channel[0][i] = min(1, max(-1, samples[i * 2]))
-                    channel[1][i] = min(1, max(-1, samples[i * 2 + 1]))
-                }
-                node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
-                    continuation.yield(frames)
-                }
-                queued += 1
             }
-            if queued == 0 {
-                state = .finished
-                currentTime = duration
-                return
-            }
-            guard engine.isRunning else { throw NeiroError.output("The audio output device changed.") }
-            if !started && state == .playing { node.play(); started = true }
-            let completed = await completion.next()
+            defer { updates.finish(); clock.cancel() }
+            let completed = try await producer.refill(updates)
             try Task.checkCancellation()
             guard generation == token else { return }
-            guard let count = completed, engine.isRunning else {
-                throw NeiroError.output("The audio output device changed.")
-            }
-            played += count
-            currentTime = Double(played) / format.sampleRate
-            queued -= 1
+            guard completed, engine.isRunning else { throw NeiroError.output("The audio output device changed.") }
         }
+        state = .finished
+        currentTime = duration
     }
 
     public func pause() {
         guard state == .playing else { return }
-        node?.pause()
+        if primed { producer?.node.pause() }
         state = .paused
     }
 
     public func resume() {
         guard state == .paused, engine?.isRunning == true else { return }
-        node?.play()
+        if primed { producer?.node.play() }
         state = .playing
     }
 
@@ -165,11 +148,10 @@ public final class MIDIPlayer: ObservableObject {
     }
 
     private func clearOutput() {
-        signal?.finish()
-        signal = nil
-        node?.stop()
+        primed = false
+        producer?.stop()
         engine?.stop()
-        node = nil
+        producer = nil
         engine = nil
     }
 
@@ -199,25 +181,96 @@ public final class MIDIPlayer: ObservableObject {
     #endif
 }
 
-/// This actor owns the complete synthesizer and advances it on the cooperative
-/// pool, independently of UI redraws and the system audio callback.
-private actor BufferProducer {
-    let renderer: MIDIRenderer
+/// File playback keeps a fixed amount of PCM ready at the player node.
+/// Bluetooth and AirPlay can still be presenting much older buffers.
+enum PlaybackTiming {
+    static let frames = 2048
+    static let depth = 5
 
+    static func completion(end: Int, total: Int) -> AVAudioPlayerNodeCompletionCallbackType {
+        // Refill when rendered, before the route has played the samples.
+        // For the last buffer wait for playback so stopping cannot cut off the tail.
+        end == total ? .dataPlayedBack : .dataRendered
+    }
+
+    static func position(end: Int, rate: Double, latency: TimeInterval) -> TimeInterval {
+        max(0, Double(end) / rate - (latency.isFinite ? max(0, latency) : 0))
+    }
+}
+
+/// Synthesis, conversion and scheduling are serialized here. Neither the UI
+/// nor the audio render thread has to fetch or decode SoundFont samples.
+private actor BufferProducer {
+    nonisolated let node = AVAudioPlayerNode()
+    private nonisolated let open = OSAllocatedUnfairLock(initialState: true)
+    private nonisolated let completions = AsyncStream<Int>.makeStream()
+    private let renderer: MIDIRenderer
+    private let format: AVAudioFormat
     private var limiter: StereoLimiter
+    private var samples = [Float](repeating: 0, count: PlaybackTiming.frames * 2)
 
     init(_ renderer: sending MIDIRenderer) {
-        limiter = StereoLimiter(sampleRate: renderer.synthesizer.sampleRate)
+        let rate = renderer.synthesizer.sampleRate
+        format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2)!
+        limiter = StereoLimiter(sampleRate: rate)
         self.renderer = renderer
     }
 
-    func next() -> [Float] {
-        let count = min(2048, renderer.totalFrames - renderer.position)
-        var samples = [Float](repeating: 0, count: count * 2)
-        samples.withUnsafeMutableBufferPointer {
-            renderer.render(into: $0)
-            limiter.process($0)
+    nonisolated func interrupt() {
+        open.withLock { $0 = false }
+        completions.continuation.finish()
+    }
+
+    nonisolated func stop() {
+        interrupt()
+        node.stop()
+    }
+
+    func prime() throws {
+        for _ in 0..<PlaybackTiming.depth {
+            guard !renderer.isFinished else { break }
+            try scheduleNext()
         }
-        return samples
+    }
+
+    func refill(_ updates: AsyncStream<Int>.Continuation) async throws -> Bool {
+        for await end in completions.stream {
+            try Task.checkCancellation()
+            if end == renderer.totalFrames { return true }
+            if !renderer.isFinished { try scheduleNext() }
+            updates.yield(end)
+        }
+        return false
+    }
+
+    private func scheduleNext() throws {
+        try Task.checkCancellation()
+        guard open.withLock({ $0 }) else { return }
+        let frames = min(PlaybackTiming.frames, renderer.totalFrames - renderer.position)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let channel = buffer.floatChannelData else {
+            throw NeiroError.output("Could not allocate playback buffer.")
+        }
+        samples.withUnsafeMutableBufferPointer { storage in
+            let pcm = UnsafeMutableBufferPointer(rebasing: storage.prefix(frames * 2))
+            renderer.render(into: pcm)
+            limiter.process(pcm)
+        }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames {
+            channel[0][i] = min(1, max(-1, samples[i * 2]))
+            channel[1][i] = min(1, max(-1, samples[i * 2 + 1]))
+        }
+        let end = renderer.position
+        let callback = PlaybackTiming.completion(end: end, total: renderer.totalFrames)
+        let signal = completions.continuation
+        // Only serialize enqueue against stop. No lock is taken from the
+        // completion handler and no sample rendering runs inside this gate.
+        open.withLockUnchecked { active in
+            guard active else { return }
+            node.scheduleBuffer(buffer, completionCallbackType: callback) { @Sendable _ in
+                signal.yield(end)
+            }
+        }
     }
 }
