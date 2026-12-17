@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.1")
 ```
 
 Choose a product in your target's dependencies.
@@ -118,6 +118,14 @@ Activate the host's audio session before checking the output rate. Use the actua
 `lastRenderFrameCount` shows the most recent render size. Try 128 or 64 frames when the route supports them. A 64-frame block lasts 1.33 ms at 48 kHz. The total input-to-output time also depends on event delivery, callback timing, the attack and the output device. The library never changes the system output settings.
 
 ### Benchmarks
+
+To check CPU cost without changing the output buffer, run the same timestamped performance through two versions on a Mac. The comparison requires the local Git tag `0.6.0`. Omit `--compare` to test the current version alone. Omit `--bank` to generate a test bank.
+
+```sh
+Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
+```
+
+The test covers idle, a single key, chords with sustain, continuous controllers, effects and a 64-key chord at 48 and 96 kHz. Both builds use the same preset, voice limit, buffer size and delay trimming. A change to the first audible frame or the stereo PCM hash fails the comparison. The first pass records elapsed block times and the second measures the rendering thread's CPU time. `cpu_us` is mean CPU time per block, and `core_pct` is the corresponding percentage of one core at the chosen sample rate. These include MIDI submission and synthesis. They exclude audio drivers, the source node and its limiter. The library adds no lookahead or extra buffer for these optimizations.
 
 Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.5.2` tag to compare PCM hashes under the same compiler. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 

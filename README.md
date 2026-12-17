@@ -64,7 +64,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.1")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -234,11 +234,12 @@ swift test
 swift test -c release
 Scripts/check-realtime.sh
 Scripts/benchmark.sh
+Scripts/benchmark.sh --live-cpu --frames 64 --seconds 8
 Scripts/test-ios.sh --build-only
 Scripts/test-ios.sh --simulator
 ```
 
-通常のテストと GitHub Actions は波形と MIDI を生成して使います。ベンチマークは既定でデバイスを開きません。[旧版との比較、全音色の照合、実出力タイミングの測定](Docs/Live.md#測定を再現する) も可能です。追加のローカル検証は環境変数で個別に有効にできます。
+通常のテストと GitHub Actions は波形と MIDI を生成して使います。ベンチマークは既定でデバイスを開きません。[ライブ演奏の CPU 時間と発音位置](Docs/Live.md#ライブ演奏の-cpu-時間と発音位置) や [全音色の照合、実出力タイミングの測定](Docs/Live.md#測定を再現する) も確認できます。追加のローカル検証は環境変数で個別に有効にできます。
 
 ```sh
 NEIRO_SF2="/path/to/bank.sf2" \
