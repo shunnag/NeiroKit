@@ -42,6 +42,53 @@ void Resampler::setStride(double step) {
     band = &kernels->data[index];
 }
 
+namespace {
+inline float dot32(const float *samples, const float *kernel) {
+    simd_float4 sum = 0;
+    for (int k = 0; k < 32; k += 4) {
+        simd_float4 pcm, coeff;
+        std::memcpy(&pcm, samples + k, sizeof pcm);
+        std::memcpy(&coeff, kernel + k, sizeof coeff);
+        sum += coeff * pcm;
+    }
+    return simd_reduce_add(sum);
+}
+} // namespace
+
+bool Resampler::span(const Bank &bank, const Region &r, double &position, double step,
+                     bool loop, bool wrapped, float *output, size_t count) const {
+    static_assert(taps == 32);
+    constexpr size_t maxPoints = 96;
+    const auto begin = wrapped ? r.loopBegin : r.begin;
+    const auto end = loop ? r.loopEnd : r.end;
+    const double first = position - (taps / 2 - 1);
+    if (first < begin || first + (count - 1) * step + taps + 1 > end) return false;
+    const size_t start = size_t(first);
+    const float *samples;
+    alignas(16) float scratch[maxPoints];
+    if (r.pcm) {
+        samples = r.pcm + (start - r.begin);
+    } else {
+        // The windows overlap heavily. Decode each source point only once,
+        // including the low byte of 24-bit SF2, before the vector dot products.
+        size_t points = size_t((count - 1) * step) + taps + 2;
+        if (points > maxPoints) return false;
+        points = std::min(points, end - start);
+        for (size_t i = 0; i < points; ++i) scratch[i] = bank.sample(r, start + i);
+        samples = scratch;
+    }
+    const auto &coeff = *band;
+    double p = position;
+    for (size_t i = 0; i < count; ++i) {
+        const int64_t center = int64_t(p);
+        const int phase = int((p - center) * phases + 0.5);
+        output[i] = dot32(samples + (center - (taps / 2 - 1) - start), coeff[phase].data());
+        p += step;
+    }
+    position = p;
+    return true;
+}
+
 float Resampler::sample(const Bank &bank, const Region &r, double position,
                         bool loop, bool wrapped) const {
     int64_t center = int64_t(position);
@@ -55,16 +102,7 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
         // points into a vector also supports unaligned RIFF chunk addresses.
         static_assert(taps % 4 == 0);
         simd_float4 sum = 0;
-        if (r.pcm) {
-            const auto *src = r.pcm + (first - r.begin);
-            for (int k = 0; k < taps; k += 4) {
-                simd_float4 pcm, coeff;
-                std::memcpy(&pcm, src + k, sizeof pcm);
-                std::memcpy(&coeff, weights.data() + k, sizeof coeff);
-                sum += coeff * pcm;
-            }
-            return simd_reduce_add(sum);
-        }
+        if (r.pcm) return dot32(r.pcm + (first - r.begin), weights.data());
         for (int k = 0; k < taps; k += 4) {
             simd_short4 hi;
             simd_float4 coeff;

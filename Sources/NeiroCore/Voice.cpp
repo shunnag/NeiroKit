@@ -136,12 +136,19 @@ void Voice::start(const Channel &ch, const Preset &tone, const Region &r,
 }
 
 void Voice::control(double rate, float env, bool audible) {
-    float mod = lfo.value(age);
-    double pitch = cents + pitchVibrato * vibrato.value(age) + pitchLFO * mod + pitchEnv * env;
+    if (steady && !dirtied) {
+        if (audible && fadeLength && !fadeFrame) prepareOutput(rate);
+        return;
+    }
+    bool usesLFO = pitchLFO || filterLFO || volumeLFO;
+    float mod = usesLFO ? lfo.value(age) : 0;
+    double pitch = cents + (pitchVibrato ? pitchVibrato * vibrato.value(age) : 0)
+                   + pitchLFO * mod + pitchEnv * env;
     if (age < glideFrames) pitch += glideCents * (1.0 - double(age) / glideFrames);
     stride = (region->sampleRate / rate) * std::exp2(std::clamp(pitch, -24000., 24000.) / 1200);
     controlCutoff = cutoff + filterEnv * env + filterLFO * mod;
     controlMod = mod;
+    steady = !usesLFO && !pitchVibrato && !pitchEnv && !filterEnv && age >= glideFrames;
     if (audible) prepareOutput(rate);
     dirtied = false;
 }
@@ -183,7 +190,51 @@ float Voice::tick(const Bank *bank, double rate) {
 
 size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frames) {
     size_t n = 0;
-    while (n < frames && region) samples[n++] = tick<true>(&bank, rate);
+    while (n < frames && region) {
+        const size_t count = std::min<size_t>(frames - n, 16 - (age & 15));
+        const auto stable = [count](const Envelope &e) {
+            return e.stage == Envelope::sustain || e.stage == Envelope::done || e.remaining >= int(count);
+        };
+        if (count >= 4 && volume.stage != Envelope::done && stable(volume) && stable(modulation) &&
+            fadeFrame == fadeLength) {
+            if (volume.stage == Envelope::delay) {
+                std::fill_n(samples + n, count, 0.f);
+                volume.move(count);
+                modulation.move(count);
+                age += count;
+                n += count;
+                continue;
+            }
+            if (dirtied || !(age & 15)) control(rate, modulation.level, true);
+            const int mode = region->gen[modes] & 3;
+            const bool loop = mode == 1 || (mode == 3 && !releasing());
+            if (resampler.span(bank, *region, position, stride, loop, wrapped, samples + n, count)) {
+                // No crossings or parameter changes inside this interval.
+                // Moving the modulation envelope separately leaves the dry
+                // path free of per-sample branches.
+                modulation.move(count);
+                float amp = volume.level;
+                if (!filter.bypass) {
+                    for (size_t i = n; i < n + count; ++i) samples[i] = filter.process(samples[i]);
+                }
+                if (!volume.remaining || (volume.multiplier == 1 && volume.delta == 0)) {
+                    for (size_t i = n; i < n + count; ++i) samples[i] = samples[i] * gain * amp * modGain;
+                } else {
+                    for (size_t i = n; i < n + count; ++i) {
+                        samples[i] = samples[i] * gain * amp * modGain;
+                        amp = amp * volume.multiplier + volume.delta;
+                    }
+                    volume.level = amp;
+                }
+                if (volume.remaining) volume.remaining -= int(count);
+                age += count;
+                n += count;
+                continue;
+            }
+        }
+        const size_t end = n + count;
+        while (n < end && region) samples[n++] = tick<true>(&bank, rate);
+    }
     return n;
 }
 
@@ -193,13 +244,6 @@ void Voice::advance(size_t frames, double rate) {
     auto limit = [](const Envelope &e, size_t n) {
         return e.stage == Envelope::sustain || e.stage == Envelope::done
             ? n : std::min(n, size_t(e.remaining));
-    };
-    auto move = [](Envelope &e, size_t n) {
-        if (!e.remaining) return;
-        e.remaining -= int(n);
-        if (e.delta == 0 && e.multiplier == 1) return;
-        // Preserve the rounding of Envelope::next even during long attacks.
-        for (size_t i = 0; i < n; ++i) e.level = e.level * e.multiplier + e.delta;
     };
     while (region && frames) {
         if (volume.stage == Envelope::done) { region = nullptr; break; }
@@ -214,8 +258,8 @@ void Voice::advance(size_t frames, double rate) {
             n = moved;
         }
         if (n) {
-            move(volume, n);
-            move(modulation, n);
+            volume.move(n);
+            modulation.move(n);
             age += n;
             frames -= n;
         } else {

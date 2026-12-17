@@ -23,6 +23,10 @@ class Resampler {
 public:
     void prepare();
     void setStride(double step);
+    // One control interval wholly inside a sample or loop. No cursor
+    // changes on failure, so boundaries can use the ordinary scalar path.
+    bool span(const Bank &bank, const Region &region, double &position, double step,
+              bool loop, bool wrapped, float *output, size_t count) const;
     float sample(const Bank &bank, const Region &region, double position,
                  bool loop, bool wrapped) const;
 };

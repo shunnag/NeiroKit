@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+import NeiroKit
+import Testing
+
+/// A one-frame request always uses the individual-sample path. Compare it
+/// with large and irregular requests through envelope, loop and filter changes.
+@Test func batchedRenderingPreservesIndividualSamples() throws {
+    for depth in [16, 24] {
+        for loop in [0, 1, 3] {
+            let parameters: [Fixture.Generator] = [
+                (5, 30), (7, -100), (8, 9_300), (9, 30), (10, 133), (11, 522), (13, 11),
+                (21, -32768), (23, -32768), (25, -7_100), (27, -6_800), (28, 510),
+                (33, -10_000), (34, -9_600), (35, -9_200), (36, -5_500), (37, 12),
+                (38, -6_400), (54, loop), (53, 0)
+            ]
+            let bank = try Fixture.bank(Fixture.sf2(depth: depth, zones: [.init(generators: parameters)]))
+            let ready = try bank.preparing([.init(bank: 0, program: 0)])
+            for rate in [11_025, 48_000, 96_000] {
+                let plain = try Synthesizer(soundFont: bank, sampleRate: rate, polyphony: 8)
+                let batched = try Synthesizer(soundFont: bank, sampleRate: rate, polyphony: 8)
+                let decoded = try Synthesizer(soundFont: ready, sampleRate: rate, polyphony: 8)
+                let all = [plain, batched, decoded]
+                func compare(_ count: Int) {
+                    let samples = (0..<count).flatMap { _ in plain.render(frames: 1) }
+                    #expect(samples.elementsEqual(batched.render(frames: count)))
+                    #expect(samples.elementsEqual(decoded.render(frames: count)))
+                    #expect(all.allSatisfy { $0.activeVoices == plain.activeVoices })
+                }
+                for s in all { s.send([0x90, 42, 90, 71, 97, 106, 110]) }
+                compare(377)
+                for s in all { s.send([0xe0, 127, 99, 0xb0, 1, 111, 91, 112]) }
+                compare(519)
+                for s in all { s.advance(frames: 99) }
+                compare(367)
+                for s in all { s.releaseNotes() }
+                compare(2_001)
+            }
+        }
+    }
+}
+
+@Test func loopsShorterThanTheSincWindowKeepTheirHistory() throws {
+    for length in [1, 2, 3, 15, 17, 31, 32, 33] {
+        // Source 0 spans 0..<100. Loop a short middle segment until key-up,
+        // then keep the correct history while advancing into the release.
+        let shape: [Fixture.Generator] = [
+            (2, 28), (3, 28 + length - 100), (33, -32768), (34, -32768),
+            (35, -32768), (38, -5_000), (54, 3), (53, 0)
+        ]
+        let bank = try Fixture.bank(Fixture.sf2(depth: 24, zones: [.init(generators: shape)]))
+        let original = try Synthesizer(soundFont: bank)
+        let copy = try Synthesizer(soundFont: bank.preparing([.init(bank: 0, program: 0)]))
+        for s in [original, copy] { s.send([0x90, 67, 120]) }
+        let samples = original.render(frames: 379)
+        #expect(peak(samples) > 0)
+        #expect(copy.render(frames: 379) == samples)
+        for s in [original, copy] { s.releaseNotes() }
+        let tail = original.render(frames: 222)
+        #expect(copy.render(frames: 222) == tail)
+        #expect(original.activeVoices == 0 && copy.activeVoices == 0)
+    }
+}

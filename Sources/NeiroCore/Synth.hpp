@@ -20,6 +20,13 @@ struct Envelope {
     void setRelease(double rate, float timecents);
     void finish(int fastFrames = 0);
     void advance();
+    // Caller stops at the next stage boundary. Keep the rounding of next().
+    void move(size_t n) {
+        if (!remaining) return;
+        remaining -= int(n);
+        if (delta == 0 && multiplier == 1) return;
+        for (size_t i = 0; i < n; ++i) level = level * multiplier + delta;
+    }
     float next() {
         while (remaining == 0 && stage != sustain && stage != done) advance();
         float result = level;
@@ -58,7 +65,7 @@ struct Voice {
     const Preset *preset = nullptr;
     uint64_t note = 0, age = 0;
     int channel = 0, key = 0, pitchKey = 0, velocity = 0;
-    bool pressed = false, sostenuto = false, dirtied = false, wrapped = false;
+    bool pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false;
     unsigned fadeFrame = 0, fadeLength = 0;
     double position = 0, stride = 1, cents = 0;
     float left = 0, right = 0, gain = 0, modGain = 1, reverbSend = 0, chorusSend = 0;
