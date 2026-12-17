@@ -16,6 +16,7 @@ extern "C" {
 
 typedef struct NeiroBank NeiroBank;
 typedef struct NeiroSynth NeiroSynth;
+typedef struct NeiroLive NeiroLive;
 
 typedef struct {
     uint16_t bank, program;
@@ -190,6 +191,33 @@ void neiro_synth_mix_planar(NeiroSynth *synth, float *left, float *right, size_t
  * One full-scale mono voice at centered pan, unity controls and gain g has
  * nominal peak g / sqrt(2) per channel (-9.03 dBFS at the default gain 0.5). */
 void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *interleaved, size_t frames);
+
+/* Live performance with one render thread and concurrent MIDI senders.
+ * On success, transfers exclusive ownership of synth to the live instrument.
+ * On failure synth remains with the caller, unmodified. Requires a synth built
+ * from neiro_bank_prepare. Resets at startup. Pass NULL for the configured MIDI
+ * profile or fix one preset on every channel in AUTO (Program Change ignored).
+ * Create, retain and release outside the render and MIDI callbacks. */
+NeiroLive *neiro_live_create(NeiroSynth *synth, const NeiroPresetAddress *fixed_preset,
+                             NeiroErrorInfo *error);
+NeiroLive *neiro_live_retain(NeiroLive *live);
+void neiro_live_free(NeiroLive *live);
+
+/* One complete MIDI 1.0 channel voice message on port 0 or 1. Use data2=0
+ * for Program Change and Channel Pressure. host_time uses mach_absolute_time
+ * ticks, or 0 for the next render. Returns 0 for invalid input or overflow.
+ * On overflow pending notes are silenced to avoid a lost Note Off. */
+int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,
+                    uint8_t data2, uint64_t host_time);
+/* Discard pending events, notes and tails at the next nonempty render.
+ * New messages can be sent immediately after panic. */
+void neiro_live_panic(NeiroLive *live);
+uint64_t neiro_live_overruns(const NeiroLive *live);
+/* Replace Float32 stereo output. host_time is the first frame's host clock
+ * timestamp. Late events play immediately. Pass 0 to play all events without
+ * scheduling. A single caller drives either layout. No lookahead or clipping. */
+void neiro_live_render(NeiroLive *live, float *interleaved, size_t frames, uint64_t host_time);
+void neiro_live_render_planar(NeiroLive *live, float *left, float *right, size_t frames, uint64_t host_time);
 
 #ifdef __cplusplus
 }

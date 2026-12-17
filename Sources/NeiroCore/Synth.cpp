@@ -58,6 +58,10 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
     }
 }
 
+// Live.cpp uses these two render paths across translation units.
+template void NeiroSynth::render<1, false>(float *, float *, size_t);
+template void NeiroSynth::render<2, false>(float *, float *, size_t);
+
 NeiroSynth *neiro_synth_create(const NeiroBank *bank, double rate, unsigned polyphony) {
     return neiro_synth_create_ex(bank, rate, polyphony, nullptr);
 }

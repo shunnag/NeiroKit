@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+internal import NeiroCore
+
+/// A live MIDI instrument with concurrent inputs and one audio output.
+/// Prepare it on a loading thread. Drive it from a single source node or
+/// a single render loop. Calls to send and panic may overlap rendering.
+public final class LiveInstrument: @unchecked Sendable {
+    public let sampleRate: Double
+    public let polyphony: Int
+    public let preparedSampleBytes: Int
+    let handle: OpaquePointer
+
+    /// Load one preset for all 32 input channels. Bank Select and Program
+    /// Change cannot switch away from the selected instrument during a take.
+    public convenience init(soundFont: SoundFont, preset: SoundFontAddress,
+                            sampleRate: Double, polyphony: Int = 64, gain: Float = 0.5,
+                            maximumSampleBytes: Int = 64 * 1024 * 1024) throws {
+        let ready = try soundFont.preparing([preset], maximumSampleBytes: maximumSampleBytes)
+        try self.init(prepared: ready, sampleRate: sampleRate, polyphony: polyphony,
+                      gain: gain, fixedPreset: preset)
+    }
+
+    /// Share decoded samples among instruments. When fixedPreset is nil,
+    /// use the configured MIDI profile, mappings and channel program changes.
+    public init(prepared: SoundFont, sampleRate: Double, polyphony: Int = 64,
+                gain: Float = 0.5, fixedPreset: SoundFontAddress? = nil,
+                configuration: MIDIConfiguration = .init()) throws {
+        guard prepared.preparedSampleBytes > 0 else {
+            throw NeiroError.invalidSoundFont("Call preparing(_:maximumSampleBytes:) before live playback.")
+        }
+        guard let limit = UInt32(exactly: polyphony),
+              let synth = neiro_synth_create(prepared.handle, sampleRate, limit)
+        else { throw NeiroError.invalidConfiguration }
+        do {
+            try configuration.install(on: synth, soundFont: prepared)
+            neiro_synth_set_gain(synth, gain)
+            var info = NeiroErrorInfo()
+            let result: OpaquePointer?
+            if let fixedPreset {
+                var address = NeiroPresetAddress(bank: fixedPreset.bank, program: fixedPreset.program)
+                result = neiro_live_create(synth, &address, &info)
+            } else {
+                result = neiro_live_create(synth, nil, &info)
+            }
+            guard let result else { throw NeiroError.invalidMapping(SoundFont.message(info)) }
+            handle = result
+        } catch {
+            neiro_synth_free(synth)
+            throw error
+        }
+        self.sampleRate = sampleRate
+        self.polyphony = polyphony
+        preparedSampleBytes = prepared.preparedSampleBytes
+    }
+
+    deinit { neiro_live_free(handle) }
+
+    /// Submit a complete MIDI 1.0 channel voice event. Host ticks are in
+    /// the Core MIDI / mach_absolute_time clock. Zero means as soon as possible.
+    /// Returns false for invalid messages or an input overrun.
+    @discardableResult
+    public func send(_ status: UInt8, _ data1: UInt8, _ data2: UInt8 = 0,
+                     port: MIDIPort = .a, at hostTime: UInt64 = 0) -> Bool {
+        neiro_live_send(handle, UInt32(port.rawValue), status, data1, data2, hostTime) != 0
+    }
+
+    /// Cancel pending events, voices and effects at the next render boundary.
+    public func panic() { neiro_live_panic(handle) }
+
+    /// Queue overruns automatically trigger panic to prevent stuck notes.
+    public var overruns: UInt64 { neiro_live_overruns(handle) }
+
+    /// Single output consumer. Pass the host time of frame 0 or zero for
+    /// immediate, untimed playback. Output can exceed ±1 before final mixing.
+    public func render(into stereo: UnsafeMutableBufferPointer<Float>, at hostTime: UInt64 = 0) {
+        precondition(stereo.count.isMultiple(of: 2))
+        neiro_live_render(handle, stereo.baseAddress, stereo.count / 2, hostTime)
+    }
+
+    /// Same timeline with separate, equally sized Float32 channels.
+    public func render(left: UnsafeMutableBufferPointer<Float>, right: UnsafeMutableBufferPointer<Float>,
+                       at hostTime: UInt64 = 0) {
+        precondition(left.count == right.count)
+        neiro_live_render_planar(handle, left.baseAddress, right.baseAddress, left.count, hostTime)
+    }
+}

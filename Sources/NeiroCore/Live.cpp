@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: MIT
+#include "Synth.hpp"
+#include "Diagnostic.hpp"
+#include <atomic>
+#include <mach/mach_time.h>
+
+namespace {
+
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
+constexpr size_t capacity = 1024;
+
+struct Event {
+    uint64_t time, order, generation;
+    uint8_t port, status, a, b;
+
+    // std::push_heap puts the earliest event at the front. Equal timestamps
+    // keep producer order, including a Note Off followed by a new Note On.
+    bool operator<(const Event &other) const {
+        return time != other.time ? time > other.time : order > other.order;
+    }
+};
+
+struct Slot {
+    std::atomic<bool> ready{false};
+    Event event{};
+};
+
+} // namespace
+
+struct NeiroLive {
+    // Separate the write and read cursors on Apple Silicon cache lines.
+    alignas(128) std::atomic<uint64_t> write{0};
+    std::atomic<uint64_t> generation{0}, overruns{0}, references{1};
+    alignas(128) std::atomic<uint64_t> read{0};
+    std::atomic_flag rendering = ATOMIC_FLAG_INIT;
+    uint64_t playing = 0;
+    size_t count = 0;
+    std::unique_ptr<NeiroSynth> synth;
+    const neiro::Preset *fixed;
+    double framesPerTick;
+    std::array<Slot, capacity> inbox{};
+    std::array<Event, capacity> pending{};
+
+    NeiroLive(NeiroSynth *s, const neiro::Preset *preset, double scale)
+        : synth(s), fixed(preset), framesPerTick(scale) {
+        reset(0);
+    }
+
+    void reset(uint64_t epoch) {
+        playing = epoch;
+        count = 0;
+        synth->reset();
+        if (fixed) {
+            for (unsigned i = 0; i < synth->channels.size(); ++i)
+                neiro_synth_select(synth.get(), i, fixed->bank, fixed->program);
+        }
+    }
+
+    uint64_t overflow() {
+        overruns.fetch_add(1, std::memory_order_relaxed);
+        return generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+
+    bool submit(Event e) {
+        e.generation = generation.load(std::memory_order_acquire);
+        auto position = write.load(std::memory_order_relaxed);
+        // Bound producer contention too. Neither a MIDI callback nor the
+        // audio device waits for a preempted writer to publish its bytes.
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            const auto consumed = read.load(std::memory_order_acquire);
+            if (consumed > position) {
+                position = write.load(std::memory_order_relaxed);
+                continue;
+            }
+            if (position - consumed >= capacity) break;
+            if (write.compare_exchange_strong(position, position + 1, std::memory_order_release,
+                                              std::memory_order_relaxed)) {
+                auto &slot = inbox[position % capacity];
+                e.order = position;
+                slot.event = e;
+                slot.ready.store(true, std::memory_order_release);
+                return true;
+            }
+        }
+        overflow();
+        return false;
+    }
+
+    void collect(uint64_t start) {
+        // Snapshot the input once. Continuous incoming traffic cannot extend
+        // this quantum, and a future timestamp cannot obstruct a live note.
+        const auto end = write.load(std::memory_order_acquire);
+        const auto epoch = generation.load(std::memory_order_acquire);
+        if (playing != epoch) reset(epoch);
+        auto position = read.load(std::memory_order_relaxed);
+        if (position == end) return;
+        while (position != end) {
+            auto &slot = inbox[position % capacity];
+            if (!slot.ready.load(std::memory_order_acquire)) break;
+            auto event = slot.event;
+            slot.ready.store(false, std::memory_order_relaxed);
+            ++position;
+            if (event.generation != playing) continue;
+            if (count == pending.size()) {
+                reset(overflow());
+                continue;
+            }
+            if (!event.time) event.time = start;
+            pending[count++] = event;
+            std::push_heap(pending.begin(), pending.begin() + count);
+        }
+        read.store(position, std::memory_order_release);
+    }
+
+    template<size_t stride>
+    void render(float *left, float *right, size_t frames, uint64_t start) {
+        // A second graph is a host error. Even if two callbacks overlap,
+        // neither can race the other's voice state or block the device.
+        if (rendering.test_and_set(std::memory_order_acquire)) {
+            for (size_t i = 0; i < frames; ++i) left[i * stride] = right[i * stride] = 0;
+            return;
+        }
+        collect(start);
+        size_t cursor = 0;
+        auto renderUntil = [&](size_t frame) {
+            if (frame <= cursor) return;
+            synth->render<stride, false>(left + stride * cursor, right + stride * cursor, frame - cursor);
+            cursor = frame;
+        };
+        while (count) {
+            const Event next = pending[0];
+            if (start && next.time > start) {
+                const double offset = (next.time - start) * framesPerTick + 0.5;
+                if (offset >= frames) break;
+                renderUntil(size_t(offset));
+            }
+            std::pop_heap(pending.begin(), pending.begin() + count);
+            --count;
+            if (!fixed || (next.status & 0xf0) != 0xc0)
+                synth->message(next.port, next.status, next.a, next.b);
+        }
+        renderUntil(frames);
+        rendering.clear(std::memory_order_release);
+    }
+};
+
+NeiroLive *neiro_live_create(NeiroSynth *synth, const NeiroPresetAddress *address, NeiroErrorInfo *info) {
+    return neiro::attempt<NeiroLive *>(info, nullptr, [&] {
+        if (!synth || synth->bank->decoded.empty())
+            throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Live playback requires prepared presets"};
+        const neiro::Preset *fixed = nullptr;
+        if (address) {
+            if (synth->preferred != NEIRO_AUTO)
+                throw neiro::Failure{NEIRO_ERROR_PROFILE, "A fixed preset requires the automatic profile"};
+            fixed = synth->bank->find(address->bank, address->program);
+            if (!fixed) throw neiro::Failure{NEIRO_ERROR_MISSING_PRESET, "Preset not prepared"};
+        }
+        mach_timebase_info_data_t base{};
+        if (mach_timebase_info(&base) != KERN_SUCCESS || !base.denom)
+            throw neiro::Failure{NEIRO_ERROR_INTERNAL, "Host clock unavailable"};
+        return new NeiroLive(synth, fixed, synth->rate * base.numer / (1e9 * base.denom));
+    });
+}
+
+NeiroLive *neiro_live_retain(NeiroLive *live) {
+    if (live) live->references.fetch_add(1, std::memory_order_relaxed);
+    return live;
+}
+
+void neiro_live_free(NeiroLive *live) {
+    if (live && live->references.fetch_sub(1, std::memory_order_acq_rel) == 1) delete live;
+}
+
+int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t a, uint8_t b, uint64_t time) {
+    if (!live || port > 1 || status < 0x80 || status >= 0xf0 || a > 127 || b > 127) return 0;
+    return live->submit({time, 0, 0, uint8_t(port), status, a, b});
+}
+
+void neiro_live_panic(NeiroLive *live) {
+    if (live) live->generation.fetch_add(1, std::memory_order_acq_rel);
+}
+
+uint64_t neiro_live_overruns(const NeiroLive *live) {
+    return live ? live->overruns.load(std::memory_order_relaxed) : 0;
+}
+
+void neiro_live_render(NeiroLive *live, float *pcm, size_t frames, uint64_t time) {
+    if (live && pcm && frames) live->render<2>(pcm, pcm + 1, frames, time);
+}
+
+void neiro_live_render_planar(NeiroLive *live, float *l, float *r, size_t frames, uint64_t time) {
+    if (live && l && r && frames) live->render<1>(l, r, frames, time);
+}
