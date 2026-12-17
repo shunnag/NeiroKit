@@ -187,12 +187,12 @@ struct NeiroSynth {
     void tune(unsigned port);
     void noteOn(unsigned part, int key, int velocity);
     void noteOff(unsigned part, int key);
-    void controllers(unsigned part, unsigned cc, unsigned data);
+    void controllers(unsigned part, unsigned cc, unsigned data, uint32_t *changes = nullptr);
     void dataEntry(unsigned part, unsigned cc, unsigned data);
     void drumParameter(neiro::DrumSetup &setup, unsigned note, unsigned id, unsigned value);
-    void update(unsigned part);
+    void update(unsigned part, uint32_t *changes = nullptr);
     void release(unsigned part, bool ignorePedals);
-    void message(unsigned port, uint8_t status, uint8_t a, uint8_t b);
+    void message(unsigned port, uint8_t status, uint8_t a, uint8_t b, uint32_t *changes = nullptr);
     void systemExclusive(unsigned port);
     void mt32Message(unsigned port, unsigned high, unsigned mid, unsigned low,
                      const uint8_t *data, size_t length);

@@ -83,12 +83,16 @@ void NeiroSynth::release(unsigned part, bool ignorePedals) {
     }
 }
 
-void NeiroSynth::update(unsigned part) {
+void NeiroSynth::update(unsigned part, uint32_t *changes) {
+    if (changes) {
+        *changes |= uint32_t(1) << part;
+        return;
+    }
     for (auto &v : voices)
         if (v.region && v.channel == int(part)) v.update(channels[part], rate, false);
 }
 
-void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value) {
+void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value, uint32_t *changes) {
     auto &ch = channels[part];
     auto old = ch.cc[cc];
     ch.cc[cc] = value;
@@ -148,7 +152,7 @@ void NeiroSynth::controllers(unsigned part, unsigned cc, unsigned value) {
             return;
         default: break;
     }
-    update(part);
+    update(part, changes);
 }
 
 namespace {
@@ -173,7 +177,7 @@ bool allowed(const Channel &ch, unsigned cc) {
 }
 } // namespace
 
-void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b) {
+void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b, uint32_t *changes) {
     const unsigned input = (port << 4) | (status & 15);
     for (unsigned part = 0; part < channels.size(); ++part) {
         auto &ch = channels[part];
@@ -186,7 +190,7 @@ void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b) {
                 break;
             case 0xa0:
                 if (mode(part) == NEIRO_XG && ch.drum) break;
-                if (ch.receive[polyPressure]) { ch.pressure[a] = b; update(part); }
+                if (ch.receive[polyPressure]) { ch.pressure[a] = b; update(part, changes); }
                 break;
             case 0xb0:
                 if (!allowed(ch, a)) break;
@@ -194,14 +198,14 @@ void NeiroSynth::message(unsigned port, uint8_t status, uint8_t a, uint8_t b) {
                     a != 10 && a != 11 && a != 64 && a != 100 && a != 101) break;
                 if (mode(part) == NEIRO_XG && ch.drum && (a == 67 || a == 84)) break;
                 if ((a == 0 || a == 32) && mode(part) == NEIRO_XG && part % 16 == 9 && ch.rhythm) break;
-                controllers(part, a, b);
+                controllers(part, a, b, changes);
                 break;
             case 0xc0: if (ch.receive[programChange]) choose(part, a); break;
             case 0xd0:
-                if (ch.receive[channelPressure]) { ch.aftertouch = a; update(part); }
+                if (ch.receive[channelPressure]) { ch.aftertouch = a; update(part, changes); }
                 break;
             case 0xe0:
-                if (ch.receive[pitch]) { ch.bend = a | (b << 7); update(part); }
+                if (ch.receive[pitch]) { ch.bend = a | (b << 7); update(part, changes); }
                 break;
         }
     }

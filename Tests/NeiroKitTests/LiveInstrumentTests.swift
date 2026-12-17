@@ -124,3 +124,46 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     neiro_live_panic(nil)
     neiro_live_free(nil)
 }
+
+@Test func anOverdueNoteOffCannotOvertakeAnImmediateNoteOn() throws {
+    let live = try LiveInstrument(soundFont: Fixture.bank(), preset: piano, sampleRate: 48_000)
+    #expect(live.send(0x90, 69, 127))
+    #expect(live.send(0x80, 69, 0, at: time(1)))
+    #expect(block(live, frames: 128, start: time(50)).allSatisfy { $0 == 0 })
+}
+
+@Test func continuousControlsRespectPedalAndNoteBarriers() throws {
+    let ready = try Fixture.bank(Fixture.sf2(depth: 24)).preparing([piano, high])
+    let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: .init(profile: .xg))
+    let ref = try Synthesizer(soundFont: ready, configuration: .init(profile: .xg))
+    func event(_ status: UInt8, _ a: UInt8, _ b: UInt8, frame: Int, port: MIDIPort = .a) {
+        #expect(live.send(status, a, b, port: port, at: time(frame)))
+        let bytes = (status & 0xe0) == 0xc0 ? [status, a] : [status, a, b]
+        ref.send(bytes, port: port)
+    }
+    for port in MIDIPort.allCases {
+        event(0x90, 62, 110, frame: 0, port: port)
+        event(0x91, 69, 98, frame: 0, port: port)
+    }
+    var expected = ref.render(frames: 57)
+    for n: UInt8 in 0..<16 {
+        event(0xb0, 1, n, frame: 57)
+        event(0xd1, 127 - n, 0, frame: 57)
+        event(0xe0, n, 64 + n, frame: 57, port: .b)
+        event(0xb1, 11, 87 + n, frame: 57, port: .b)
+    }
+    event(0xb0, 72, 89, frame: 57)
+    event(0x80, 62, 0, frame: 57)
+    event(0xb0, 72, 15, frame: 57)
+    event(0xb1, 64, 127, frame: 57)
+    event(0x81, 69, 0, frame: 57)
+    event(0xb1, 72, 78, frame: 57)
+    event(0xb1, 64, 0, frame: 57)
+    expected += ref.render(frames: 32)
+    event(0xb0, 7, 0, frame: 89, port: .b)
+    event(0xb1, 11, 0, frame: 89, port: .b)
+    expected += ref.render(frames: 2048)
+    let rendered = block(live, frames: expected.count / 2, start: time(0))
+    #expect(rendered.elementsEqual(expected))
+    #expect(live.overruns == 0)
+}

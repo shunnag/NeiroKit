@@ -14,6 +14,20 @@ struct Event {
     uint64_t time, order, generation;
     uint8_t port, status, a, b;
 
+    // These messages only change continuous controls. A pedal, note, patch
+    // or parameter operation must observe all preceding updates immediately.
+    bool continuous() const {
+        switch (status & 0xf0) {
+            case 0xa0: case 0xd0: case 0xe0: return true;
+            case 0xb0:
+                switch (a) {
+                    case 1: case 2: case 4: case 7: case 10: case 11: case 67:
+                    case 71: case 72: case 73: case 74: case 91: case 93: case 94: return true;
+                }
+        }
+        return false;
+    }
+
     // std::push_heap puts the earliest event at the front. Equal timestamps
     // keep producer order, including a Note Off followed by a new Note On.
     bool operator<(const Event &other) const {
@@ -106,7 +120,10 @@ struct NeiroLive {
                 reset(overflow());
                 continue;
             }
-            if (!event.time) event.time = start;
+            // All newly arrived late and immediate events land at frame 0.
+            // Preserve submission order across the two timestamp conventions
+            // so a late Note Off cannot jump ahead of an immediate Note On.
+            if (event.time < start || !start) event.time = start;
             pending[count++] = event;
             std::push_heap(pending.begin(), pending.begin() + count);
         }
@@ -123,8 +140,18 @@ struct NeiroLive {
         }
         collect(start);
         size_t cursor = 0;
+        uint32_t changes = 0;
+        // Apply all MIDI semantics in order. Recalculate voice generators
+        // only once per part for consecutive controls at the same frame.
+        auto flush = [&] {
+            while (changes) {
+                synth->update(__builtin_ctz(changes));
+                changes &= changes - 1;
+            }
+        };
         auto renderUntil = [&](size_t frame) {
             if (frame <= cursor) return;
+            flush();
             synth->render<stride, false>(left + stride * cursor, right + stride * cursor, frame - cursor);
             cursor = frame;
         };
@@ -137,8 +164,10 @@ struct NeiroLive {
             }
             std::pop_heap(pending.begin(), pending.begin() + count);
             --count;
-            if (!fixed || (next.status & 0xf0) != 0xc0)
-                synth->message(next.port, next.status, next.a, next.b);
+            if (fixed && (next.status & 0xf0) == 0xc0) continue;
+            const bool batch = next.continuous();
+            if (!batch) flush();
+            synth->message(next.port, next.status, next.a, next.b, batch ? &changes : nullptr);
         }
         renderUntil(frames);
         rendering.clear(std::memory_order_release);
