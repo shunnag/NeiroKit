@@ -23,6 +23,8 @@ Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2" .build/NeiroKi
 `check.sh` はローカルの NP2A から `cbus/mpu98ii.c` と `sound/sound.c` を直接コンパイルし、NeiroKit と一時的にリンクします。`Check.c` は割り込み、タイマー、録音、ホストの音声デバイスの代役です。実際の MPU-98II に UART コマンドを送り、MIDI のバイト列を出力します。既存のミキサーに加えた別の定数信号を基準に、次の点を検査します。
 
 - ゲスト時刻を進めた 2.5 ms の範囲には新しい音が混ざらない
+- 0.4.0 以降では、音源を読み込んだ直後にファイル記述子を閉じても発音できる。出力レートや初期モードが不正なら、それぞれ別のエラーコードを返して元のシンセを維持する
+- 0.4.0 以降では、MIDI を無音送りする区間でも、他の音源の信号がそのまま残る
 - バッファから取り出した PCM に演奏の振幅がある
 - MIDI パニックと切断の後には元の定数信号だけが残る
 - リセットして再接続した後も 44.1 kHz と 48 kHz で鳴る
@@ -35,9 +37,9 @@ Examples/NP2A/check.sh "$HOME/Github/NP2_mac" "/path/to/bank.sf2" .build/NeiroKi
 ## ホストに取り込むときの要点
 
 1. SwiftPM の `NP2Core` ターゲットに `.product(name: "NeiroCore", package: "NeiroKit")` を追加し、`NeiroPort.c` と `NeiroPort.h` をポート層でビルドします。`Check.c` はテスト専用です。
-2. ユーザーが選んだ SF2 をオーディオコールバックの外で `neiro_bank_open` に渡します。サンドボックス内ではホストが読み取り用のセキュリティスコープ付きブックマークを管理し、使用中のファイルへのアクセスを維持します。
-3. 各ポートにゼロ初期化した `static NeiroPort` を一つ置きます。コアが停止中に `neiro_port_configure(&midi, bank, rate)` を呼びます。出力レートの変更時も同様です。各シンセがバンクを保持するので、全ポートの設定後に `neiro_bank_free(bank)` を呼べます。
-4. `np2a_misc.c` の `commng_create` で `COMCREATE_MPU98II` を振り分けます。未設定の場合は既存の未接続ハンドルを返してください。MPU は戻り値をそのまま参照します。
+2. [選択した SF2 を開く](#選択した-sf2-を開く) 手順で、ファイル記述子をエミュレーションスレッドに渡します。読み込みと音源の差し替えはオーディオコールバックの外で行います。
+3. 各ポートにゼロ初期化した `static NeiroPort` を一つ置きます。コアが停止中に `neiro_port_configure_ex(&midi, bank, rate, NEIRO_AUTO, &info)` を呼びます。出力レートの変更時も同様です。各シンセがバンクを保持するので、全ポートの設定後に `neiro_bank_free(bank)` を呼べます。
+4. 通信ポートを開く `commng_create` で `COMCREATE_MPU98II` を振り分けます。未設定の場合は既存の未接続ハンドルを返してください。MPU は戻り値をそのまま参照します。
 
 ```c
 if (device == COMCREATE_MPU98II) {
@@ -52,13 +54,47 @@ return &com_nc;
 7. 書き込みと合成はエミュレーションスレッドにそろえます。`sound_sync()` で入力前の時間を確定し、`neiro_synth_mix_i32` で 16 ビット相当の信号を 32 ビットのステレオミックスに加えます。既存のリングバッファ、ミュート、音量制御をそのまま利用できます。
 8. リセット時には声を止め、ミキサー停止後に `neiro_port_dispose` で解放します。ミキサーがポートを参照している間は構造体のアドレスを維持します。
 
-### GS・XG の設定と入力ポート
+### 選択した SF2 を開く
 
-`neiro_port_configure` の直後に、ゲームに合わせた初期モードを指定できます。初代 SC-55 向けなら次の関数を使えます。自動判定のまま使う場合は設定を省略できます。
+NeiroKit 0.4.0 以降の例です。すでに MIDI 出力を持つホストでは、既存のポート層の参考にしてください。ミキサーや通信ハンドルを二重に登録しないでください。
+
+1. サンドボックス内では、ユーザーが選択した URL かブックマークから復元した URL で [読み取りアクセス](https://developer.apple.com/documentation/foundation/url/startaccessingsecurityscopedresource%28%29) を開始します。ファイルプロバイダを使う場合は `NSFileCoordinator` で読み取りを調整します。
+2. そのアクセス中にホストが読み取り専用で開き、ファイル記述子をエミュレーションスレッドで実行する次の関数に渡します。渡した後は受け手が所有し、呼び出し元は閉じません。キューに渡せなかった場合は呼び出し元で閉じます。
 
 ```c
-int use_sc55(NeiroPort *port) {
-    return neiro_synth_configure(port->synth, NEIRO_SC55, 0, NULL, 0);
+#include <unistd.h>
+#include "NeiroPort.h"
+
+int replace_bank(NeiroPort *port, int fd, unsigned rate, NeiroErrorInfo *info) {
+    NeiroBank *bank = neiro_bank_open_fd(fd, NEIRO_BANK_MAPPED, info);
+    close(fd);  // 成否を問わず、同期読み込みが戻ったらすぐ閉じる
+    if (!bank) return 0;
+    int ok = neiro_port_configure_ex(port, bank, rate, NEIRO_AUTO, info);
+    neiro_bank_free(bank);
+    return ok;
+}
+```
+
+3. `neiro_bank_open_fd` は記述子を借り、ファイルの先頭から読みます。位置を変えず、記述子も閉じません。マップと記述子は寿命が異なります。**数 GB の SF2 には既定の `NEIRO_BANK_MAPPED`** を使い、最後のシンセとバンクの解放まで元ファイルを変更せずアクセスを維持します。小さな音源で元ファイルから独立させたい場合は `NEIRO_BANK_COPY` を使えます。ファイル全体分のメモリが必要で、読み込み後は元ファイルへのアクセスを終えられます。
+4. 失敗時には新しい音源のアクセスを終了し、従来の音源を維持します。成功時には古い音源を使う最後のシンセがなくなった時点で、古いアクセスを終了します。`startAccessingSecurityScopedResource()` が成功した回数だけ `stopAccessingSecurityScopedResource()` を呼びます。ファイル提供元の読み取り調整が必要な場合、読み取りが終わるまで調整区間を抜けないようにします。
+
+[NeiroPort.c](NeiroPort.c) の `neiro_port_configure_ex` は `neiro_synth_create_ex` と `neiro_synth_configure_ex` の両方が成功してから旧シンセを置き換えます。失敗したときは [エラーコード表](../../Docs/Host.md#エラーを翻訳する) を使い、`info.code` から表示文を選んでください。例えば `NEIRO_ERROR_NOT_SF2` は音源の再選択、`NEIRO_ERROR_PROFILE` は機種設定の見直しを案内します。`info.message` は診断用です。表示用のコードは次の呼び出しで書き換わる前にコピーします。ファイルを開く段階の失敗はホストのエラーとして処理します。
+
+### 早送りやミュートで音を捨てるには
+
+**ミックスする前に MIDI の出力を捨てると確定した区間だけ**、エミュレーションスレッドで `neiro_port_set_discard(&midi, 1)` を呼び、再開時に `neiro_port_set_discard(&midi, 0)` に戻します。切り替え直前に `sound_sync()` で前の区間を確定します。途中の MIDI イベントも通常どおり送ります。
+
+この例のミキサーは捨てる区間に `neiro_synth_advance`、それ以外に `neiro_synth_mix_i32` を使います。どちらも時間が進みます。**同じフレームには片方だけ**を呼びます。無音送りはフィルターとエフェクトの履歴を捨て、残ったボイスを再開時に 2 ms かけて立ち上げます。
+
+ノーウェイトでも録音する場合や、ミュート解除後に残響を保ちたい場合は通常の合成を続けます。リングバッファのあふれなどで、他の音源と混ぜた後に破棄が決まる場合も通常の合成だけで十分です。後から無音送りを追加すると演奏位置が先に進みます。
+
+### GS・XG の設定と入力ポート
+
+初代 SC-55 向けなら初期化時の `NEIRO_AUTO` を `NEIRO_SC55` に変更できます。すでに使用中のシンセで機種を変更する場合は次の関数を使います。
+
+```c
+int use_sc55(NeiroPort *port, NeiroErrorInfo *info) {
+    return neiro_synth_configure_ex(port->synth, NEIRO_SC55, 0, NULL, 0, info);
 }
 ```
 
@@ -86,7 +122,7 @@ sound_sync();
 neiro_synth_set_gain(midi.synth, 0.25f);
 ```
 
-ゲインは 0〜16 の線形倍率で、既定値は 0.5 です。MIDI のリセット後にも保持します。`neiro_port_configure` でシンセを作り直したときは、設定値を再適用してください。最後に、ホスト側で全音源の合計を出力形式に合わせて制限します。
+ゲインは 0〜16 の線形倍率で、既定値は 0.5 です。MIDI のリセット後にも保持します。`neiro_port_configure_ex` でシンセを作り直したときは、設定値を再適用してください。最後に、ホスト側で全音源の合計を出力形式に合わせて制限します。
 
 ### 演奏設定をゲストの状態に合わせる
 

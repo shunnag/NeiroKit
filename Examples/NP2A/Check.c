@@ -13,8 +13,10 @@
 #include <soundmng.h>
 #include <common/wavefile.h>
 #include <assert.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 PCCORE pccore;
 NP2CFG np2cfg;
@@ -78,12 +80,54 @@ static void uart(const UINT8 *bytes, size_t count) {
     for (size_t j = 0; j < count; ++j) mpu98ii_o0(mpu98.port, bytes[j]);
 }
 
+#if NEIRO_PORT_EXTENDED
+static void report(const NeiroErrorInfo *info) {
+    // A real UI can localize by code. Keep the detailed text for diagnostics.
+    const char *hint;
+    switch (info->code) {
+    case NEIRO_ERROR_IO: hint = "Check the file and read access"; break;
+    case NEIRO_ERROR_NOT_SF2: case NEIRO_ERROR_UNSUPPORTED: case NEIRO_ERROR_CORRUPT:
+        hint = "Choose an uncompressed SoundFont 2 file"; break;
+    case NEIRO_ERROR_OUT_OF_MEMORY: hint = "Try a smaller bank or lower polyphony"; break;
+    case NEIRO_ERROR_PROFILE: hint = "Check the MIDI profile"; break;
+    case NEIRO_ERROR_ARGUMENT: hint = "Check the audio settings"; break;
+    default: hint = "Check the synthesizer configuration"; break;
+    }
+    fprintf(stderr, "%s (%d): %s\n", hint, (int)info->code, info->message);
+}
+
+static void configure(unsigned profile, const NeiroMappingRule *rules, size_t count) {
+    NeiroErrorInfo info;
+    int ok = neiro_synth_configure_ex(midi.synth, profile, 0, rules, count, &info);
+    if (!ok) report(&info);
+    assert(ok && info.code == NEIRO_OK);
+}
+
+static void verify_discard(void) {
+    const UINT8 chord[] = {0x90, 60, 100, 64, 100, 67, 100};
+    neiro_port_set_discard(&midi, 1);
+    uart(chord, sizeof chord);
+    assert(neiro_synth_active_voices(midi.synth) > 0);
+    assert(pull(8) == 0); // The second source still contributes 123.
+    neiro_port_set_discard(&midi, 0);
+    uart(chord, sizeof chord);
+    assert(pull(48) > 0);
+    mpu98ii_midipanic();
+    assert(pull(2) == 0);
+    puts("MPU-98II UART -> discarded MIDI preserves other sources, mix resumes OK");
+}
+#else
+static void configure(unsigned profile, const NeiroMappingRule *rules, size_t count) {
+    assert(neiro_synth_configure(midi.synth, profile, 0, rules, count));
+}
+#endif
+
 static void verify_maps(void) {
     // One synth, one UART. Resets from the guest keep the host's policy.
     const NeiroMappingRule mute = {
         .map = NEIRO_XG, .kind = NEIRO_SFX, .program = 2, .silent = 1
     };
-    assert(neiro_synth_configure(midi.synth, NEIRO_SC88, 0, &mute, 1));
+    configure(NEIRO_SC88, &mute, 1);
     const UINT8 xg[] = {0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7,
                         0xb0, 0, 64, 32, 0, 0xc0, 2, 0x90, 60, 100};
     uart(xg, sizeof xg);
@@ -106,7 +150,7 @@ static void verify_maps(void) {
 
 #if NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 5
 static void verify_checkpoint(void) {
-    assert(neiro_synth_configure(midi.synth, NEIRO_MT32, 0, NULL, 0));
+    configure(NEIRO_MT32, NULL, 0);
     const UINT8 muted[] = {0x90, 60, 100};
     uart(muted, sizeof muted); // Channel 1 is initially unused.
     assert(pull(2) == 0);
@@ -139,9 +183,21 @@ static void verify_checkpoint(void) {
 static void verify(unsigned rate, const NeiroBank *bank) {
     assert(sound_create(rate, 20) == SUCCESS);
     sound_changeclock();
+#if NEIRO_PORT_EXTENDED
+    NeiroErrorInfo info;
+    int ok = neiro_port_configure_ex(&midi, bank, rate, NEIRO_AUTO, &info);
+    if (!ok) report(&info);
+    NeiroSynth *original = midi.synth;
+    assert(ok && info.code == NEIRO_OK && original);
+    assert(!neiro_port_configure_ex(&midi, bank, 0, NEIRO_AUTO, &info));
+    assert(info.code == NEIRO_ERROR_ARGUMENT && midi.synth == original);
+    assert(!neiro_port_configure_ex(&midi, bank, rate, 255, &info));
+    assert(info.code == NEIRO_ERROR_PROFILE && midi.synth == original);
+#else
     assert(neiro_port_configure(&midi, bank, rate));
     assert(!neiro_port_configure(&midi, bank, 0));
     assert(midi.synth);
+#endif
     mpu98ii_construct();
     int reference = 0;
     for (int pass = 0; pass < 3; ++pass) {
@@ -180,6 +236,9 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         mpu98ii_midipanic();
         assert(pull(2) == 0);
     }
+#if NEIRO_PORT_EXTENDED
+    verify_discard();
+#endif
     verify_maps();
 #if NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 5
     verify_checkpoint();
@@ -192,9 +251,20 @@ static void verify(unsigned rate, const NeiroBank *bank) {
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+#if NEIRO_PORT_EXTENDED
+    int fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { perror("open"); return 1; }
+    NeiroErrorInfo info;
+    NeiroBank *bank = neiro_bank_open_fd(fd, NEIRO_BANK_MAPPED, &info);
+    int closed = close(fd); // The synchronous open borrows fd, even on failure.
+    if (!bank) { report(&info); return 1; }
+    if (closed != 0) { perror("close"); neiro_bank_free(bank); return 1; }
+    assert(info.code == NEIRO_OK);
+#else
     char error[256];
     NeiroBank *bank = neiro_bank_open(argv[1], error, sizeof error);
     if (!bank) { fprintf(stderr, "%s\n", error); return 1; }
+#endif
     pccore.realclock = 8000000;
     np2cfg.mpuenable = 1;
     verify(44100, bank);

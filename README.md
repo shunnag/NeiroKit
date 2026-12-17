@@ -166,10 +166,10 @@ SwiftPM の `NeiroCore` に依存する C ターゲットでは `#include <Neiro
 ```c
 #include <NeiroCore.h>
 
-NeiroSynth *open_midi(const char *path, unsigned rate, char *error, size_t capacity) {
-    NeiroBank *bank = neiro_bank_open(path, error, capacity);
+NeiroSynth *open_midi(const char *path, unsigned rate, NeiroErrorInfo *info) {
+    NeiroBank *bank = neiro_bank_open_ex(path, NEIRO_BANK_MAPPED, info);
     if (!bank) return NULL;
-    NeiroSynth *synth = neiro_synth_create(bank, rate, 256);
+    NeiroSynth *synth = neiro_synth_create_ex(bank, rate, 256, info);
     neiro_bank_free(bank);
     return synth;
 }
@@ -182,6 +182,8 @@ void mix_audio(NeiroSynth *synth, int32_t *stereo, size_t frames) {
     neiro_synth_mix_i32(synth, stereo, frames);
 }
 ```
+
+音源を開けなかった場合は `info->code` から表示文を選べます。マップ中のファイルは変更しないでください。すでに開いたファイル記述子を渡す場合は [組み込みガイド](Docs/Host.md) の `neiro_bank_open_fd` を使えます。
 
 MIDI 入力の時刻までの音声を合成してから、その入力をシンセに渡します。終了時に `neiro_synth_free` で解放します。上の例は 16 ビット PCM を基準にした 32 ビット整数のミキサー向けです。[NP2A 接続例と検証手順](Examples/NP2A/) では MPU-98II と既存のミキサーを使った実装を確認できます。
 
