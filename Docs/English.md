@@ -46,7 +46,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.4.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -116,6 +116,14 @@ Each array frame contains two Float32 samples in left, right order. Use `render(
 For either channel layout, pass a stereo Float32 `AVAudioPCMBuffer` at the same rate as the synth or renderer. `try renderer.render(into: buffer)` fills up to the buffer's capacity, sets `frameLength` and returns the valid frame count. A short final block is normal. Stop scheduling when the count is zero. `try synth.mix(into: buffer)` adds to the current `frameLength`. Reuse each buffer after its consumer has finished with it.
 
 `synth.advance(frames:)` advances voice positions, envelopes and modulation without reading samples or producing PCM. Apply incoming MIDI at the same boundaries as for rendered audio. `renderer.advance(frames:)` also processes scheduled events and returns the actual distance advanced. A nonzero skip discards effect tails and filter history. Surviving voices fade in over 2 ms. For continuous effect tails, render the skipped interval into a scratch buffer.
+
+## Saving MIDI state
+
+Call `let saved = try synth.snapshot()` and `try synth.restore(saved)` on a serialized control path. Save your transport position separately. A snapshot preserves both input parsers, modes, routing, tone requests, controllers, tuning, drum edits and effects parameters. It includes any incomplete SysEx message. Keep this data local to the user.
+
+Restoring stops sounding voices and clears effect tails. The target keeps its SoundFont, mapping rules, preferred reset mode, device number, sample rate, polyphony and output gain. MIDI addresses resolve again against this configuration. An unavailable direct preset becomes silent. If restoration fails, playback continues unchanged.
+
+In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The APIs may allocate temporary memory.
 
 ## C host integration
 

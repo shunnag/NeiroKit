@@ -57,8 +57,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>4</string>
-    <key>CFBundleShortVersionString</key><string>0.4.0</string>
+    <key>CFBundleVersion</key><string>5</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>
@@ -111,6 +111,9 @@ func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) t
     let renderer = try MIDIRenderer(file: song, soundFont: reference.open(storage: .copy))
     _ = renderer.advance(frames: 10)
     renderer.synthesizer.advance(frames: 100)
+    let saved = try renderer.synthesizer.snapshot()
+    try renderer.synthesizer.restore(saved)
+    try renderer.synthesizer.configure(.init(profile: .mt32))
     try renderer.render(into: buffer)
     try renderer.synthesizer.mix(into: buffer)
 }
@@ -126,6 +129,8 @@ int main(void) {
     if (neiro_synth_create_ex(NULL, 48000, 64, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_synth_configure_ex(NULL, NEIRO_XG, 0, NULL, 0, &info)) return 1;
     neiro_synth_advance(NULL, 1);
+    if (NEIRO_MT32 != 7 || neiro_synth_snapshot_size(NULL)) return 1;
+    if (neiro_synth_snapshot(NULL, NULL, 0) || neiro_synth_restore(NULL, NULL, 0)) return 1;
     if (neiro_synth_configure(NULL, NEIRO_SC55, 0, NULL, 0)) return 1;
     if (neiro_synth_selection(NULL, 16, &out)) return 1;
     neiro_synth_write_port(NULL, 1, 0xff);

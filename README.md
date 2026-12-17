@@ -56,7 +56,7 @@ swift run -c release neiro make-test-bank "/path/to/new.sf2"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.4.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.5.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -123,6 +123,16 @@ let tail = synth.render(frames: 48_000)
 ```
 
 配列で受け取る PCM は左右交互の Float32 です。入力元が既存のメモリを持っている場合は `send(_:port:)` に `UnsafeBufferPointer<UInt8>` を渡せます。呼び出し中にバイト列を処理します。`MIDIRenderer` は MIDI ファイル中のイベントをサンプル位置に合わせて合成します。`writeWave(to:)` で曲全体を書き出せます。
+
+### 演奏設定を保存する
+
+```swift
+let state = try synth.snapshot()
+// 後から同じシンセや別のシンセに読み込めます。
+try synth.restore(state)
+```
+
+音色、コントローラー、エフェクトの設定や受信途中のメッセージを保存できます。発音中のノートと残響は復元時に消えます。シーケンサーの再生位置はアプリ側で保存します。[C の使用例と保存形式](Docs/Host.md#演奏設定の保存と復元) も参照してください。
 
 ### 自分のアプリのミキサーに渡す
 

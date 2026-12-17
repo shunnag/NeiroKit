@@ -14,6 +14,7 @@
 #include <common/wavefile.h>
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 PCCORE pccore;
 NP2CFG np2cfg;
@@ -103,6 +104,38 @@ static void verify_maps(void) {
     puts("MPU-98II UART -> XG custom mute, GS reset, SC-55 map, host reset OK");
 }
 
+#if NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 5
+static void verify_checkpoint(void) {
+    assert(neiro_synth_configure(midi.synth, NEIRO_MT32, 0, NULL, 0));
+    const UINT8 muted[] = {0x90, 60, 100};
+    uart(muted, sizeof muted); // Channel 1 is initially unused.
+    assert(pull(2) == 0);
+    // Move part 1 to channel 1 and stop halfway through a Note On.
+    const UINT8 start[] = {0xf0, 0x41, 0x10, 0x16, 0x12, 0x10, 0, 0x0d, 0, 0x63, 0xf7,
+                           0xc0, 0, 0x90, 60};
+    uart(start, sizeof start);
+    sound_sync();
+    size_t size = neiro_synth_snapshot_size(midi.synth);
+    void *state = malloc(size);
+    assert(state && size && neiro_synth_snapshot(midi.synth, state, size) == size);
+    const UINT8 finish[] = {100, 64, 100, 67, 100};
+    uart(finish, sizeof finish);
+    int peak = pull(48);
+    assert(peak > 0);
+
+    mpu98ii_midipanic();
+    assert(pull(2) == 0);
+    assert(neiro_synth_restore(midi.synth, state, size));
+    free(state);
+    NeiroSelection tone;
+    assert(neiro_synth_selection(midi.synth, 1, &tone));
+    assert(tone.map == NEIRO_MT32 && tone.program == 0 && !neiro_synth_active_voices(midi.synth));
+    uart(finish, sizeof finish);
+    assert(pull(48) == peak);
+    puts("MPU-98II UART -> MT-32 part assignment, snapshot and Note On continuation OK");
+}
+#endif
+
 static void verify(unsigned rate, const NeiroBank *bank) {
     assert(sound_create(rate, 20) == SUCCESS);
     sound_changeclock();
@@ -148,6 +181,9 @@ static void verify(unsigned rate, const NeiroBank *bank) {
         assert(pull(2) == 0);
     }
     verify_maps();
+#if NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 5
+    verify_checkpoint();
+#endif
     mpu98ii_destruct();
     assert(pull(2) == 0);
     sound_destroy();
