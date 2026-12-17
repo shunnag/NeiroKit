@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Foundation
 internal import NeiroCore
 
 /// A synchronous MIDI 1.0 stream and stereo PCM renderer. Use one serial owner
@@ -48,6 +49,37 @@ public final class Synthesizer {
 
     /// Resets controllers, presets, pedals, parser, voices and effects. Preserves output gain.
     public func reset() { neiro_synth_reset(handle) }
+
+    public enum SnapshotError: Error, LocalizedError, Sendable {
+        case saveFailed, restoreFailed
+        public var errorDescription: String? {
+            switch self {
+            case .saveFailed: "Could not save the synthesizer state."
+            case .restoreFailed: "Could not restore the synthesizer state. Check the data and format version."
+            }
+        }
+    }
+
+    /// Captures the MIDI parsers and musical settings, excluding samples,
+    /// sounding voices, effect history and host configuration. May allocate.
+    public func snapshot() throws -> Data {
+        let size = neiro_synth_snapshot_size(handle)
+        guard size > 0 else { throw SnapshotError.saveFailed }
+        var data = Data(count: size)
+        let written = data.withUnsafeMutableBytes {
+            neiro_synth_snapshot(handle, $0.baseAddress, $0.count)
+        }
+        guard written == size else { throw SnapshotError.saveFailed }
+        return data
+    }
+
+    /// Restores MIDI state using this synth's current bank, mappings and rate.
+    /// Success silences existing voices and tails. Failure changes nothing.
+    /// Call on your serial control path, outside the audio device callback.
+    public func restore(_ data: Data) throws {
+        let ok = data.withUnsafeBytes { neiro_synth_restore(handle, $0.baseAddress, $0.count) }
+        guard ok != 0 else { throw SnapshotError.restoreFailed }
+    }
 
     /// Releases every note, including pedal-held notes, allowing release tails to play.
     public func releaseNotes() { neiro_synth_release_notes(handle) }

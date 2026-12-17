@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import NeiroCore
+import NeiroKit
+import NeiroTestSupport
+import Testing
+
+private func makeStateSynth(_ profile: MIDIProfile = .automatic, rate: Int = 44_000) throws -> Synthesizer {
+    try Synthesizer(soundFont: Wire.combined(), sampleRate: rate, polyphony: 64,
+                    configuration: .init(profile: profile))
+}
+
+@Test func snapshotHeaderCapacityAndAllProfiles() throws {
+    let data = TestSoundFont.data()
+    let bank = try #require(data.withUnsafeBytes { neiro_bank_open_memory($0.baseAddress, $0.count, nil) })
+    defer { neiro_bank_free(bank) }
+    let s = try #require(neiro_synth_create(bank, 48000, 8))
+    defer { neiro_synth_free(s) }
+    #expect(neiro_synth_snapshot_size(nil) == 0)
+    #expect(neiro_synth_snapshot(nil, nil, 0) == 0)
+    #expect(neiro_synth_restore(nil, nil, 0) == 0)
+    let size = neiro_synth_snapshot_size(s)
+    #expect(size == 87_527)
+    var buffer = [UInt8](repeating: 0xa5, count: size + 2)
+    #expect(neiro_synth_snapshot(s, &buffer, size - 1) == 0)
+    #expect(buffer.allSatisfy { $0 == 0xa5 })
+    #expect(neiro_synth_snapshot(s, nil, size) == 0)
+    #expect(neiro_synth_restore(s, nil, size) == 0)
+    try buffer.withUnsafeMutableBytes { storage in
+        let address = try #require(storage.baseAddress?.advanced(by: 1))
+        try #require(neiro_synth_snapshot(s, address, size + 1) == size)
+        #expect(neiro_synth_restore(s, address, size) == 1)
+    }
+    #expect(buffer.first == 0xa5 && buffer.last == 0xa5)
+    #expect(Array(buffer[1...8]) == [1, 0, 0, 0, 78, 75, 83, 89])
+    #expect(Array(buffer[9...12]) == (0..<4).map { UInt8(truncatingIfNeeded: size >> ($0 * 8)) })
+    for profile in MIDIProfile.allCases {
+        let source = try makeStateSynth(profile)
+        let restored = try makeStateSynth()
+        let saved = try source.snapshot()
+        try restored.restore(saved)
+        #expect(try restored.snapshot() == saved)
+        for port in MIDIPort.allCases {
+            for ch: UInt8 in 0..<16 {
+                #expect(source.selection(channel: ch, port: port) == restored.selection(channel: ch, port: port))
+            }
+        }
+    }
+}
+
+private func replaceChecksum(_ data: inout Data) {
+    // Independent bit-at-a-time reference for the on-disk CRC.
+    var crc = UInt32.max
+    for value in data.dropFirst(16) {
+        crc ^= UInt32(value)
+        for _ in 0..<8 { crc = crc & 1 == 0 ? (crc >> 1) : (crc >> 1) ^ 0xedb88320 }
+    }
+    for i in 0..<4 { data[12 + i] = UInt8(truncatingIfNeeded: ~crc >> (8 * i)) }
+}
+
+@Test func snapshotRejectsCorruptionWithoutChangingLivePlayback() throws {
+    let source = try makeStateSynth(.xg)
+    source.send([0xb0, 7, 94, 91, 127, 0x90, 69, 110, 60])
+    let valid = try source.snapshot()
+    var verified = valid
+    replaceChecksum(&verified)
+    #expect(valid == verified)
+    let s = try makeStateSynth(.sc88Pro), control = try makeStateSynth(.sc88Pro)
+    for t in [s, control] {
+        t.send([0xc0, 1, 0xb0, 91, 127, 0x90, 60, 107, 64])
+        _ = t.render(frames: 2300)
+    }
+    let before = try s.snapshot()
+    var invalid = [Data(), Data(valid.dropLast()), valid + Data([0])]
+    for offset in [0, 4, 8, 12, 18, 777, valid.count - 1] {
+        var damaged = valid
+        damaged[offset] ^= 1
+        invalid.append(damaged)
+    }
+    // Reject invalid fields even with a matching checksum.
+    for offset in [16, 21, 333, 333 + 5, 2395, valid.count - 1] {
+        var damaged = valid
+        damaged[offset] = 255
+        replaceChecksum(&damaged)
+        invalid.append(damaged)
+    }
+    for bytes in invalid {
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(bytes) }
+        #expect(try s.snapshot() == before)
+        #expect(s.activeVoices == 1)
+    }
+    for t in [s, control] { t.send(113) }
+    #expect(s.activeVoices == 2)
+    #expect(s.render(frames: 4000) == control.render(frames: 4000))
+}
+
+@Test func snapshotIncludesRunningStatusAndPartialSysExButNoPastMessages() throws {
+    let a = try makeStateSynth(.sc88Pro), b = try makeStateSynth()
+    let original = try a.snapshot()
+    a.send([0xf0, 0x7d] + Array(repeating: 0x5a, count: 910) + [0xf7])
+    #expect(try a.snapshot() == original)
+    let volume = Wire.gs([0x40, 0, 4, 0])
+    a.send([0xc0, 1, 0x90, 60, 0xf8])
+    a.send(Array(volume.prefix(7)), port: .b)
+    let saved = try a.snapshot()
+    // Data slices can start at an unaligned offset.
+    try b.restore((Data([0, 1, 2]) + saved).dropFirst(3))
+    #expect(b.activeVoices == 0)
+    for s in [a, b] {
+        s.send([110, 64, 113])
+        #expect(s.activeVoices == 2)
+        #expect(peak(s.render(frames: 300)) > 0)
+        s.send(Array(volume.dropFirst(7)), port: .b)
+        #expect(peak(s.render(frames: 512)) == 0)
+    }
+    #expect(try a.snapshot() == b.snapshot())
+
+    a.send([0xf0] + Array(repeating: 34, count: 1320))
+    try b.restore(a.snapshot())
+    b.send([0xf7, 0xc0, 8, 3])
+    #expect(b.selection()?.program == 3)
+    a.send([0xf7, 0xc0])
+    try b.restore(a.snapshot())
+    b.send(2)
+    #expect(b.selection()?.program == 2)
+}
+
+@Test func snapshotDiscardsNotesAndTailsAndPreservesHostConfiguration() throws {
+    let source = try makeStateSynth(.sc88Pro)
+    source.send([0xc0, 1, 0xb0, 91, 120, 93, 127, 94, 110, 0x90, 60, 100])
+    _ = source.render(frames: 9100)
+    let state = try source.snapshot()
+    #expect(source.activeVoices == 1)
+    source.releaseNotes()
+    _ = source.render(frames: 1600)
+    #expect(source.activeVoices == 0)
+    #expect(peak(source.render(frames: 4096)) > 0)
+    // Rendering voices and tails alone cannot change the musical snapshot.
+    #expect(try source.snapshot() == state)
+
+    let target = try makeStateSynth(.xg)
+    target.setGain(0)
+    target.send([0x90, 40, 127, 0xb0, 91, 127])
+    _ = target.render(frames: 3500)
+    try target.restore(state)
+    #expect(target.configuration.profile == .xg)
+    #expect(target.selection()?.map == .sc88Pro && target.selection()?.program == 1)
+    #expect(target.activeVoices == 0)
+    target.setGain(1)
+    #expect(peak(target.render(frames: 20000)) == 0)
+    target.setGain(0)
+    try target.restore(state)
+    target.send([0x90, 60, 100])
+    #expect(target.activeVoices == 1 && peak(target.render(frames: 500)) == 0)
+    target.reset()
+    #expect(target.selection()?.map == .xg)
+}
+
+@Test func snapshotGSRetainedDirectAndPendingAddresses() throws {
+    let a = try makeStateSynth(.sc88Pro)
+    a.send(Wire.select(16, 1, 0) + Wire.select(1, 3, 0))
+    #expect(a.selection()?.resolution == .retained)
+    #expect(a.selection()?.target?.bank == 2)
+    a.send([0xb0, 0, 8, 32, 3])
+    try #require(a.select(bank: 8, program: 3, channel: 1))
+    try #require(a.select(bank: 128, program: 25, channel: 3))
+    a.send(Wire.gs([0x40, 0x13, 0x15, 1]))
+    a.send(Wire.gs([0x41, 8, 60, 0]))
+    let b = try makeStateSynth(.xg)
+    try b.restore(a.snapshot())
+    #expect(a.selection() == b.selection())
+    #expect(b.selection(channel: 1)?.resolution == .direct)
+    #expect(b.selection(channel: 3)?.target == .init(bank: 128, program: 25))
+    #expect(try b.snapshot() == a.snapshot())
+    for s in [a, b] {
+        s.send([0x99, 60, 100, 0x92, 60, 100])
+        #expect(s.activeVoices == 0)
+        s.send([0xc0, 3])
+        #expect(s.selection()?.target == .init(bank: 8, program: 3))
+        s.send([0x90, 68, 107, 0x91, 64, 113, 0x93, 60, 115])
+    }
+    #expect(a.render(frames: 6000) == b.render(frames: 6000))
+}
+
+@Test func snapshotRestoresBothGSModulesAndParameterSelection() throws {
+    let a = try makeStateSynth()
+    a.send(Wire.gs([0, 0, 127, 1]))
+    a.send(Wire.gs([0x40, 0, 4, 90]) + Wire.gs([0x40, 1, 0x33, 100]))
+    a.send(Wire.gs([0x40, 0x11, 0x1c, 0]) + Wire.gs([0x40, 0x11, 0x16, 68]))
+    a.send([0xc0, 1, 0xb0, 7, 90, 11, 99, 91, 120, 101, 0, 100, 0,
+            0xe0, 125, 85, 0xd0, 80, 0xa0, 69, 55])
+    a.send(Wire.gm + [0xc0, 3], port: .b)
+    a.send([0xb1, 99, 1, 98, 32])
+    let b = try makeStateSynth(.sc55)
+    try b.restore(a.snapshot())
+    #expect(b.selection()?.map == .sc88Pro)
+    #expect(b.selection(port: .b)?.map == .gm)
+    #expect(try a.snapshot() == b.snapshot())
+    for s in [a, b] {
+        s.send([6, 85, 0xb0, 6, 7, 38, 25, 0x90, 69, 125, 0x91, 64, 120])
+        s.send([0x90, 55, 127], port: .b)
+    }
+    #expect(a.render(frames: 9400) == b.render(frames: 9400))
+    b.send(Wire.gm)
+    #expect(b.activeVoices == 1)
+    #expect(b.selection(port: .b)?.program == 3)
+}
+
+@Test func snapshotXGSharedKitsAndEffectsRemainEditable() throws {
+    let a = try makeStateSynth(.xg), b = try makeStateSynth()
+    a.send(Wire.select(127, 0, 25) + Wire.select(0, 0, 0) + Wire.select(127, 0, 60))
+    #expect(a.selection()?.resolution == .retained && a.selection()?.target?.program == 104)
+    a.send(Wire.xg([8, 1, 7, 4]) + Wire.xg([0x32, 38, 2, 0]))
+    a.send(Wire.xg([8, 2, 7, 1]))
+    a.send(Wire.xg([0x31, 75, 10, 0]))
+    a.send(Wire.xg([8, 3, 4, 24]) + Wire.xg([8, 3, 0x23, 40]))
+    a.send(Wire.xg([8, 3, 0x6d, 75]))
+    a.send(Wire.xg([0, 0, 5, 60]) + Wire.xg([2, 1, 0x24, 19]))
+    a.send(Wire.xg([2, 1, 0x40, 8, 0]) + Wire.xg([2, 1, 0x5b, 3]))
+    a.send(Wire.xg([2, 1, 0x42, 0, 90]) + Wire.xg([2, 1, 0x44, 0, 110]))
+    a.send(Wire.xg([2, 1, 0x46, 0, 37]))
+    try b.restore(a.snapshot())
+    #expect(try a.snapshot() == b.snapshot())
+    for s in [a, b] {
+        s.send([0x91, 38, 127])
+        s.send([0x99, 38, 127], port: .b)
+        #expect(peak(s.render(frames: 1200)) == 0)
+        s.send(Wire.xg([0x32, 38, 2, 100]))
+        #expect(peak(s.render(frames: 400)) > 0)
+        s.send(Wire.xg([8, 2, 7, 3]) + [0x92, 75, 127])
+        #expect(s.activeVoices == 2)
+        s.send([0x98, 60, 64], port: .b) // B9 only, below A4's velocity limit.
+        #expect(s.activeVoices == 3)
+        s.send([62, 105], port: .b) // Both B9 and the reassigned A4.
+        #expect(s.activeVoices == 5)
+        s.send(Wire.select(0, 0, 0) + Wire.select(127, 0, 60))
+        #expect(s.selection()?.target?.program == 104)
+    }
+    #expect(a.render(frames: 3000) == b.render(frames: 3000))
+}
+
+@Test func snapshotRebindsRulesMissingAndExactPresets() throws {
+    let original = try makeStateSynth(.gm)
+    original.send([0xc0, 3, 0xc1, 2, 0xc2, 1])
+    try #require(original.select(bank: 8, program: 3, channel: 3))
+    let state = try original.snapshot()
+    let settings = MIDIConfiguration(profile: .xg, deviceNumber: 3, mappings: [
+        .init(map: .gm, kind: .melodic, program: 3, target: .init(bank: 0, program: 1)),
+        .init(map: .gm, kind: .melodic, program: 1, target: nil)
+    ])
+    let s = try Synthesizer(soundFont: Fixture.bank(), sampleRate: 48000, polyphony: 4,
+                            configuration: settings)
+    try s.restore(state)
+    #expect(s.configuration == settings)
+    #expect(s.selection()?.resolution == .rule && s.selection()?.target?.program == 1)
+    #expect(s.selection(channel: 1)?.resolution == .fallback && s.selection(channel: 1)?.target?.program == 0)
+    #expect(s.selection(channel: 2)?.target == nil && s.selection(channel: 2)?.resolution == .rule)
+    #expect(s.selection(channel: 3)?.target == nil && s.selection(channel: 3)?.reason == .missingPreset)
+    let back = try makeStateSynth()
+    try back.restore(s.snapshot())
+    #expect(back.selection(channel: 3)?.target == .init(bank: 8, program: 3))
+    #expect(back.selection(channel: 3)?.resolution == .direct)
+    s.send([0x90, 69, 125, 0x92, 69, 127, 0x93, 69, 127])
+    #expect(s.activeVoices == 1)
+    #expect(abs(frequency(s.render(frames: 4800), rate: 48000) - 880) < 1)
+    s.send(Wire.gsReset)
+    #expect(s.selection()?.map == .gm)
+    s.send(Wire.gs([0x40, 0, 0x7f, 0], id: 0x13))
+    #expect(s.selection()?.map == .sc88Pro)
+    s.reset()
+    #expect(s.selection()?.map == .xg)
+}
+
+@Test func snapshotPreservesVariationTimingAcrossRates() throws {
+    let bank = try Fixture.bank(Fixture.sf2(zones: [
+        .init(generators: [(33, -32768), (34, -32768), (53, 0)])
+    ]))
+    let low = try Synthesizer(soundFont: bank, sampleRate: 8000)
+    let high = try Synthesizer(soundFont: bank, sampleRate: 48000)
+    let control = try Synthesizer(soundFont: bank, sampleRate: 48000)
+    var config = Wire.xgOn + Wire.xg([2, 1, 0x40, 7, 0])
+    config += Wire.xg([2, 1, 0x42, 0, 100]) + Wire.xg([2, 1, 0x46, 1, 72])
+    config += Wire.xg([2, 1, 0x4c, 0, 1]) + Wire.xg([2, 1, 0x50, 0, 0])
+    config += Wire.xg([2, 1, 0x5a, 1]) + [0xb0, 91, 0, 94, 127]
+    low.send(config)
+    control.send(config)
+    let state = try low.snapshot()
+    try high.restore(state)
+    #expect(try control.snapshot() == state)
+    for s in [high, control] { s.send([0x90, 69, 127]) }
+    let block = high.render(frames: 4800)
+    #expect(block == control.render(frames: 4800))
+    #expect(peak(Array(block[300..<960])) == 0)
+    #expect(peak(Array(block[960..<1260])) > 0)
+    #expect(peak(Array(block[1920..<2220]), channel: 1) > 0)
+}
+
+@Test func snapshotMT32RoutesAndReverbAndSplitMessages() throws {
+    let a = try makeStateSynth(.mt32), b = try makeStateSynth()
+    a.send(Wire.mt([0x10, 0, 0, 59, 3, 3, 6]))
+    a.send(Wire.mt([0x10, 0, 0x0d, 0, 16]))
+    a.send(Wire.mt([0x10, 0, 0x16, 60]) + [0xe0, 0, 68])
+    let reverb = Wire.mt([0x10, 0, 2, 2])
+    a.send(Array(reverb.dropLast(3)))
+    try b.restore(a.snapshot())
+    #expect(try a.snapshot() == b.snapshot())
+    for s in [a, b] {
+        s.send(Array(reverb.suffix(3)))
+        s.send([0x91, 60, 127, 0x92, 60, 127])
+        #expect(s.activeVoices == 0)
+        s.send([0x90, 69, 127])
+        #expect(s.activeVoices == 1)
+    }
+    #expect(a.render(frames: 20000) == b.render(frames: 20000))
+}

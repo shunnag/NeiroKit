@@ -105,15 +105,19 @@ void NeiroSynth::choose(unsigned part, unsigned program) {
     }
     Request request{map, kind, msb, lsb, uint8_t(program)};
     Choice choice = mapping.resolve(request, ch.lastLSB);
+    ToneAddress address{ToneAddress::midi, request, ch.lastLSB};
     auto &s = ch.selection;
     s = {map, kind, msb, lsb, uint8_t(program), choice.resolution, 0, 0, 0, choice.reason};
 
     // A missing kit keeps the last playable kit, even after melodic playback.
     if (choice.resolution == NEIRO_RETAINED && kind == NEIRO_DRUM &&
         (!ch.drum || ch.preset != ch.lastKit || !ch.lastKit)) {
-        if (ch.lastKit) choice.preset = ch.lastKit;
-        else {
+        if (ch.lastKit) {
+            choice.preset = ch.lastKit;
+            address = ch.kitTone;
+        } else {
             request.program = 0;
+            address.request = request;
             choice = mapping.resolve(request, ch.lastLSB);
             s.resolution = choice.preset ? NEIRO_FALLBACK : NEIRO_SILENT;
         }
@@ -121,12 +125,14 @@ void NeiroSynth::choose(unsigned part, unsigned program) {
     } else if (choice.resolution == NEIRO_RETAINED) return;
 
     ch.preset = choice.preset;
+    ch.tone = address;
     ch.program = program;
     if (kind == NEIRO_MELODIC && profile == NEIRO_XG && choice.preset) ch.lastLSB = choice.variation;
     ch.drum = nullptr;
     if (kind == NEIRO_DRUM || kind == NEIRO_SFX_KIT) {
         if (kind == NEIRO_DRUM && choice.preset) {
             ch.lastKit = choice.preset;
+            ch.kitTone = address;
             ch.kitProgram = program;
         }
         if (profile == NEIRO_XG) {
@@ -140,10 +146,13 @@ void NeiroSynth::choose(unsigned part, unsigned program) {
             if (ch.drum->preset) *ch.drum = DrumSetup{};
             ch.drum->preset = ch.preset;
         }
+        ch.drum->tone = ch.preset ? address : ToneAddress{};
         if (profile != NEIRO_XG) {
             for (auto &other : channels) {
                 if (&other == &ch || other.drum != ch.drum) continue;
                 other.preset = other.lastKit = ch.preset;
+                other.tone = address;
+                other.kitTone = ch.drum->tone;
                 other.program = other.kitProgram = program;
                 other.selection = s;
             }
@@ -178,6 +187,8 @@ void NeiroSynth::setRhythm(unsigned part, unsigned rhythm) {
             if (other.drum != target) continue;
             ch.drum = target;
             ch.preset = ch.lastKit = other.preset;
+            ch.tone = other.tone;
+            ch.kitTone = other.preset ? other.tone : ToneAddress{};
             ch.program = ch.kitProgram = other.program;
             ch.selection = other.selection;
             return;
@@ -225,6 +236,7 @@ int neiro_synth_select(NeiroSynth *s, unsigned part, unsigned bank, unsigned pro
     auto &ch = s->channels[part];
     bool xg = s->mode(part) == NEIRO_XG;
     ch.preset = p;
+    ch.tone = {ToneAddress::direct, {}, 0, p->bank, p->program};
     ch.program = program;
     ch.rhythm = bank == 128;
     ch.drum = ch.rhythm ? &s->localDrums[part] : nullptr;

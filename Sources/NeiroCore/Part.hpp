@@ -17,6 +17,15 @@ enum Modify { vibratoRate, vibratoDepth, vibratoDelay, brightness, resonance,
               attackTime, decayTime, releaseTime, modifyCount };
 enum class Assignment { single, multi, instrument };
 
+// The last request may have been ignored, and CC0/32 may already describe
+// the next request. Keep the address that actually selected a sounding tone.
+struct ToneAddress {
+    enum Source : uint8_t { none, midi, direct } source = none;
+    Request request{};
+    uint8_t previousLSB = 0;
+    uint16_t bank = 0, program = 0;
+};
+
 // Drum edits do not modify the shared, immutable SoundFont.
 struct DrumKey {
     int8_t coarse = 0, fine = 0;
@@ -28,6 +37,7 @@ struct DrumKey {
 struct DrumSetup {
     std::array<DrumKey, 128> keys;
     const Preset *preset = nullptr;
+    ToneAddress tone;
 };
 
 struct Channel {
@@ -36,6 +46,7 @@ struct Channel {
     uint8_t input = 0, aftertouch = 0;
     // The most recent selection and the pending CC values are distinct.
     NeiroSelection selection{};
+    ToneAddress tone, kitTone;
     uint8_t program = 0, rhythm = 0, mapZero = 3, lastLSB = 0;
     uint8_t kitProgram = 0;
     const Preset *lastKit = nullptr;

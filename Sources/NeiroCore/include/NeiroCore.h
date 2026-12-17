@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 4
+#define NEIRO_VERSION_MINOR 5
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -133,6 +133,16 @@ int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection
  * this value. The host should limit the final mix when converting to PCM16. */
 void neiro_synth_set_gain(NeiroSynth *synth, float gain);
 size_t neiro_synth_active_voices(const NeiroSynth *synth);
+
+/* Portable, versioned state for MIDI inputs and synth parameters. Excludes
+ * sounding voices, effect tails, SoundFont data, paths and host configuration.
+ * Save returns bytes written (0 on failure). Pass exactly that size to restore.
+ * Restore returns 1 on success, otherwise 0 with the synth unchanged. It
+ * resolves tones with the destination bank and mapping. These operations may
+ * allocate temporary storage and must run outside the audio callback. */
+size_t neiro_synth_snapshot_size(const NeiroSynth *synth);
+size_t neiro_synth_snapshot(const NeiroSynth *synth, void *buffer, size_t capacity);
+int neiro_synth_restore(NeiroSynth *synth, const void *buffer, size_t size);
 
 /* Stream MIDI 1.0 bytes including running status, real-time bytes and SysEx.
  * Calls need not coincide with message boundaries. Render up to the event time

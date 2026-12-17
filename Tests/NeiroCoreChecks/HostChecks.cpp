@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <limits>
 #include <new>
+#include <vector>
 
 static thread_local bool rejectNextAllocation;
 
@@ -43,6 +44,15 @@ int main(int argc, char **argv) {
     rejectNextAllocation = true;
     assert(!neiro_synth_configure_ex(synth, NEIRO_GM, 0, &rule, 1, &info));
     assert(info.code == NEIRO_ERROR_OUT_OF_MEMORY && info.rule_index == SIZE_MAX);
+    assert(neiro_synth_active_voices(synth) == 1);
+
+    std::vector<uint8_t> state(neiro_synth_snapshot_size(synth));
+    rejectNextAllocation = true;
+    assert(!neiro_synth_snapshot(synth, state.data(), state.size()));
+    assert(neiro_synth_active_voices(synth) == 1);
+    assert(neiro_synth_snapshot(synth, state.data(), state.size()) == state.size());
+    rejectNextAllocation = true;
+    assert(!neiro_synth_restore(synth, state.data(), state.size()));
     assert(neiro_synth_active_voices(synth) == 1);
 
     // At the sample's native rate, frame 25 is the positive peak.

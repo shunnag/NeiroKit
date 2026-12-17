@@ -24,14 +24,27 @@ void Variation::reset() {
     program(5);
 }
 
+void Variation::restore(const VariationSettings &settings) {
+    clear();
+    static_cast<VariationSettings &>(*this) = settings;
+    setTimes();
+}
+
+void Variation::setTimes() {
+    auto frames = [this](unsigned time) { return std::max(1., time * rate / 10000.); };
+    left = frames(times[0]);
+    right = frames(times[1]);
+    secondL = frames(times[2]);
+    secondR = frames(times[3]);
+}
+
 void Variation::program(unsigned value) {
     clear();
     type = value;
     // Native defaults. Times are converted to fractional sample positions.
-    left = rate * 0.25;
-    right = rate * (type >= 7 ? 0.33 : 0.375);
-    secondL = rate * (type >= 7 ? 0.125 : 0.34);
-    secondR = rate * (type >= 7 ? 0.165 : 0.375);
+    if (type >= 7) times = {2500, 3300, 1250, 1650};
+    else times = {2500, 3750, 3400, 3750};
+    setTimes();
     feedback = {0.25f, 0.25f};
     extra = type == 7 ? 0.5f : 1.f;
     inputs = 2;
@@ -44,26 +57,24 @@ void Variation::parameter(unsigned id, unsigned value) {
                             (id == 2 || (type <= 6 && (id == 3 || id == 4))));
     if (time && (!value || value > (type >= 7 ? 3550u : 7150u))) return;
     if (!time && value > 127) return;
-    const double frames = std::max(1., value * rate / 10000.);
+    if (time) {
+        unsigned tap = type == 7 ? (id == 1 ? 0 : id == 3 ? 1 : id - 4) : id - 1;
+        times[tap] = uint16_t(value);
+        setTimes();
+        return;
+    }
     const float amount = (int(value) - 64) / 68.f;
     if (id == 10 && value) {
         dry = std::min(1.f, (127 - value) / 63.f);
         wet = std::min(1.f, (value - 1) / 63.f);
-    } else if (id == 1) left = frames;
-    else if (id == 2 && type != 7) right = frames;
-    else if (id == (type == 5 ? 7 : type == 6 ? 6 : 5)) {
+    } else if (id == (type == 5 ? 7 : type == 6 ? 6 : 5)) {
         if (value >= 1 && value <= 10) damping = value * 0.1f;
     } else if (type == 5 || type == 6) {
-        if (id == 3) secondL = frames;
-        if (id == 4) secondR = frames;
         if (id == 5 && value) feedback = {amount, amount};
         if (id == 6 && type == 5) extra = value / 127.f;
     } else if (type == 7) {
         if (id == 2 && value) feedback.l = amount;
-        if (id == 3) right = frames;
         if (id == 4 && value) feedback.r = amount;
-        if (id == 6) secondL = frames;
-        if (id == 7) secondR = frames;
         if (id == 8) extra = value / 127.f;
     } else if (type == 8) {
         if (id == 3 && value) feedback = {amount, amount};
