@@ -26,8 +26,12 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             bool insert = modules[bus(v.channel)].effects.variation.inserts(v.channel);
             float *left = insert ? m.insertL : m.left;
             float *right = insert ? m.insertR : m.right;
-            for (size_t i = 0; i < count && v.region; ++i) {
-                float sample = v.next(*bank, rate);
+            // Separate the serial filter from the independent mix lanes.
+            // This is scratch space for the current request, never lookahead.
+            alignas(16) float samples[blockSize];
+            const size_t active = v.render(*bank, rate, samples, count);
+            for (size_t i = 0; i < active; ++i) {
+                const float sample = samples[i];
                 left[i] += sample * v.left * v.dry;
                 right[i] += sample * v.right * v.dry;
                 m.room[i] += sample * v.reverbSend;

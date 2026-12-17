@@ -84,7 +84,7 @@ struct Voice {
     void control(double rate, float env, bool audible);
     void prepareOutput(double rate);
     template<bool audible> float tick(const Bank *bank, double rate);
-    float next(const Bank &bank, double rate);
+    size_t render(const Bank &bank, double rate, float *samples, size_t frames);
     void advance(size_t frames, double rate);
 };
 

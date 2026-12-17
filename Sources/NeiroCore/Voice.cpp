@@ -181,8 +181,10 @@ float Voice::tick(const Bank *bank, double rate) {
     return filter.process(sample) * gain * amplitude * modGain;
 }
 
-float Voice::next(const Bank &bank, double rate) {
-    return tick<true>(&bank, rate);
+size_t Voice::render(const Bank &bank, double rate, float *samples, size_t frames) {
+    size_t n = 0;
+    while (n < frames && region) samples[n++] = tick<true>(&bank, rate);
+    return n;
 }
 
 void Voice::advance(size_t frames, double rate) {

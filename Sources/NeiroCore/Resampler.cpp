@@ -82,12 +82,39 @@ float Resampler::sample(const Bank &bank, const Region &r, double position,
     }
     // Future taps can wrap on the first pass. Past taps must preserve the
     // original attack until the playhead has actually crossed loopEnd.
-    int64_t length = int64_t(r.loopEnd) - r.loopBegin;
-    for (int k = 0; k < taps; ++k) {
-        int64_t j = first + k;
-        if (loop && j >= r.loopEnd) j = r.loopBegin + (j - r.loopBegin) % length;
-        else if (wrapped && j < r.loopBegin) j = int64_t(r.loopEnd) - 1 - (int64_t(r.loopBegin) - 1 - j) % length;
-        if (j >= r.begin && j < r.end) result += weights[k] * bank.sample(r, j);
+    // Split at physical sample boundaries so a loop needs at most one
+    // remainder calculation, including when it is shorter than the kernel.
+    int64_t index = first;
+    int k = 0;
+    auto accumulate = [&](float weight, float value) {
+#if defined(__ARM_FEATURE_FMA)
+        // Keep the original single rounding even when Clang vectorizes
+        // the loads and would otherwise round each product separately.
+        result = std::fma(weight, value, result);
+#else
+        result += weight * value;
+#endif
+    };
+    if (wrapped && index < r.loopBegin) {
+        const int64_t length = int64_t(r.loopEnd) - r.loopBegin;
+        index = int64_t(r.loopEnd) - 1 - (int64_t(r.loopBegin) - 1 - index) % length;
+        // For a released mode-3 loop the past can still wrap, while the
+        // future must continue into the sample's release section.
+        while (first + k < r.loopBegin) {
+            accumulate(weights[k++], bank.sample(r, index));
+            if (++index == r.loopEnd) index = r.loopBegin;
+        }
+    } else if (index < r.begin) {
+        k = int(r.begin - index);
+        index = r.begin;
+    }
+    const int64_t end = loop ? r.loopEnd : r.end;
+    while (k < taps) {
+        const int n = int(std::min<int64_t>(taps - k, end - index));
+        for (int i = 0; i < n; ++i) accumulate(weights[k + i], bank.sample(r, index + i));
+        k += n;
+        if (!loop) break;
+        index = r.loopBegin;
     }
     return result;
 }
