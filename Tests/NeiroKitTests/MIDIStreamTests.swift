@@ -185,3 +185,30 @@ import Testing
     #expect(abs(noteHz(0) - 440) < 1)
     #expect(abs(noteHz(9) - 880) < 1)
 }
+
+@Test func defaultModulatorsMatchExplicitSoundFontRoutes() throws {
+    // Specifying all ten routes on the instrument overrides the default mask
+    // and exercises the generic source operator path in the original order.
+    let routes = [
+        [0x0502, 48, 960, 0, 0], [0x0102, 8, -2400, 0, 0],
+        [0x000d, 6, 50, 0, 0], [0x0081, 6, 50, 0, 0],
+        [0x0587, 48, 960, 0, 0], [0x028a, 17, 1000, 0, 0],
+        [0x058b, 48, 960, 0, 0], [0x00db, 16, 200, 0, 0],
+        [0x00dd, 15, 200, 0, 0], [0x020e, 52, 12700, 0x0010, 0]
+    ]
+    let zone = Fixture.Zone(generators: Fixture.base + [(53, 0)], modulators: routes)
+    let original = try Fixture.synth(Fixture.sf2(zones: [zone]))
+    let compact = try Fixture.synth(Fixture.sf2())
+    for n in UInt8(0)...127 {
+        let next = 127 - n
+        for synth in [original, compact] {
+            synth.send([0xb0, 7, n, 11, next, 10, next, 1, n, 91, n, 93, next])
+            synth.send([0xd0, n, 0xe0, next, n, 0x90, 69, max(1, n)])
+        }
+        let expected = original.render(frames: 113)
+        #expect(compact.render(frames: 113) == expected)
+        for synth in [original, compact] { synth.send([0x80, 69, 0]) }
+    }
+    let tail = original.render(frames: 4096)
+    #expect(compact.render(frames: 4096) == tail)
+}

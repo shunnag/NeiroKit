@@ -155,14 +155,6 @@ struct Zones {
     }
 };
 
-constexpr Modulator defaults[] = {
-    {0x0502, attenuation, 960, 0, 0}, {0x0102, filterCutoff, -2400, 0, 0},
-    {0x000d, vibLFOPitch, 50, 0, 0},  {0x0081, vibLFOPitch, 50, 0, 0},
-    {0x0587, attenuation, 960, 0, 0}, {0x028a, pan, 1000, 0, 0},
-    {0x058b, attenuation, 960, 0, 0}, {0x00db, reverb, 200, 0, 0},
-    {0x00dd, chorus, 200, 0, 0},      {0x020e, fineTune, 12700, 0x0010, 0},
-};
-
 int initial(Generator g) {
     switch (g) {
         case filterCutoff: return 13500;
@@ -216,9 +208,10 @@ bool makeRegion(Region &r, const Zone &preset, const Zone &inst, const uint8_t *
     r.correction = static_cast<int8_t>(s[41]);
 
     // Instrument modulators override matching defaults. Preset contributions add.
-    for (auto m : defaults) {
+    for (size_t i = 0; i < std::size(defaultModulators); ++i) {
+        const auto &m = defaultModulators[i];
         if (std::none_of(inst.mods.begin(), inst.mods.end(), [&](auto &x){ return m.matches(x); }))
-            r.modulators.push_back(m);
+            r.defaultMask |= uint16_t(1u << i);
     }
     for (const auto &m : inst.mods) if (m.amount) r.modulators.push_back(m);
     for (const auto &m : preset.mods) if (m.amount) r.modulators.push_back(m);
@@ -302,7 +295,7 @@ void Bank::parse() {
                 require(++expanded <= 524288, "Too many expanded instrument zones");
                 Region r;
                 if (makeRegion(r, pz, iz, shdr.p + 46 * sampleIndex, points)) {
-                    modCount += r.modulators.size();
+                    modCount += r.modulators.size() + __builtin_popcount(r.defaultMask);
                     require(modCount <= 8000000, "Too many expanded modulators");
                     preset.regions.push_back(std::move(r));
                 }

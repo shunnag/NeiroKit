@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: MIT
 #include "Synth.hpp"
+#include <utility>
 
 namespace neiro {
 
 namespace {
 // SF2 source operators use a 7-bit index followed by CC, direction, polarity,
 // and curve. Negative concave is the usual velocity/volume attenuation curve.
-float source(uint16_t op, const Channel &ch, const Voice &v) {
+inline float concave(float a) {
+    return a >= 1 ? 1.f : std::min(1.f, -std::log10(1 - a) * (40.f / 96.f));
+}
+
+// Velocity, volume and expression share the same 7-bit curve. Evaluate
+// its original Float32 expression once, outside the audio thread.
+const auto attenuationCurve = [] {
+    std::array<float, 128> table{};
+    for (size_t i = 0; i < table.size(); ++i) table[i] = std::abs(concave(1 - i / 127.f));
+    return table;
+}();
+
+inline float source(uint16_t op, const Channel &ch, const Voice &v) {
     if (!op) return 1;
     float n = 0, center = 64, top = 127;
     if (op & 128) n = ch.cc[op & 127];
@@ -23,7 +36,6 @@ float source(uint16_t op, const Channel &ch, const Voice &v) {
     float x = bipolar ? (n - center) / (n < center ? center : top - center) : n / top;
     if (reverse) x = bipolar ? -x : 1 - x;
     float a = std::min(1.f, std::abs(x));
-    auto concave = [](float a) { return a >= 1 ? 1.f : std::min(1.f, -std::log10(1 - a) * (40.f / 96.f)); };
     switch (op >> 10) {
         case 0: return x;
         case 1: return std::copysign(concave(a), x);
@@ -32,11 +44,32 @@ float source(uint16_t op, const Channel &ch, const Voice &v) {
         default: return 0;
     }
 }
+
+// Constant source operators let the compiler discard unused curve types
+// and transformations. Preserve the exact SF2 route order and rounding.
+template<size_t I>
+inline void applyDefault(uint16_t mask, float *g, const Channel &ch, const Voice &v) {
+    if (!(mask & (1u << I))) return;
+    constexpr auto m = defaultModulators[I];
+    float value;
+    if constexpr (m.source == 0x0502) value = attenuationCurve[v.velocity];
+    else if constexpr (m.source == 0x0587 || m.source == 0x058b)
+        value = attenuationCurve[ch.cc[m.source & 127]];
+    else value = source(m.source, ch, v) * source(m.amountSource, ch, v);
+    if constexpr (m.source == 0x028a && m.destination == pan) value *= 0.5f;
+    g[m.destination] += value * m.amount;
+}
+
+template<size_t... I>
+void applyDefaults(uint16_t mask, float *g, const Channel &ch, const Voice &v, std::index_sequence<I...>) {
+    (applyDefault<I>(mask, g, ch, v), ...);
+}
 } // namespace
 
 void Voice::update(const Channel &ch, double rate, bool initial) {
     float g[generatorCount];
     std::copy(region->gen.begin(), region->gen.end(), g);
+    applyDefaults(region->defaultMask, g, ch, *this, std::make_index_sequence<std::size(defaultModulators)>{});
     for (const auto &m : region->modulators) {
         if (m.transform != 0 && m.transform != 2) continue;
         float value = source(m.source, ch, *this) * source(m.amountSource, ch, *this);

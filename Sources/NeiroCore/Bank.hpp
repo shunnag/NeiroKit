@@ -35,11 +35,24 @@ struct Modulator {
     }
 };
 
+inline constexpr Modulator defaultModulators[] = {
+    {0x0502, attenuation, 960, 0, 0}, {0x0102, filterCutoff, -2400, 0, 0},
+    {0x000d, vibLFOPitch, 50, 0, 0},  {0x0081, vibLFOPitch, 50, 0, 0},
+    {0x0587, attenuation, 960, 0, 0}, {0x028a, pan, 1000, 0, 0},
+    {0x058b, attenuation, 960, 0, 0}, {0x00db, reverb, 200, 0, 0},
+    {0x00dd, chorus, 200, 0, 0},      {0x020e, fineTune, 12700, 0x0010, 0},
+};
+
+static_assert(std::size(defaultModulators) <= 16);
+
 struct Region {
     uint8_t lowKey = 0, highKey = 127, lowVelocity = 0, highVelocity = 127;
     uint32_t begin = 0, end = 0, loopBegin = 0, loopEnd = 0, sampleRate = 0;
     int correction = 0;
     std::array<int, generatorCount> gen{};
+    // Retain SF2 defaults by reference, with one bit for each unmodified
+    // route. Only user-defined routes need per-region storage.
+    uint16_t defaultMask = 0;
     std::vector<Modulator> modulators;
     // For a prepared bank this points to the first sample of this region.
     // Preserve the original SF2 indices and thus fractional pitch rounding.
