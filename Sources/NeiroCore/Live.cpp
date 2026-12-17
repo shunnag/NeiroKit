@@ -53,12 +53,32 @@ struct NeiroLive {
     std::unique_ptr<NeiroSynth> synth;
     const neiro::Preset *fixed;
     double framesPerTick;
+    int trimFrames;
     std::array<Slot, capacity> inbox{};
     std::array<Event, capacity> pending{};
 
-    NeiroLive(NeiroSynth *s, const neiro::Preset *preset, double scale)
-        : synth(s), fixed(preset), framesPerTick(scale) {
+    NeiroLive(NeiroSynth *s, const neiro::Preset *preset, double scale, unsigned options)
+        : synth(s), fixed(preset), framesPerTick(scale),
+          trimFrames(options & NEIRO_LIVE_TRIM_DEFAULT_DELAY ? int(std::round(s->rate / 1024)) : 0) {
         reset(0);
+    }
+
+    // All layers triggered by a single key must move together. An explicit
+    // zero-delay layer or an entirely delayed sound keeps its original timing.
+    // As in Voice::tick, the sample and filter stay still during volume delay.
+    void trimLeadIn(uint64_t previous) {
+        int earliest = trimFrames + 1;
+        for (const auto &v : synth->voices) {
+            if (v.region && v.note > previous) earliest = std::min(earliest, v.volume.remaining);
+        }
+        if (earliest != trimFrames) return;
+        for (auto &v : synth->voices) {
+            if (!v.region || v.note <= previous) continue;
+            v.volume.move(trimFrames);
+            if (v.modulation.remaining >= trimFrames) v.modulation.move(trimFrames);
+            else for (int i = 0; i < trimFrames; ++i) v.modulation.next();
+            v.age += trimFrames;
+        }
     }
 
     void reset(uint64_t epoch) {
@@ -159,7 +179,9 @@ struct NeiroLive {
             if (fixed && (next.status & 0xf0) == 0xc0) continue;
             const bool batch = next.continuous();
             if (!batch) flush();
+            const auto previous = synth->noteSerial;
             synth->message(next.port, next.status, next.a, next.b, batch ? &changes : nullptr);
+            if (trimFrames && synth->noteSerial != previous) trimLeadIn(previous);
         }
         renderUntil(frames);
         rendering.clear(std::memory_order_release);
@@ -167,7 +189,14 @@ struct NeiroLive {
 };
 
 NeiroLive *neiro_live_create(NeiroSynth *synth, const NeiroPresetAddress *address, NeiroErrorInfo *info) {
+    return neiro_live_create_ex(synth, address, 0, info);
+}
+
+NeiroLive *neiro_live_create_ex(NeiroSynth *synth, const NeiroPresetAddress *address,
+                                unsigned options, NeiroErrorInfo *info) {
     return neiro::attempt<NeiroLive *>(info, nullptr, [&] {
+        if (options & ~unsigned(NEIRO_LIVE_TRIM_DEFAULT_DELAY))
+            throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Unknown live playback option"};
         if (!synth || synth->bank->decoded.empty())
             throw neiro::Failure{NEIRO_ERROR_ARGUMENT, "Live playback requires prepared presets"};
         const neiro::Preset *fixed = nullptr;
@@ -180,7 +209,7 @@ NeiroLive *neiro_live_create(NeiroSynth *synth, const NeiroPresetAddress *addres
         mach_timebase_info_data_t base{};
         if (mach_timebase_info(&base) != KERN_SUCCESS || !base.denom)
             throw neiro::Failure{NEIRO_ERROR_INTERNAL, "Host clock unavailable"};
-        return new NeiroLive(synth, fixed, synth->rate * base.numer / (1e9 * base.denom));
+        return new NeiroLive(synth, fixed, synth->rate * base.numer / (1e9 * base.denom), options);
     });
 }
 

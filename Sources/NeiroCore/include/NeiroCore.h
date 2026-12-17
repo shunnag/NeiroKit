@@ -210,6 +210,14 @@ void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *interleaved, size_t frames)
  * Create, retain and release outside the render and MIDI callbacks. */
 NeiroLive *neiro_live_create(NeiroSynth *synth, const NeiroPresetAddress *fixed_preset,
                              NeiroErrorInfo *error);
+enum NeiroLiveOptions {
+    /* Skip the common initial silence only if the earliest volume delay
+     * equals the SF2 minimum normal delay (-12000 timecents, 1/1024 s).
+     * Keep relative layer timing, longer intentional delays and attacks. */
+    NEIRO_LIVE_TRIM_DEFAULT_DELAY = 1
+};
+NeiroLive *neiro_live_create_ex(NeiroSynth *synth, const NeiroPresetAddress *fixed_preset,
+                                unsigned options, NeiroErrorInfo *error);
 NeiroLive *neiro_live_retain(NeiroLive *live);
 void neiro_live_free(NeiroLive *live);
 

@@ -13,18 +13,22 @@ public final class LiveInstrument: @unchecked Sendable {
 
     /// Load one preset for all 32 input channels. Bank Select and Program
     /// Change cannot switch away from the selected instrument during a take.
+    /// Set trimDefaultDelay to omit the SF2 default 1/1024 s of silence on
+    /// key-down. This preserves attacks and offsets between layers.
     public convenience init(soundFont: SoundFont, preset: SoundFontAddress,
                             sampleRate: Double, polyphony: Int = 64, gain: Float = 0.5,
+                            trimDefaultDelay: Bool = false,
                             maximumSampleBytes: Int = 64 * 1024 * 1024) throws {
         let ready = try soundFont.preparing([preset], maximumSampleBytes: maximumSampleBytes)
         try self.init(prepared: ready, sampleRate: sampleRate, polyphony: polyphony,
-                      gain: gain, fixedPreset: preset)
+                      gain: gain, fixedPreset: preset, trimDefaultDelay: trimDefaultDelay)
     }
 
     /// Share decoded samples among instruments. When fixedPreset is nil,
     /// use the configured MIDI profile, mappings and channel program changes.
     public init(prepared: SoundFont, sampleRate: Double, polyphony: Int = 64,
                 gain: Float = 0.5, fixedPreset: SoundFontAddress? = nil,
+                trimDefaultDelay: Bool = false,
                 configuration: MIDIConfiguration = .init()) throws {
         guard prepared.preparedSampleBytes > 0 else {
             throw NeiroError.invalidSoundFont("Call preparing(_:maximumSampleBytes:) before live playback.")
@@ -37,11 +41,12 @@ public final class LiveInstrument: @unchecked Sendable {
             neiro_synth_set_gain(synth, gain)
             var info = NeiroErrorInfo()
             let result: OpaquePointer?
+            let flags = trimDefaultDelay ? NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue : 0
             if let fixedPreset {
                 var address = NeiroPresetAddress(bank: fixedPreset.bank, program: fixedPreset.program)
-                result = neiro_live_create(synth, &address, &info)
+                result = neiro_live_create_ex(synth, &address, flags, &info)
             } else {
-                result = neiro_live_create(synth, nil, &info)
+                result = neiro_live_create_ex(synth, nil, flags, &info)
             }
             guard let result else { throw NeiroError.invalidMapping(SoundFont.message(info)) }
             handle = result

@@ -167,3 +167,35 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(rendered.elementsEqual(expected))
     #expect(live.overruns == 0)
 }
+
+@Test func optionalDelayTrimPreservesTheAttackAndLayerTiming() throws {
+    // Include pitch and filter modulation so advancing the volume clock
+    // alone would produce the wrong waveform.
+    for rate in [8_000, 44_100, 48_000, 96_000, 384_000] {
+        let delay = Int((Double(rate) / 1024).rounded())
+        for (firstDelay, skip) in [(-12_000, delay), (-32_768, 0), (-9_600, 0)] {
+            let common: [Fixture.Generator] = [
+                (7, 201), (8, 9_100), (11, 702), (25, -9_800),
+                (34, -10_200), (35, -32768), (38, -7200), (54, 1)
+            ]
+            let data = Fixture.sf2(depth: 24, zones: [
+                .init(generators: common + [(33, firstDelay), (53, 0)]),
+                .init(generators: common + [(33, -8_400), (53, 1)])
+            ])
+            let bank = try Fixture.bank(data)
+            let ref = try Synthesizer(soundFont: bank, sampleRate: rate)
+            let raw = try LiveInstrument(soundFont: bank, preset: piano, sampleRate: Double(rate))
+            let fast = try LiveInstrument(soundFont: bank, preset: piano, sampleRate: Double(rate),
+                                          trimDefaultDelay: true)
+            ref.send([0x90, 69, 110])
+            #expect(raw.send(0x90, 69, 110))
+            #expect(fast.send(0x90, 69, 110))
+            let expected = ref.render(frames: 4096 + skip)
+            #expect(peak(expected) > 0)
+            #expect(expected.prefix(skip * 2).allSatisfy { $0 == 0 })
+            #expect(block(raw, frames: 4096 + skip).elementsEqual(expected))
+            let result = block(fast, frames: 4096)
+            #expect(result.elementsEqual(expected.dropFirst(skip * 2)))
+        }
+    }
+}
