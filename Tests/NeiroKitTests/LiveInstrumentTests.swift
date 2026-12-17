@@ -132,6 +132,40 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(block(live, frames: 128, start: time(50)).allSatisfy { $0 == 0 })
 }
 
+@Test func expressionMatchesFullUpdatesWithAndWithoutCustomModulators() throws {
+    // Hook the same sources to unrelated destinations, including an amount
+    // source. CC 2 is neutral in both banks and forces a full recalculation.
+    let custom = [[0x008b, 17, -400, 0, 0], [0x020e, 8, 800, 0x0081, 0],
+                  [0x000d, 52, 120, 0, 0], [0x0087, 38, 1200, 0, 0]]
+    for routes in [[], custom] {
+        let zone = Fixture.Zone(generators: Fixture.base + [(53, 0)], modulators: routes)
+        let font = try Fixture.bank(Fixture.sf2(zones: [zone]))
+        let live = try LiveInstrument(soundFont: font, preset: piano, sampleRate: 48_000)
+        let ref = try Synthesizer(soundFont: font)
+        var expected = [Float]()
+        func step(_ messages: [[UInt8]], _ frames: Int) {
+            for bytes in messages {
+                #expect(live.send(bytes[0], bytes[1], bytes.count == 3 ? bytes[2] : 0, at: time(expected.count / 2)))
+                ref.send(bytes)
+            }
+            ref.send([0xb0, 2, 0])
+            expected += ref.render(frames: frames)
+        }
+        step([[0x90, 69, 100], [0xb0, 67, 127], [0x90, 50, 110]], 79)
+        step([[0xb0, 1, 102], [0xd0, 49], [0xe0, 16, 31], [0xb0, 11, 100]], 313)
+        step([[0xb0, 7, 0]], 11)
+        step([[0xb0, 7, 81], [0xb0, 11, 72]], 119)
+        step([[0xe0, 0, 94]], 33)
+        step([[0xd0, 125]], 117)
+        step([[0xb0, 11, 103], [0xb0, 10, 85], [0xb0, 1, 14]], 97)
+        step([[0x80, 50, 0], [0xb0, 7, 92], [0x80, 69, 0]], 71)
+        step([[0xb0, 11, 87]], 2048)
+        let rendered = block(live, frames: expected.count / 2, start: time(0))
+        #expect(peak(expected) > 0)
+        #expect(rendered.elementsEqual(expected))
+    }
+}
+
 @Test func continuousControlsRespectPedalAndNoteBarriers() throws {
     let ready = try Fixture.bank(Fixture.sf2(depth: 24)).preparing([piano, high])
     let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: .init(profile: .xg))

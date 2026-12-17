@@ -154,13 +154,15 @@ struct NeiroLive {
         }
         collect(start);
         size_t cursor = 0;
-        uint32_t changes = 0;
+        neiro::ControlChanges changes;
         // Apply all MIDI semantics in order. Recalculate voice generators
         // only once per part for consecutive controls at the same frame.
         auto flush = [&] {
-            while (changes) {
-                synth->update(__builtin_ctz(changes));
-                changes &= changes - 1;
+            while (changes.pending) {
+                const unsigned part = __builtin_ctz(changes.pending);
+                synth->update(part, nullptr, changes.fields[part]);
+                changes.fields[part] = 0;
+                changes.pending &= changes.pending - 1;
             }
         };
         auto renderUntil = [&](size_t frame) {

@@ -60,6 +60,14 @@ struct LFO {
     float value(uint64_t frame) const;
 };
 
+// Fold controls only until the next event barrier. A custom SF2 modulator
+// may connect any of these sources to an unrelated generator.
+struct ControlChanges {
+    enum : uint8_t { pitch = 1, vibrato = 2, level = 4, all = 0xff };
+    uint32_t pending = 0;
+    uint8_t fields[32]{};
+};
+
 struct Voice {
     const Region *region = nullptr;
     const Preset *preset = nullptr;
@@ -82,7 +90,7 @@ struct Voice {
     Filter filter;
     LFO vibrato, lfo;
 
-    void update(const Channel &ch, double rate, bool initial);
+    void update(const Channel &ch, double rate, bool initial, uint8_t fields = ControlChanges::all);
     void start(const Channel &ch, const Preset &tone, const Region &r,
                int part, int key, int sampleKey, int velocity,
                uint64_t note, double rate);
@@ -220,12 +228,12 @@ struct NeiroSynth {
     void tune(unsigned port);
     void noteOn(unsigned part, int key, int velocity);
     void noteOff(unsigned part, int key);
-    void controllers(unsigned part, unsigned cc, unsigned data, uint32_t *changes = nullptr);
+    void controllers(unsigned part, unsigned cc, unsigned data, neiro::ControlChanges *changes = nullptr);
     void dataEntry(unsigned part, unsigned cc, unsigned data);
     void drumParameter(neiro::DrumSetup &setup, unsigned note, unsigned id, unsigned value);
-    void update(unsigned part, uint32_t *changes = nullptr);
+    void update(unsigned part, neiro::ControlChanges *changes = nullptr, uint8_t fields = neiro::ControlChanges::all);
     void release(unsigned part, bool ignorePedals);
-    void message(unsigned port, uint8_t status, uint8_t a, uint8_t b, uint32_t *changes = nullptr);
+    void message(unsigned port, uint8_t status, uint8_t a, uint8_t b, neiro::ControlChanges *changes = nullptr);
     void systemExclusive(unsigned port);
     void mt32Message(unsigned port, unsigned high, unsigned mid, unsigned low,
                      const uint8_t *data, size_t length);

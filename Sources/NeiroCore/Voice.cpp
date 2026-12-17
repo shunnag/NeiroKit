@@ -66,7 +66,7 @@ void applyDefaults(uint16_t mask, float *g, const Channel &ch, const Voice &v, s
 }
 } // namespace
 
-void Voice::update(const Channel &ch, double rate, bool initial) {
+void Voice::update(const Channel &ch, double rate, bool initial, uint8_t fields) {
     float g[generatorCount];
     std::copy(region->gen.begin(), region->gen.end(), g);
     applyDefaults(region->defaultMask, g, ch, *this, std::make_index_sequence<std::size(defaultModulators)>{});
@@ -81,11 +81,34 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
     // Controller offsets are relative to each SF2 region. The response
     // curves are native synthesis choices, not measurements of hardware.
     const auto &m = ch.modify;
+    if (initial || !region->modulators.empty()) fields = ControlChanges::all;
+    if (fields & ControlChanges::pitch) {
+        cents = (pitchKey - region->gen[rootKey]) * std::clamp(g[scaleTuning], 0.f, 1200.f)
+                + region->correction + g[coarseTune] * 100 + g[fineTune]
+                + (ch.coarse - 64) * 100 + (ch.fine - 8192) * (100.0 / 8192)
+                + (percussion ? drumKey.coarse * 100 + drumKey.fine :
+                   ch.masterCents + ch.shift * 100 + ch.scale[pitchKey % 12]);
+        if (ch.detuneHz) {
+            double hz = 440 * std::exp2((pitchKey - 69) / 12.);
+            cents += 1200 * std::log2(std::max(0.01, 1 + ch.detuneHz / hz));
+        }
+    }
+    if (fields & ControlChanges::vibrato) pitchVibrato = g[vibLFOPitch] + m[vibratoDepth] * 2.f;
+    if (fields & ControlChanges::level) {
+        if (ch.cc[67] >= 64) g[attenuation] += 30;
+        gain = std::pow(10.f, -std::clamp(g[attenuation], 0.f, 1440.f) / 200.f);
+        gain *= drumKey.level / 127.f;
+        if (!ch.cc[7] || !ch.cc[11]) gain = 0;
+    }
+    // Refresh the modulation clock at the exact event frame even when
+    // only gain changed. Otherwise a controller could shift an LFO by up
+    // to one control interval.
+    dirtied = true;
+    if (fields != ControlChanges::all) return;
     g[filterCutoff] += (m[brightness] + drumKey.cutoff) * 100.f;
     g[filterQ] += (m[resonance] + drumKey.resonance) * 2.f;
-    if (ch.cc[67] >= 64) { g[filterCutoff] -= 1200; g[attenuation] += 30; }
+    if (ch.cc[67] >= 64) g[filterCutoff] -= 1200;
     g[vibLFOFrequency] += m[vibratoRate] * 25.f;
-    g[vibLFOPitch] += m[vibratoDepth] * 2.f;
     auto timeOffset = [&](Generator target, int amount) {
         if (amount > 0 && g[target] <= -32768) g[target] = -12000;
         g[target] += amount * 120.f;
@@ -98,16 +121,6 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
     timeOffset(modDecay, m[decayTime] + drumKey.decay);
     timeOffset(modRelease, m[releaseTime] + drumKey.release);
 
-    cents = (pitchKey - region->gen[rootKey]) * std::clamp(g[scaleTuning], 0.f, 1200.f)
-            + region->correction + g[coarseTune] * 100 + g[fineTune]
-            + (ch.coarse - 64) * 100 + (ch.fine - 8192) * (100.0 / 8192)
-            + (percussion ? drumKey.coarse * 100 + drumKey.fine :
-               ch.masterCents + ch.shift * 100 + ch.scale[pitchKey % 12]);
-    if (ch.detuneHz) {
-        double hz = 440 * std::exp2((pitchKey - 69) / 12.);
-        cents += 1200 * std::log2(std::max(0.01, 1 + ch.detuneHz / hz));
-    }
-    pitchVibrato = g[vibLFOPitch];
     pitchLFO = g[modLFOPitch];
     pitchEnv = g[modEnvPitch];
     volumeLFO = g[modLFOVolume];
@@ -120,9 +133,6 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
     float angle = (std::clamp(g[pan], -500.f, 500.f) + 500.f) * 0.00157079632679f;
     left = std::cos(angle);
     right = std::sin(angle);
-    gain = std::pow(10.f, -std::clamp(g[attenuation], 0.f, 1440.f) / 200.f);
-    gain *= drumKey.level / 127.f;
-    if (!ch.cc[7] || !ch.cc[11]) gain = 0;
     dry = ch.dry / 127.f;
     reverbSend = std::clamp(g[reverb] / 1000.f, 0.f, 1.f) * (drumKey.reverb / 127.f);
     chorusSend = std::clamp(g[chorus] / 1000.f, 0.f, 1.f) * (drumKey.chorus / 127.f);
@@ -138,7 +148,6 @@ void Voice::update(const Channel &ch, double rate, bool initial) {
         volume.setRelease(rate, g[volRelease]);
         modulation.setRelease(rate, g[modRelease]);
     }
-    dirtied = true;
 }
 
 void Voice::start(const Channel &ch, const Preset &tone, const Region &r,
