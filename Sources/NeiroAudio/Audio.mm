@@ -21,7 +21,7 @@ AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate, BOOL limit) 
     __block neiro::audio::Limiter limiter{1, 1 - std::exp(-1 / (0.080 * rate))};
     AVAudioFormat *format = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
     auto block = ^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, AVAudioFrameCount frames,
-                           AudioBufferList *out) NEIRO_REALTIME {
+                           AudioBufferList *out) noexcept NEIRO_REALTIME {
         return neiro::audio::render(owner.value, limit ? &limiter : nullptr, silent, stamp, frames, out);
     };
     auto *node = neiro::audio::sourceNode(format, block);
@@ -60,7 +60,7 @@ OSStatus neiro_midi_input(NeiroLive *live, unsigned port, int group, MIDIClientR
                           CFStringRef name, MIDIPortRef *result) {
     Owner owner(live);
     return MIDIInputPortCreateWithProtocol(client, name, kMIDIProtocol_1_0, result,
-                                          ^(const MIDIEventList *events, void *) NEIRO_REALTIME {
+                                          ^(const MIDIEventList *events, void *) noexcept NEIRO_REALTIME {
         neiro_midi_receive(owner.value, port, group, events);
     });
 }

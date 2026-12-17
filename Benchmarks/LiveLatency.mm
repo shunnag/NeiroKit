@@ -116,7 +116,7 @@ int measure(const char *path, int count, bool trim, UInt32 quantum) {
               "Failed to create virtual source");
         check(!MIDIObjectSetIntegerProperty(source, kMIDIPropertyPrivate, 1), "Cannot make source private");
         check(!MIDIInputPortCreateWithProtocol(client, CFSTR("Timing"), kMIDIProtocol_1_0, &input,
-            ^(const MIDIEventList *events, void *) NEIRO_REALTIME {
+            ^(const MIDIEventList *events, void *) noexcept NEIRO_REALTIME {
                 p->received.store(AudioGetCurrentHostTime(), std::memory_order_release);
                 neiro_midi_receive(p->live, 0, -1, events);
             }), "Cannot open input port");
@@ -126,7 +126,7 @@ int measure(const char *path, int count, bool trim, UInt32 quantum) {
         if (quantum && !output::requested)
             check(output::configure(quantum), "Unsupported hardware quantum");
         auto block = ^OSStatus(BOOL *silent, const AudioTimeStamp *stamp, UInt32 frames,
-                               AudioBufferList *out) NEIRO_REALTIME {
+                               AudioBufferList *out) noexcept NEIRO_REALTIME {
             return p->render(silent, stamp, frames, out);
         };
         AVAudioSourceNode *node = neiro::audio::sourceNode(fmt, block);
