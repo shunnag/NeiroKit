@@ -144,7 +144,6 @@ Variation::Stereo Variation::delay(Stereo in) {
 
 void Variation::apply(float send, float insertL, float insertR, float &room,
                       float &chorus, float &l, float &r) {
-    if (!enabled() || (!system && part == 127)) return;
     Stereo in = system ? Stereo{send, send} : Stereo{insertL, insertR};
     if (in.l || in.r) tail = unsigned(rate * 10);
     if (!tail) return;

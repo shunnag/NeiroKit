@@ -3,32 +3,26 @@
 #include "Diagnostic.hpp"
 #include <limits>
 
+using neiro::Mix;
 namespace {
-constexpr size_t blockSize = 64;
+constexpr size_t blockSize = Mix::blockSize;
+}
 
-struct Mix {
-    float left[blockSize]{}, right[blockSize]{};
-    float insertL[blockSize]{}, insertR[blockSize]{};
-    float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
-    bool sends = false;
-
-    // Most parts are dry or have just reverb. Pick the last send needed
-    // once per voice so the vector loop never reads or writes unused buses.
-    template<unsigned last>
-    void add(const neiro::Voice &v, const float *samples, size_t n, bool insert) {
-        auto *l = insert ? insertL : left;
-        auto *r = insert ? insertR : right;
-        sends |= insert || last != 0;
-        for (size_t i = 0; i < n; ++i) {
-            const float sample = samples[i];
-            l[i] += sample * v.left * v.dry;
-            r[i] += sample * v.right * v.dry;
-            if constexpr (last >= 1) room[i] += sample * v.reverbSend;
-            if constexpr (last >= 2) chorus[i] += sample * v.chorusSend;
-            if constexpr (last >= 3) delay[i] += sample * v.delaySend;
-        }
+// Most parts are dry or have just reverb. Pick the last send needed
+// once per voice so the vector loop never reads or writes unused buses.
+template<unsigned last>
+void neiro::Mix::add(const neiro::Voice &v, const float *samples, size_t n, bool insert) {
+    auto *l = insert ? insertL : left;
+    auto *r = insert ? insertR : right;
+    sends = std::max(sends, insert ? 3u : last);
+    for (size_t i = 0; i < n; ++i) {
+        const float sample = samples[i];
+        l[i] += sample * v.left * v.dry;
+        r[i] += sample * v.right * v.dry;
+        if constexpr (last >= 1) room[i] += sample * v.reverbSend;
+        if constexpr (last >= 2) chorus[i] += sample * v.chorusSend;
+        if constexpr (last >= 3) delay[i] += sample * v.delaySend;
     }
-};
 }
 
 // All destinations use the same voice, effects and timing path. Stride is 1
@@ -59,11 +53,7 @@ void NeiroSynth::render(float *outL, float *outR, size_t frames) {
             const float left = scale * std::min(1.f, 1 - module.pan);
             const float right = scale * std::min(1.f, 1 + module.pan);
             // A dry or idle block can bypass every effect once all tails die.
-            if (m.sends || module.effects.hasTail()) {
-                for (size_t i = 0; i < count; ++i)
-                    module.effects.apply(m.room[i], m.chorus[i], m.delay[i], m.insertL[i], m.insertR[i],
-                                         m.left[i], m.right[i]);
-            }
+            if (m.sends || module.effects.hasTail()) module.effects.apply(m, count);
             for (size_t i = 0; i < count; ++i) {
                 auto &l = outL[stride * i];
                 auto &r = outR[stride * i];

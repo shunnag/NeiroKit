@@ -47,6 +47,32 @@ import Testing
     #expect(stereo)
 }
 
+@Test func chorusJoinsAnExistingRoomAtTheSamePhaseAndRingsOutAfterItsSendStops() throws {
+    let burst = Fixture.sf2(zones: [.init(generators: [(33, -32768), (34, -32768), (53, 0)])])
+    let room = try Fixture.synth(burst)
+    let early = try Fixture.synth(burst)
+    let dry = try Fixture.synth(burst)
+    // Only the reference runs the chorus on the first note. Its feedback
+    // and send to reverb are zero, so after a full revolution the lines
+    // are identical, except for a possible clock or wrapping error.
+    early.send([0xb0, 93, 127])
+    for synth in [early, room, dry] {
+        synth.send([0xb0, 91, 100, 0x90, 69, 127])
+        _ = synth.render(frames: 12_349)
+    }
+    for synth in [early, room] { synth.send([0xb0, 93, 127]) }
+    for synth in [early, room, dry] {
+        synth.send([0x90, 69, 122])
+        _ = synth.render(frames: 100)
+        synth.send([0xb0, 93, 0])
+    }
+    let reference = early.render(frames: 4096)
+    let result = [1, 17, 64, 77, 3937].flatMap { room.render(frames: $0) }
+    #expect(result.elementsEqual(reference))
+    #expect(!result.elementsEqual(dry.render(frames: 4096)))
+    #expect(room.activeVoices == 0)
+}
+
 @Test func masterVolumeAndResetPreserveHostGain() throws {
     let s = try Fixture.synth()
     s.setGain(0.25)

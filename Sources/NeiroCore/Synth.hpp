@@ -95,6 +95,17 @@ struct Voice {
     void advance(size_t frames, double rate);
 };
 
+struct Mix {
+    static constexpr size_t blockSize = 64;
+    float left[blockSize]{}, right[blockSize]{};
+    float insertL[blockSize]{}, insertR[blockSize]{};
+    float room[blockSize]{}, chorus[blockSize]{}, delay[blockSize]{};
+    unsigned sends = 0; // 0 dry, 1 through reverb, 2 through chorus, 3 all
+
+    template<unsigned last>
+    void add(const Voice &v, const float *samples, size_t n, bool insert);
+};
+
 // Delay storage is sized once for the output rate, off the render path.
 class Effects {
     struct Line {
@@ -113,6 +124,7 @@ class Effects {
     float delayed(float input, float &left, float &right);
     double rate, phase = 0;
     unsigned tail = 0;
+    bool chorusStarted = false;
 public:
     Variation variation;
     // Raw controls are needed for independent mode, time and level messages.
@@ -132,8 +144,7 @@ public:
     explicit Effects(double rate);
     bool hasTail() const { return tail || variation.hasTail(); }
     void clear();
-    void apply(float reverbIn, float chorusIn, float delayIn, float insertL, float insertR,
-               float &left, float &right);
+    void apply(Mix &mix, size_t frames);
     void reset(unsigned profile, bool dual);
     void setMTReverb(const std::array<uint8_t, 3> &values);
     void gsParameter(unsigned address, unsigned value);

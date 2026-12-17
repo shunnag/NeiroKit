@@ -44,6 +44,7 @@ public:
     void clear();
     void set(unsigned address, unsigned value);
     bool hasTail() const { return tail != 0; }
+    bool connected() const { return enabled() && (system || part != 127); }
     bool inserts(unsigned channel) const { return !system && part == channel && enabled(); }
     void apply(float send, float insertL, float insertR, float &room, float &chorus, float &l, float &r);
 };
