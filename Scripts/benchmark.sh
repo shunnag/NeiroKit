@@ -8,8 +8,10 @@ usage() {
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim]
                              [--built-in [--quantum 64|128]]
+       Scripts/benchmark.sh --metal
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
+--metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --compare builds the local 0.5.2 git tag and verifies matching PCM.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
@@ -21,7 +23,8 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no
+offline=no hardware=no sweep=no metal=no
+if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
         --bank) bank=${2:?Missing bank}; shift ;;
@@ -53,6 +56,12 @@ cd "$(dirname "$0")/.."
 root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/neiro-bench.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+if [[ $metal == yes ]]; then
+    xcrun clang++ -std=c++17 -O3 -fobjc-arc -mmacosx-version-min=13.0 Benchmarks/Dispatch.mm \
+        -framework Metal -framework Foundation -o "$work/dispatch"
+    "$work/dispatch"
+    exit
+fi
 if [[ $compare == yes ]]; then
     git archive refs/tags/0.5.2 Sources/NeiroCore | tar -x -C "$work"
 fi
