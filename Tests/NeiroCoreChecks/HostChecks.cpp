@@ -36,6 +36,38 @@ int main(int argc, char **argv) {
     assert(info.code == NEIRO_ERROR_OUT_OF_MEMORY);
     auto synth = neiro_synth_create_ex(bank, 44000, 8, &info);
     assert(synth && info.code == NEIRO_OK);
+    assert(!neiro_live_create(synth, nullptr, &info));
+    assert(info.code == NEIRO_ERROR_ARGUMENT);
+    NeiroPresetAddress preset{};
+    rejectNextAllocation = true;
+    assert(!neiro_bank_prepare(bank, &preset, 1, 4096, &info));
+    assert(info.code == NEIRO_ERROR_OUT_OF_MEMORY);
+    auto *ready = neiro_bank_prepare(bank, &preset, 1, 4096, &info);
+    assert(ready);
+    auto *owned = neiro_synth_create(ready, 48000, 32);
+    neiro_bank_free(ready);
+    assert(owned);
+    NeiroPresetAddress missing{1, 9};
+    assert(!neiro_live_create(owned, &missing, &info));
+    assert(info.code == NEIRO_ERROR_MISSING_PRESET);
+    auto *live = neiro_live_create(owned, &preset, &info);
+    assert(live);
+    // The first event, a wrapped sample, controller updates, and panic all
+    // run with the C++ allocator set to reject its next allocation.
+    float stereo[256]{};
+    rejectNextAllocation = true;
+    assert(neiro_live_send(live, 0, 0x90, 69, 127, 1));
+    for (unsigned i = 0; i < 20; ++i) {
+        assert(neiro_live_send(live, 0, 0xe0, i, 66, 1));
+        neiro_live_render(live, stereo, 128, 1);
+    }
+    assert(neiro_live_send(live, 0, 0x80, 69, 0, 1));
+    neiro_live_render(live, stereo, 128, 1);
+    neiro_live_panic(live);
+    neiro_live_render_planar(live, stereo, stereo + 128, 128, 1);
+    assert(rejectNextAllocation);
+    rejectNextAllocation = false;
+    neiro_live_free(live);
     neiro_bank_free(bank);
 
     const uint8_t note[] = {0xb0, 7, 127, 0x90, 69, 127};

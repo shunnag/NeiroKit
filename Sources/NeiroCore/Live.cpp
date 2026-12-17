@@ -44,9 +44,9 @@ struct Slot {
 
 struct NeiroLive {
     // Separate the write and read cursors on Apple Silicon cache lines.
-    alignas(128) std::atomic<uint64_t> write{0};
+    alignas(128) std::atomic<uint64_t> write{0}, occupied{0};
     std::atomic<uint64_t> generation{0}, overruns{0}, references{1};
-    alignas(128) std::atomic<uint64_t> read{0};
+    alignas(128) uint64_t read = 0;
     std::atomic_flag rendering = ATOMIC_FLAG_INIT;
     uint64_t playing = 0;
     size_t count = 0;
@@ -78,27 +78,20 @@ struct NeiroLive {
 
     bool submit(Event e) {
         e.generation = generation.load(std::memory_order_acquire);
-        auto position = write.load(std::memory_order_relaxed);
-        // Bound producer contention too. Neither a MIDI callback nor the
-        // audio device waits for a preempted writer to publish its bytes.
-        for (int attempt = 0; attempt < 16; ++attempt) {
-            const auto consumed = read.load(std::memory_order_acquire);
-            if (consumed > position) {
-                position = write.load(std::memory_order_relaxed);
-                continue;
-            }
-            if (position - consumed >= capacity) break;
-            if (write.compare_exchange_strong(position, position + 1, std::memory_order_release,
-                                              std::memory_order_relaxed)) {
-                auto &slot = inbox[position % capacity];
-                e.order = position;
-                slot.event = e;
-                slot.ready.store(true, std::memory_order_release);
-                return true;
-            }
+        // Reserve capacity before taking a ticket. There is no CAS retry
+        // budget to exhaust under contention, and refusal leaves no holes.
+        // The ticket RMW also orders producers that acquired their capacity
+        // in a different order, including writers on the next trip around.
+        if (occupied.fetch_add(1, std::memory_order_acquire) >= capacity) {
+            occupied.fetch_sub(1, std::memory_order_release);
+            overflow();
+            return false;
         }
-        overflow();
-        return false;
+        e.order = write.fetch_add(1, std::memory_order_acq_rel);
+        auto &slot = inbox[e.order % capacity];
+        slot.event = e;
+        slot.ready.store(true, std::memory_order_release);
+        return true;
     }
 
     void collect(uint64_t start) {
@@ -107,14 +100,13 @@ struct NeiroLive {
         const auto end = write.load(std::memory_order_acquire);
         const auto epoch = generation.load(std::memory_order_acquire);
         if (playing != epoch) reset(epoch);
-        auto position = read.load(std::memory_order_relaxed);
-        if (position == end) return;
-        while (position != end) {
-            auto &slot = inbox[position % capacity];
+        const auto first = read;
+        while (read != end) {
+            auto &slot = inbox[read % capacity];
             if (!slot.ready.load(std::memory_order_acquire)) break;
             auto event = slot.event;
             slot.ready.store(false, std::memory_order_relaxed);
-            ++position;
+            ++read;
             if (event.generation != playing) continue;
             if (count == pending.size()) {
                 reset(overflow());
@@ -127,7 +119,7 @@ struct NeiroLive {
             pending[count++] = event;
             std::push_heap(pending.begin(), pending.begin() + count);
         }
-        read.store(position, std::memory_order_release);
+        if (read != first) occupied.fetch_sub(read - first, std::memory_order_release);
     }
 
     template<size_t stride>

@@ -16,6 +16,13 @@ if "$cli" make-test-bank "$work/sine.sf2" --name "Overwrite" 2>/dev/null ||
 fi
 test ! -e "$work/invalid.sf2"
 "$cli" inspect "$work/sine.sf2" | grep -F 'Neiro Sine · 16-bit · 3 presets'
-xcrun clang++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -ISources/NeiroCore -ISources/NeiroCore/include \
-    Sources/NeiroCore/*.cpp Tests/NeiroCoreChecks/HostChecks.cpp -o "$work/check"
-"$work/check" "$work/sine.sf2"
+root=$PWD
+(
+    cd "$work"
+    flags=(-std=c++17 -O2 -Wall -Wextra -Wpedantic -I"$root/Sources/NeiroCore" -I"$root/Sources/NeiroCore/include")
+    xcrun clang++ "${flags[@]}" -c "$root"/Sources/NeiroCore/*.cpp
+    for name in HostChecks LiveChecks; do
+        xcrun clang++ "${flags[@]}" ./*.o "$root/Tests/NeiroCoreChecks/$name.cpp" -o "$name"
+        "./$name" "$work/sine.sf2"
+    done
+)
