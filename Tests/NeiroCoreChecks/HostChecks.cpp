@@ -23,6 +23,33 @@ void *operator new(std::size_t count) {
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 
+static void checkIntegerMix(const NeiroBank *bank) {
+    auto *ref = neiro_synth_create(bank, 44000, 8);
+    auto *s = neiro_synth_create(bank, 44000, 8);
+    assert(ref && s);
+    const uint8_t note[] = {0x90, 69, 127};
+    for (auto *synth : {ref, s}) neiro_synth_send(synth, note, sizeof note);
+    using Values = std::numeric_limits<float>;
+    for (float gain : {1.f, 16.f, 300000.f, Values::max(), Values::quiet_NaN(), Values::infinity()}) {
+        ref->gain = s->gain = gain;
+        for (size_t frames : {1, 4, 13, 63, 64, 77}) {
+            float raw[154];
+            int32_t mixed[154];
+            auto initial = [](size_t i) { return i % 3 == 0 ? 17000001 : i % 3 == 1 ? INT32_MIN + 1 : INT32_MAX - 1; };
+            for (size_t i = 0; i < frames * 2; ++i) mixed[i] = initial(i);
+            neiro_synth_render(ref, raw, frames);
+            neiro_synth_mix_i32(s, mixed, frames);
+            for (size_t i = 0; i < frames * 2; ++i) {
+                double x = initial(i);
+                if (!std::isnan(raw[i])) x += std::round(raw[i] * 32768.);
+                assert(mixed[i] == int32_t(std::clamp(x, double(INT32_MIN), double(INT32_MAX))));
+            }
+        }
+    }
+    neiro_synth_free(s);
+    neiro_synth_free(ref);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     NeiroErrorInfo info{};
@@ -31,6 +58,7 @@ int main(int argc, char **argv) {
     assert(info.code == NEIRO_ERROR_OUT_OF_MEMORY);
     auto bank = neiro_bank_open_ex(argv[1], NEIRO_BANK_COPY, &info);
     assert(bank && info.code == NEIRO_OK);
+    checkIntegerMix(bank);
     rejectNextAllocation = true;
     assert(!neiro_synth_create_ex(bank, 44000, 8, &info));
     assert(info.code == NEIRO_ERROR_OUT_OF_MEMORY);

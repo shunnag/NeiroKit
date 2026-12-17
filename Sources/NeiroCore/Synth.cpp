@@ -150,10 +150,13 @@ void neiro_synth_mix_i32(NeiroSynth *synth, int32_t *pcm, size_t frames) {
         }
         size_t n = std::min(frames, blockSize);
         synth->render<2, false>(block, block + 1, n);
+        // A NaN contributes silence. Select it before rounding so Clang
+        // can convert consecutive samples together. Double keeps every
+        // bit of the existing Int32 mix until the final saturation.
         for (size_t i = 0; i < 2 * n; ++i) {
-            if (std::isnan(block[i])) continue; // A NaN contributes silence to this channel.
-            double value = std::round(block[i] * 32768.) + pcm[i];
-            pcm[i] = int32_t(std::clamp(value, double(INT32_MIN), double(INT32_MAX)));
+            const double x = std::isnan(block[i]) ? 0 : block[i];
+            const double value = std::round(x * 32768.) + pcm[i];
+            pcm[i] = int32_t(std::fmax(double(INT32_MIN), std::fmin(double(INT32_MAX), value)));
         }
         pcm += n * 2;
         frames -= n;
