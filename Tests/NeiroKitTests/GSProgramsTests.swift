@@ -238,3 +238,69 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
         #expect(play(s, negative + [0xb0,17,cc]).elementsEqual(down))
     }
 }
+
+private func burst() throws -> Synthesizer {
+    let zone = Fixture.Zone(generators: [(33, -32768), (34, -32768), (53, 0)])
+    return try Synthesizer(soundFont: Fixture.bank(Fixture.sf2(zones: [zone])), sampleRate: 44000,
+                           configuration: .init(profile: .sc88Pro))
+}
+
+private func tapPeak(_ x: [Float], _ start: Int, _ side: Int = 0) -> Float {
+    peak(Array(x[(start*2)..<((start+120)*2)]), channel: side)
+}
+
+@Test func gsInsertDelayUsesExactStereoTimesWithCrossFeedbackAndPhase() throws {
+    let s = try burst()
+    // 10 ms and 20 ms, wet only, no feedback or damping.
+    let fx = patch(0x150, edits: [(3,60), (4,70), (5,64), (10,127), (0x12,127)])
+    let x = play(s, fx)
+    let dry = play(s, [])
+    let maxLeft = peak(dry)
+    #expect(x.prefix(880).allSatisfy { $0 == 0 })
+    #expect(tapPeak(x, 440) == maxLeft)
+    #expect(tapPeak(x, 440, 1) == 0)
+    #expect(tapPeak(x, 880, 1) == peak(dry,channel: 1))
+    #expect(tapPeak(x, 880) == 0)
+    let inverted = play(s, fx + set(7,1))
+    #expect(stride(from: 0, to: x.count, by: 2).allSatisfy { x[$0] == -inverted[$0] })
+    let source = fx + set(5,89) + [0xb0,10,0]
+    let normal = play(s, source)
+    let cross = play(s, source + set(6,1))
+    #expect(abs(tapPeak(normal,880) / tapPeak(normal,440) - 0.5) < 1e-5)
+    #expect(tapPeak(cross,880) < 1e-6)
+    #expect(abs(tapPeak(cross,1320,1) / tapPeak(cross,440) - 0.5) < 1e-5)
+}
+
+@Test func gsInsertMultiTapReturnsStaySilentUntilTheirOwnDelay() throws {
+    let s = try burst()
+    let fx = set(0x12,127)
+    let triple = play(s, patch(0x152) + fx + set(6,64), 16000)
+    #expect(triple.prefix(2*8800).allSatisfy { $0 == 0 })
+    #expect(tapPeak(triple,8800) > 0.01 && tapPeak(triple,8800,1) == 0)
+    #expect(tapPeak(triple,10340) == 0 && tapPeak(triple,10340,1) > 0.01)
+    #expect(tapPeak(triple,13200) == tapPeak(triple,13200,1))
+    let quad = play(s, patch(0x153) + fx + set(11,64), 44000)
+    for t in [8800,13200,17600,22000] {
+        #expect(tapPeak(quad,t) + tapPeak(quad,t,1) > 0.01)
+    }
+    let single = patch(0x154, edits: [(3,120),(5,64),(0x12,127)])
+    let long = play(s, single, 44500)
+    #expect(long.prefix(88000).allSatisfy { $0 == 0 })
+    #expect(tapPeak(long,44000) > 0.01)
+}
+
+@Test func gsInsertRoomsApplyPreDelayAndNeverReadThePreviousProgram() throws {
+    let s = try burst()
+    var last: [Float] = []
+    for kind: UInt8 in 0...5 {
+        let fx = patch(0x155, edits: [(3,kind),(4,60),(0x12,127)])
+        let x = play(s, fx, 12000)
+        #expect(x.prefix(880).allSatisfy { $0 == 0 })
+        #expect(tapPeak(x,440) > 0)
+        #expect(x.suffix(14000).contains { abs($0) > 1e-7 })
+        #expect(!x.elementsEqual(last))
+        last = x
+        s.send(patch(0x154))
+        #expect(s.render(frames: 60000).allSatisfy { $0 == 0 })
+    }
+}

@@ -226,6 +226,76 @@ struct GSProgram {
             set(0x12, 64)
             tone()
             set(0x16, space ? 96 : 80)
+        case 0x0150, 0x0151: // Stereo Delay, Modulation Delay
+            let mod = code == 0x0151
+            first = mod ? 7 : 5
+            second = 0x12
+            set(3, mod ? 90 : 101)
+            set(4, mod ? 108 : 116)
+            feedback(5, 88)
+            set(6, 0, 1)
+            if mod {
+                set(7, 12)
+                set(8, 21)
+                set(9, 90, 90)
+            } else {
+                set(7, 0, 1)
+                set(8, 0, 1)
+            }
+            set(10, 127)
+            set(0x12, mod ? 39 : 47)
+            tone()
+            set(0x16, 127)
+        case 0x0152, 0x0157: // Three center/left/right taps, or 3D delay
+            first = 6
+            second = 0x12
+            let spatial = code == 0x0157
+            set(3, spatial ? 116 : 20, spatial ? 127 : 115)
+            set(4, spatial ? 106 : 0, spatial ? 127 : 115)
+            set(5, spatial ? 110 : 7, spatial ? 127 : 115)
+            feedback(6, 80)
+            set(7, spatial ? 40 : 127)
+            set(8, spatial ? 64 : 127)
+            set(9, spatial ? 64 : 127)
+            set(10, 127)
+            if spatial { set(0x11, 0, 1) }
+            set(0x12, 47)
+            tone()
+            set(0x16, 127)
+        case 0x0153: // Four taps
+            first = 11
+            second = 0x12
+            set(3, 60, 115)
+            set(4, 20, 115)
+            set(5, 40, 115)
+            set(6, 0, 115)
+            for i in 7...10 { set(i, 127) }
+            feedback(11, 80)
+            set(12, 127)
+            set(0x12, 47)
+            tone()
+            set(0x16, 127)
+        case 0x0154: // Time Control Delay
+            first = 3
+            second = 5
+            set(3, 60)
+            set(4, 80)
+            feedback(5, 80)
+            set(6, 127)
+            set(7, 64)
+            set(0x12, 47)
+            tone()
+            set(0x16, 127)
+        case 0x0155: // Room, Stage and Hall
+            first = 5
+            second = 0x12
+            set(3, 0, 5)
+            set(4, 112)
+            set(5, 120)
+            set(6, 104)
+            set(0x12, 64)
+            tone()
+            set(0x16, 127)
         case 0x0156: // Gate Reverb
             first = 0x12
             second = 0x16

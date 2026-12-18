@@ -57,3 +57,25 @@ func gsPreDelay(_ value: UInt8) -> Int {
 func gsFeedback(_ value: UInt8) -> Double {
     Double(min(49, max(-49, Int(value) - 64))) * 0.02
 }
+
+// Return delay in frames. The two long ranges trade resolution at
+// 550 ms (table 2) and 600 ms (table 3) for longer feedback taps.
+func gsLongDelay(_ value: UInt8, _ rate: Double, continuous: Bool = false) -> Double {
+    let n = Int(value), change = continuous ? 80 : 70
+    let ms = min(1000, 200 + 5 * (n + max(0, n - change)))
+    return Double(ms) * rate / 1000
+}
+
+// Table 4 has 0.1, 0.5, 1, 10 and 20 ms regions.
+func gsDelay(_ value: UInt8, _ rate: Double) -> Double {
+    let n = Int(value)
+    if n <= 90 { return Double(gsPreDelay(value)) * rate / 10_000 }
+    if n <= 116 { return Double(40 + (n - 90) * 10) * rate / 1000 }
+    return Double(min(500, 300 + (n - 116) * 20)) * rate / 1000
+}
+
+func gsDamping(_ value: UInt8, _ gs: GSCurves) -> Double {
+    if value >= 120 { return 1 }
+    let g = gs.cutoff(value + 8)
+    return 2 * g / (1 + 2 * g)
+}

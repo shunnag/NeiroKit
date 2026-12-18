@@ -26,6 +26,8 @@ struct GSProcessor {
     private var sweep = GSSweep()
     private var rotor: GSRotor
     private var chorus: GSChorus
+    private var delay: GSDelay
+    private var room: GSRoom
 
     init(_ rate: Double, _ corners: FilterCorners, _ curves: XGCurves,
          _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
@@ -37,6 +39,8 @@ struct GSProcessor {
         vocal = VowelFilter(rate)
         rotor = GSRotor(rate, history)
         chorus = GSChorus(history)
+        delay = GSDelay(rate, history)
+        room = GSRoom(rate, history)
     }
 
     mutating func clear() {
@@ -53,6 +57,8 @@ struct GSProcessor {
         sweep.clear()
         rotor.clear()
         chorus.clear()
+        delay.clear()
+        room.clear()
     }
 
     mutating func advance(_ frames: Int) {
@@ -60,6 +66,7 @@ struct GSProcessor {
         case 0x0120, 0x0121, 0x0125, 0x0126: sweep.advance(frames)
         case 0x0122: rotor.advance(frames)
         case 0x0123, 0x0124, 0x0140...0x0144: chorus.advance(frames)
+        case 0x0151: delay.advance(frames)
         default: break
         }
     }
@@ -68,7 +75,7 @@ struct GSProcessor {
         for i in 0..<count where !bands[i].drained { return false }
         return postLow.drained && postHigh.drained && clip.drained && speaker.drained &&
             cabinet.drained && enhancer.drained && vocal.drained && dynamics.settled &&
-            sweep.drained && rotor.drained && chorus.drained
+            sweep.drained && rotor.drained && chorus.drained && delay.drained && room.drained
     }
 
     // Mono insertion returns bypass master pan. They need their own delays
@@ -167,6 +174,10 @@ struct GSProcessor {
             rotor.configure(p, rate, reset: reset)
         case 0x0123, 0x0124, 0x0140...0x0144:
             chorus.configure(code, p, gs, rate, reset: reset)
+        case 0x0150...0x0154, 0x0157:
+            delay.configure(code, p, gs, reset: reset)
+        case 0x0155:
+            room.configure(p, gs)
         case 0x0130, 0x0131:
             dynamics.configureGS(limiter: code == 0x0131, a: p[3], b: p[4], c: p[5],
                                  post: p[code == 0x0131 ? 6 : 5], curves: curves)
@@ -193,6 +204,8 @@ struct GSProcessor {
         case 0x0121: x = sweep.wah(x)
         case 0x0122: x = rotor.process(x)
         case 0x0123, 0x0124, 0x0140...0x0144: x = chorus.process(x)
+        case 0x0150...0x0154, 0x0157: x = delay.process(x)
+        case 0x0155: x = room.process(x)
         case 0x0125, 0x0126: x = sweep.level(x, pan: code == 0x0126)
         case 0x0130, 0x0131: x = dynamics.process(x, stereo: false)
         default: break
