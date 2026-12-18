@@ -140,7 +140,14 @@ extension Synth {
     }
 
     mutating func noteOn(_ part: Int, _ key: Int, _ velocity: Int) {
-        let ch = channels[part]
+        // Pass the existing channel in place. Snapshotting its controller
+        // tables on the stack for each key is avoidable on a serial render thread.
+        let receiver = channels + part
+        startNote(&receiver.pointee, part, key, velocity)
+    }
+
+    @inline(never)
+    private mutating func startNote(_ ch: inout Channel, _ part: Int, _ key: Int, _ velocity: Int) {
         guard let (tone, sampleKey, velocity) = noteTarget(ch, part, key, velocity) else { return }
         let drum = ch.drum?.pointee.keys[key]
         let mono = ch.mono && !(drum != nil && Profile.isXG(mode(part)))
@@ -158,8 +165,8 @@ extension Synth {
         }
         noteSerial &+= 1
         voices.trigger(ch, tone, part, key, sampleKey, velocity, noteSerial, rate)
-        channels[part].lastKey = key
-        channels[part].portamentoSource = -1
+        ch.lastKey = key
+        ch.portamentoSource = -1
     }
 
     func noteOff(_ part: Int, _ key: Int) {

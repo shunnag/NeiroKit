@@ -184,14 +184,21 @@ struct Resampler {
         let begin = wrapped ? r.pointee.loopBegin : r.pointee.begin
         let end = loop ? r.pointee.loopEnd : r.pointee.end
         guard count > 0, position >= Double(begin), position < Double(end) else { return false }
-        // Use exactly the same series of rounded additions as tick().
-        // A multiply here could hide a crossing by a fraction of an ulp.
-        let first = Int(position)
-        var last = position
-        for _ in 1..<count { last += step }
-        guard last < Double(end) else { return false }
-        let start = first &- 15, limit = Int(last) &+ 17
-        guard limit &- start <= 96 else { return false }
+        let first = Int(position), start = first &- 15
+        let estimate = position.plusProduct(Double(count &- 1), step)
+        let limit: Int
+        // With at most 64 additions at 32-bit SF2 indices, cumulative
+        // roundoff is less than a sample. Reserve one extra point when
+        // there is room. Near a boundary use the exact scalar cursor.
+        if count <= Mix.blockSize && estimate + 18 < Double(min(end, start + 96)) {
+            limit = Int(estimate) &+ 18
+        } else {
+            var last = position
+            for _ in 1..<count { last += step }
+            guard last < Double(end) else { return false }
+            limit = Int(last) &+ 17
+            guard limit &- start <= 96 else { return false }
+        }
         let lower = max(start, begin), upper = min(limit, end)
         let target = scratch + (lower &- start)
         if let pcm = r.pointee.pcm {
@@ -229,8 +236,14 @@ struct Resampler {
         func window(_ p: Double) -> (UnsafePointer<Float>, UnsafePointer<Float>) {
             // Preserve sample()'s final rounding even for the first
             // fractional sample, where adding 0.5 can round to 1.0.
-            let c = simd_long(SIMD2(p, 0)).x
-            let phase = simd_long(SIMD2((p - Double(c)) * 512 + 0.5, 0)).x
+            if p < 1 {
+                let phase = simd_long(SIMD2(p * 512 + 0.5, 0)).x
+                return (UnsafePointer(scratch), band + phase &* 32)
+            }
+            // At p >= 1 the low bits of the scaled cursor already
+            // contain the exact rounding bit used by sample().
+            let index = simd_long(SIMD2(p * 1024, 0)).x
+            let c = index >> 10, phase = ((index & 1023) + 1) >> 1
             return (UnsafePointer(scratch + (c &- first)), band + phase &* 32)
         }
         let low = Double(begin + 15), high = Double(end - 16)

@@ -54,7 +54,7 @@ enum InterpolationChecks {
             }
             // Exercise the padded edge kernel with 64-frame requests,
             // including ties one ulp above or below a phase boundary.
-            for base in [r.pointee.begin, r.pointee.end - 17] {
+            for base in [r.pointee.begin, r.pointee.begin + 1, r.pointee.end - 17] {
                 for half in stride(from: 1, to: 1024, by: 2) {
                     let at = Double(base) + Double(half) / 1024
                     for position in [at.nextDown, at, at.nextUp] {
