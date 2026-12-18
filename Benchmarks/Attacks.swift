@@ -32,7 +32,7 @@ private enum Load: String {
 }
 
 private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int, trials: Int,
-                     micros: Double, prefix: String) {
+                     micros: Double, prefix: String, reset: [UInt8]?) {
     let left = UnsafeMutablePointer<Float>.allocate(capacity: frames)
     let right = UnsafeMutablePointer<Float>.allocate(capacity: frames)
     defer { left.deallocate(); right.deallocate() }
@@ -63,7 +63,13 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         // Clear earlier notes outside the measured callback. Fill the
         // 64-voice instrument before timing the replacement workloads.
         for part in 0...lastChannel where part != 9 { send(0xb0 | part, 120, 0) }
-        if load.prior {
+        if reset != nil {
+            // Give each reset playing voices and both system sends. Any
+            // leaked audio from this chord would also corrupt the onset.
+            send(0xb0, 91, 112)
+            send(0xb0, 93, 105)
+            for key: UInt8 in 44...51 { send(0x90, key, 103) }
+        } else if load.prior {
             for key: UInt8 in 36...99 { send(0x90 | load.channel(key), key, 94) }
         }
         render()
@@ -73,6 +79,15 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         }
 
         let start = mach_absolute_time()
+        if let reset {
+            if reset.isEmpty { neiro_live_panic(live) }
+            else {
+                let ok = reset.withUnsafeBufferPointer {
+                    neiro_live_send_sysex(live, 0, $0.baseAddress, $0.count, 0)
+                }
+                check(ok != 0, "Reset rejected")
+            }
+        }
         for i in 0..<count { send(0x90, UInt8(first + i), 115) }
         let queued = mach_absolute_time()
         render()
@@ -119,7 +134,8 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
     static func main() {
         let args = CommandLine.arguments
         let saturation = args.count == 5 && args[4] == "--saturation"
-        guard args.count == 4 || saturation, let frames = Int(args[2]), (1...4096).contains(frames),
+        let resetting = args.count == 5 && args[4] == "--reset"
+        guard args.count == 4 || saturation || resetting, let frames = Int(args[2]), (1...4096).contains(frames),
               let trials = Int(args[3]), (1...10000).contains(trials) else { exit(2) }
         var base = mach_timebase_info_data_t()
         check(mach_timebase_info(&base) == KERN_SUCCESS && base.denom != 0, "Clock unavailable")
@@ -132,14 +148,30 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         check(bank != nil, "Cannot prepare 0:0 within 256 MiB")
         defer { neiro_bank_free(bank) }
         print("rate,frames,case,trials,keys,onset_frame,p50_us,p95_us,p99_us,max_us,send_render_p99_us,late,pcm_hash")
-        let profiles = saturation ? [NEIRO_XG, NEIRO_SC55] : [NEIRO_AUTO]
+        let profiles: [(NeiroProfile, String, [UInt8]?)]
+        let loads: [Load]
+        if resetting {
+            let gm: [UInt8] = [0xf0, 0x7e, 0x7f, 9, 1, 0xf7]
+            let gs: [UInt8] = [0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7]
+            let xg: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7]
+            profiles = [(NEIRO_AUTO, "panic-", []), (NEIRO_GM, "gm-", gm),
+                        (NEIRO_SC55, "sc55-", gs), (NEIRO_SC88_PRO, "pro-", gs),
+                        (NEIRO_XG, "xg-", xg), (NEIRO_XG_LITE, "lite-", xg)]
+            loads = [.single, .chord]
+        } else if saturation {
+            profiles = [(NEIRO_XG, "xg-", nil), (NEIRO_SC55, "sc55-", nil)]
+            loads = Load.saturation
+        } else {
+            profiles = [(NEIRO_AUTO, "", nil)]
+            loads = Load.standard
+        }
         for rate in [48000, 96000] {
-            for profile in profiles {
+            for (profile, prefix, reset) in profiles {
                 let synth = neiro_synth_create(bank, Double(rate), 64)
                 check(synth != nil, "Cannot initialize synthesizer")
                 let trim = NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue
                 let live: OpaquePointer?
-                if saturation {
+                if profile != NEIRO_AUTO {
                     check(neiro_synth_configure(synth, profile.rawValue, 0, nil, 0) != 0, "Cannot set profile")
                     live = neiro_live_create_ex(synth, nil, trim, nil)
                 } else {
@@ -151,9 +183,9 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
                     return
                 }
                 defer { neiro_live_free(live) }
-                let prefix = saturation ? (profile == NEIRO_XG ? "xg-" : "sc55-") : ""
-                for load in saturation ? Load.saturation : Load.standard {
-                    measure(live, load, rate: rate, frames: frames, trials: trials, micros: micros, prefix: prefix)
+                for load in loads {
+                    measure(live, load, rate: rate, frames: frames, trials: trials,
+                            micros: micros, prefix: prefix, reset: reset)
                 }
             }
         }

@@ -8,7 +8,7 @@ usage() {
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
-       Scripts/benchmark.sh --note-on [--bank FILE] [--frames N] [--notes N] [--compare]
+       Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare-timing]
        Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
@@ -23,6 +23,8 @@ Its saturation tests use only the current engine.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
+--reset times one or eight new notes immediately following a panic, GM On,
+GS Reset (SC-55 and SC-88Pro) or XG On (XG and XGlite) in the same callback.
 --saturation times eight new notes after sending 64 held or released notes
 to one or more XG and SC-55 parts. --compare-timing repeats the workloads
 on 0.12.0. Which parts retain their voices can change the PCM hashes.
@@ -44,7 +46,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no saturation=no trialCount=no duration=no suite=no
+offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -52,6 +54,7 @@ while (($#)); do
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --note-on) offline=yes; attack=yes ;;
+        --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
         --live-cpu) offline=yes; live=yes ;;
@@ -73,11 +76,12 @@ while (($#)); do
     shift
 done
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
-      $trialCount == yes && $device == no && $attack == no && $saturation == no && $suite == no ||
-      $suite == yes && ( $live == yes || $gs == yes || $attack == yes ) ||
-      $saturation == yes && ( $suite == yes || $attack == yes || $compare == yes || $duration == yes ||
+      $trialCount == yes && $device == no && $attack == no && $reset == no && $saturation == no && $suite == no ||
+      $suite == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ) ||
+      $saturation == yes && ( $suite == yes || $attack == yes || $reset == yes || $compare == yes || $duration == yes ||
                               $live == yes || $gs == yes || $sweep == yes ) ||
-      $attack == yes && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
+      $attack == yes && $reset == yes ||
+      ( $attack == yes || $reset == yes ) && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
       $live == yes && $sweep == yes ||
       $timing == yes && ( ( $live != yes && $saturation != yes ) || $compare == yes ) ||
       $gs == yes && ( $live == yes || $sweep == yes ) ||
@@ -130,7 +134,14 @@ run_swift() {
         "$work/$name" "$bank" "$frames" "$workload" --saturation | tee "$work/$name.csv"
         cut -d, -f1-6 "$work/$name.csv" > "$work/$name.hashes"
     else
-        "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
+        if [[ $reset == yes ]]; then
+            "$work/$name" "$bank" "$frames" "$workload" --reset | tee "$work/$name.csv"
+        else
+            "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
+        fi
+        if [[ $suite == yes && $benchmark == Attacks ]]; then
+            "$work/$name" "$bank" "$frames" "$workload" --reset | tee -a "$work/$name.csv"
+        fi
         cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
     fi
 }
@@ -139,13 +150,13 @@ swift_case() {
     run_swift current "$@" "${current[@]}"
     if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/current.hashes"; fi
 }
-if [[ $attack == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
+if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
 if [[ $suite == yes ]]; then
     echo "# current, XG and SC-55 voice limits"
     "$work/current" "$bank" "$frames" "$notes" --saturation
 fi
 if [[ $gs == yes || $suite == yes ]]; then swift_case GS "$seconds"; fi
-if [[ $attack == yes || $saturation == yes || $gs == yes ]]; then exit 0; fi
+if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes ]]; then exit 0; fi
 # Compile C++ drivers with Clang and link the Swift runtime with swiftc.
 link_client() {
     local output=$1 client=$2
