@@ -435,3 +435,23 @@ private func replaceChecksum(_ data: inout Data) {
         #expect(target.activeVoices == 1)
     }
 }
+
+@Test func snapshotValidatesXGControllerDestinationsBeforeApplyingChanges() throws {
+    let a = try makeStateSynth(.xg), b = try makeStateSynth(.gm)
+    a.send(Wire.xg([8, 0, 0x1d, 71]) + Wire.xg([8, 31, 0x59, 45]))
+    a.send(Wire.xg([3, 0, 12, 31]) + Wire.xg([3, 0, 16, 127]))
+    let valid = try a.snapshot()
+    let base = valid.count - 37 * 32
+    let before = try b.snapshot()
+    // The bend range stays in the v1 channel record, so AC1 and AC2
+    // have offsets 23 and 30 within the controller section.
+    for (i, bad): (Int, UInt8) in [(0, 39), (11, 89), (23, 96), (31 * 37 + 30, 127)] {
+        var damaged = valid
+        damaged[base + i] = bad
+        replaceChecksum(&damaged)
+        #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(damaged) }
+        #expect(try b.snapshot() == before)
+    }
+    try b.restore(valid)
+    #expect(try b.snapshot() == valid)
+}

@@ -21,6 +21,7 @@ struct Variation {
     private var pos = 0, filled = 0, tail = 0
     private var left = 0.0, right = 0.0, secondL = 0.0, secondR = 0.0
     private var low = SIMD2<Float>.zero
+    private var shift = 0, mix = SIMD2<Float>(repeating: 1)
     private(set) var settings = VariationSettings()
 
     init(rate: Double, storage: Storage, maximum: Double = 1.486) throws {
@@ -43,6 +44,7 @@ struct Variation {
     mutating func restore(_ settings: VariationSettings) {
         clear()
         self.settings = settings
+        shift = 0
         setTimes()
     }
 
@@ -56,6 +58,7 @@ struct Variation {
     private mutating func program(_ value: Int) {
         clear()
         settings.type = value
+        shift = 0
         settings.times = value >= 7 ? SIMD4(2500, 3300, 1250, 1650) : SIMD4(2500, 3750, 3400, 3750)
         setTimes()
         settings.feedback = .init(repeating: 0.25)
@@ -88,6 +91,7 @@ struct Variation {
         if value > 127 { return }
         let amount = Float(value - 64) / 68
         if id == 10 && value != 0 {
+            shift = 0
             settings.dry = min(1, Float(127 - value) / 63)
             settings.wet = min(1, Float(value - 1) / 63)
         } else if id == (type == 5 ? 7 : type == 6 ? 6 : 5) {
@@ -181,8 +185,19 @@ struct Variation {
         return 0.5 * result
     }
 
+    mutating func control(_ value: Int) {
+        if value == shift { return }
+        shift = value
+        if value != 0 {
+            let code = settings.wet < 1 ? 1 + Int((63 * settings.wet).rounded()) : 127 - Int((63 * settings.dry).rounded())
+            let u = min(127, max(1, code + value))
+            mix = SIMD2(min(1, Float(127 - u) / 63), min(1, Float(u - 1) / 63))
+        }
+    }
+
     func mixed(_ input: SIMD2<Float>, _ out: SIMD2<Float>) -> SIMD2<Float> {
-        .init((out.x * settings.wet).plusProduct(input.x, settings.dry),
-              (out.y * settings.wet).plusProduct(input.y, settings.dry))
+        let dry = shift == 0 ? settings.dry : mix.x
+        let wet = shift == 0 ? settings.wet : mix.y
+        return .init((out.x * wet).plusProduct(input.x, dry), (out.y * wet).plusProduct(input.y, dry))
     }
 }

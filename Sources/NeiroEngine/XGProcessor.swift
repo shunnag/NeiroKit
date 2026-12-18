@@ -36,10 +36,10 @@ struct XGProcessor {
     private var cabinet = StereoSection(), useCabinet = false
     private var drive = XGDrive()
     private var dynamics = XGDynamics()
-    private let rate: Double
     private var motion: XGMotion
     private let variationBlock: Bool
     private var moving = false
+    private var shift = 0, trim = 1.0
     private var amount = 1.0, edge = 0.0, level = 1.0, envelope = 0.0
     private var wet = 1.0, dry = 0.0
     private var tail = 0
@@ -51,9 +51,8 @@ struct XGProcessor {
         self.motion = motion
         self.variationBlock = variation
         self.corners = corners
-        self.rate = rate
         lifetime = Int(rate * 6)
-        release = exp(-1 / (0.012 * rate))
+        release = motion.curves.peakDecay
     }
 
     var hasTail: Bool { tail != 0 }
@@ -77,6 +76,7 @@ struct XGProcessor {
     mutating func configure(_ patch: XGProgram) {
         clear()
         program = patch
+        shift = 0
         useLow = false
         useMid = false
         useHigh = false
@@ -102,7 +102,7 @@ struct XGProcessor {
             amount = exp2(Double(p[2]) * 5 / 127)
             level = Double(p[3]) / 127 / sqrt(amount)
         case 0x53, 0x54:
-            dynamics.configure(p, rate)
+            dynamics.configure(p, motion.curves)
         case 0x55:
             low = StereoSection(.highPass, corner: corners[8 + p[11]])
             high = StereoSection(.lowPass, corner: corners[34 + p[12]])
@@ -112,9 +112,8 @@ struct XGProcessor {
         case 0x4d:
             shelves(p[1], p[2] - 64, p[3], p[4] - 64)
         default:
-            if p.lsb == 1 { dynamics.configure(p, rate) }
+            if p.lsb == 1 { dynamics.configure(p, motion.curves) }
             let amp = p.msb == 0x4b
-            let trim: Double
             if amp {
                 switch p[2] {
                 case 1: shelves(26, 4, 45, -6); peak(30, -3, 10); trim = 1
@@ -137,6 +136,26 @@ struct XGProcessor {
             level = Double(p[amp ? 4 : 5]) / 64 / sqrt(amount)
             dry = min(1, Double(127 - p[10]) / 63)
             wet = min(1, Double(p[10] - 1) / 63)
+        }
+    }
+
+    mutating func control(_ value: Int) {
+        if shift == value { return }
+        shift = value
+        let p = program
+        let v = max(0, min(127, p[1] + shift))
+        switch p.msb {
+        case 0x45...0x47: motion.speed(v)
+        case 0x49...0x4b:
+            amount = trim * exp2(Double(v) * 6 / 127)
+            level = Double(p[p.msb == 0x4b ? 4 : 5]) / 64 / sqrt(amount)
+        case 0x4e: motion.cutoff(max(0, min(127, p[3] + shift)))
+        case 0x51: high = StereoSection(.highPass, corner: corners[min(58, max(28, v))])
+        case 0x41...0x44, 0x48, 0x50, 0x57...0x58:
+            let u = max(1, min(127, p[10] + shift))
+            dry = min(1, Double(127 - u) / 63)
+            wet = min(1, Double(u - 1) / 63)
+        default: break
         }
     }
 

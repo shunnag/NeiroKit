@@ -67,6 +67,7 @@ struct XGMotion {
     private var phase = Phase(), second = Phase(), offset: UInt64 = 0
     private var lPan = SIMD2<Double>.zero, rPan = SIMD2<Double>.zero
     private var base = SIMD2<Double>.zero, reversed = false
+    let curves: XGCurves
     private let rate: Double
     private let stages: UnsafeMutablePointer<SIMD2<Double>>
     private let history: UnsafeMutableBufferPointer<SIMD2<Float>>
@@ -77,8 +78,9 @@ struct XGMotion {
     private var s1 = SIMD2<Double>.zero, s2 = SIMD2<Double>.zero
     private var shape = 0, stereo = false
 
-    init(_ rate: Double, _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
+    init(_ rate: Double, _ curves: XGCurves, _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
         self.rate = rate
+        self.curves = curves
         self.history = history
         stages = try storage.buffer(repeating: .zero, count: 12).baseAddress!
     }
@@ -149,13 +151,21 @@ struct XGMotion {
             count = variation ? p[11] : min(6, p[11])
             stereo = p.lsb == 8
             offset = stereo ? Phase.offset((p[13] - 64) * 3) : (p[12] == 0 ? 0 : 1 << 63)
-            center = tan(Double.pi * min(0.4, 70 * exp2(6.0 * amount) / rate))
+            center = curves.sweep[p[3]].x
             feedback = Double(p[4] - 64) / 68
         case 0x4e:
-            center = tan(Double.pi * min(0.4, 95 * exp2(5.5 * amount) / rate))
+            center = curves.sweep[p[3]].y
             resonance = 10 / Double(p[4])
         default: break
         }
+    }
+
+    mutating func speed(_ code: Int) {
+        phase.set(xgLFOFrequency(code), rate)
+    }
+
+    mutating func cutoff(_ code: Int) {
+        center = curves.sweep[code].y
     }
 
     private static func pan(_ code: Int) -> SIMD2<Double> {

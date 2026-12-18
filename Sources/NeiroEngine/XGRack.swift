@@ -17,10 +17,11 @@ struct XGRack {
         // Only the main module accepts XG. A second GS module still
         // borrows its own independent reflection buffer from slot 2.
         lines = try storage.allocate(Variation.self, count: 3)
+        let curves = try XGCurves(rate, storage)
         for i in 0..<3 {
             let duration = primary ? (i == 2 ? 1.486 : 0.7429) : (i == 2 ? 0.715 : 0)
             (lines + i).initialize(to: try Variation(rate: rate, storage: storage, maximum: duration))
-            let motion = try XGMotion(rate, lines[i].history, storage)
+            let motion = try XGMotion(rate, curves, lines[i].history, storage)
             (dsp + i).initialize(to: XGProcessor(rate, corners, motion, variation: i == 2))
         }
         parts = try storage.buffer(repeating: Float(0), count: 6 * Mix.blockSize).baseAddress!
@@ -146,6 +147,8 @@ struct XGRack {
             lines[2].set(address, value)
             if v.system != variation.system || (!v.system && v.part != variation.part) {
                 dsp[2].clear()
+                dsp[2].control(0)
+                lines[2].control(0)
                 route()
             }
             return
@@ -186,6 +189,11 @@ struct XGRack {
 
     private func runPart(_ part: Int, _ left: UnsafeMutablePointer<Float>,
                          _ mix: inout Mix, _ count: Int, _ ch: UnsafePointer<Channel>) {
+        for i in 0..<3 where assigned[i] == part {
+            let delta = dsp[i].program.control(ch)
+            if i == 2 ? lines[i].enabled : dsp[i].program.delay { lines[i].control(delta) }
+            else { dsp[i].control(delta) }
+        }
         let right = left + Mix.blockSize
         let dry = Float(ch.pointee.dry) / 127
         let room = Float(ch.pointee.cc[91]) * (0.2 / 127)

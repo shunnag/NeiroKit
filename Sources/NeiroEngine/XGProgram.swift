@@ -30,6 +30,20 @@ struct XGProgram: Equatable {
         return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
     }
 
+    // The marked control parameter in the Yamaha parameter list is
+    // adjusted from its stored value, never accumulated from the last
+    // event. The range around the center is the signed depth in steps.
+    func control(_ ch: UnsafePointer<Channel>) -> Int {
+        if controls == SIMD8(repeating: 64) { return 0 }
+        let cc = ch.pointee.cc
+        var value = (Int(controls[0]) - 64) * cc[1]
+        value += (Int(controls[2]) - 64) * ch.pointee.aftertouch
+        value += (Int(controls[3]) - 64) * cc[ch.pointee.xgControls.ac1]
+        value += (Int(controls[4]) - 64) * cc[ch.pointee.xgControls.ac2]
+        let bend = (Int(controls[1]) - 64) * (ch.pointee.bend - 8192)
+        return Int((Float(value) / 127 + Float(bend) / 8192).rounded())
+    }
+
     subscript(_ id: Int) -> Int { Int(values[id - 1]) }
 
     mutating func select(_ high: Int, _ low: Int) {

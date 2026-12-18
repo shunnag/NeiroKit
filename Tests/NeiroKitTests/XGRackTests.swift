@@ -361,3 +361,45 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
         #expect(try s.snapshot() == before)
     }
 }
+
+@Test func xgEffectControlDepthModulatesFromTheBaseValueOnAllSlots() throws {
+    let s = try Fixture.synth()
+    let setup = Wire.xgOn + Wire.xg([8, 0, 0x20, 0]) + Wire.xg([8, 0, 0x23, 64])
+        + Wire.xg([8, 0, 0x59, 18]) + Wire.xg([8, 0, 0x60, 19])
+    let sources: [[UInt8]] = [[0xb0, 1, 127], [0xe0, 127, 127], [0xd0, 127], [0xb0, 18, 127], [0xb0, 19, 127]]
+    for i in 0...2 {
+        let program = setup + effect(i, 0x49) + edit(i, 1, 37)
+        func play(_ command: [UInt8]) -> [Float] {
+            s.send(program + command + tone)
+            return s.render(frames: 512)
+        }
+        let base = play([]), raised = play(edit(i, 1, 100))
+        #expect(!base.elementsEqual(raised))
+        for (index, cc) in sources.enumerated() {
+            let depth = i == 2 ? Wire.xg([2, 1, UInt8(0x5c + index), 127])
+                               : Wire.xg([3, UInt8(i), UInt8(13 + index), 127])
+            let controlled = play(depth + cc)
+            #expect(controlled.elementsEqual(raised))
+            #expect(play(depth + cc + [0xb0, 121, 0]).elementsEqual(base))
+        }
+    }
+}
+
+@Test func xgControllerKeepsDelayHistoryAndDoesNotPersistItsOffset() throws {
+    let s = try burst()
+    for slot in 0...2 {
+        let depth = slot == 2 ? Wire.xg([2, 1, 0x5f, 127]) : Wire.xg([3, UInt8(slot), 16, 127])
+        let patch = Wire.xgOn + effect(slot, 6) + edit(slot, 1, 100, wide: true)
+            + edit(slot, 2, 100, wide: true) + edit(slot, 10, 1, wide: true) + depth
+        s.send(patch + tone)
+        #expect(peak(s.render(frames: 100)) > 0.01)
+        s.send([0xb0, 16, 127])
+        #expect(peak(s.render(frames: 340)) == 0)
+        #expect(peak(s.render(frames: 110)) > 0.01)
+        let saved = try s.snapshot()
+        try s.restore(saved)
+        s.send([0xb0, 16, 0] + tone)
+        _ = s.render(frames: 440)
+        #expect(peak(s.render(frames: 110)) == 0)
+    }
+}

@@ -63,3 +63,21 @@ private let note: [UInt8] = [0xb0, 91, 0, 0x90, 69, 120]
     s.send(parameter(0x59, 96) + parameter(0x60, 127) + parameter(0x5a, 39) + parameter(0x61, 89))
     #expect(try s.snapshot() == state)
 }
+
+@Test func xgControllerDepthCanBeNeutralizedAndLFOChangesAreAudible() throws {
+    let s = try Fixture.synth()
+    func play(_ edits: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + edits + [0xb0, 1, 127, 16, 127, 0xd0, 127] + note)
+        return s.render(frames: 16384)
+    }
+    let noVibrato = parameter(0x20, 0)
+    let reference = play(noVibrato)
+    #expect(!reference.elementsEqual(play([])))
+    for field: UInt8 in [0x50, 0x51, 0x52, 0x5d, 0x5e, 0x5f] {
+        let pcm = play(noVibrato + parameter(field, 120))
+        #expect(pcm.allSatisfy { $0.isFinite })
+        #expect(!pcm.elementsEqual(reference))
+    }
+    let muffled = play(noVibrato + parameter(0x5b, 0))
+    #expect(peak(muffled) < 0.5 * peak(reference))
+}
