@@ -35,6 +35,11 @@ struct XGProcessor {
     private var useLow = false, useMid = false, useHigh = false
     private var cabinet = StereoSection(), useCabinet = false
     private var drive = XGDrive()
+    private var dynamics = XGDynamics()
+    private let rate: Double
+    private var motion: XGMotion
+    private let variationBlock: Bool
+    private var moving = false
     private var amount = 1.0, edge = 0.0, level = 1.0, envelope = 0.0
     private var wet = 1.0, dry = 0.0
     private var tail = 0
@@ -42,16 +47,25 @@ struct XGProcessor {
     private let release: Double
     private let lifetime: Int
 
-    init(_ rate: Double, _ corners: FilterCorners) {
+    init(_ rate: Double, _ corners: FilterCorners, _ motion: XGMotion, variation: Bool) {
+        self.motion = motion
+        self.variationBlock = variation
         self.corners = corners
+        self.rate = rate
         lifetime = Int(rate * 6)
         release = exp(-1 / (0.012 * rate))
     }
 
     var hasTail: Bool { tail != 0 }
 
-    mutating func clear() {
+    mutating func skip(_ frames: Int) {
+        if moving { motion.advance(frames) }
+    }
+
+    mutating func clear(restart: Bool = true) {
+        motion.clear(restart: restart)
         drive = XGDrive()
+        dynamics.clear()
         envelope = 0
         tail = 0
         low.clear()
@@ -67,17 +81,37 @@ struct XGProcessor {
         useMid = false
         useHigh = false
         useCabinet = false
+        moving = false
         if !patch.active { return }
         let p = patch
         switch p.msb {
         case 5...8:
             shelves(p[13], p[14] - 64, p[15], p[16] - 64)
+        case 0x45...0x48, 0x4e:
+            moving = true
+            motion.configure(p, variation: variationBlock)
+            shelves(p[6], p[7] - 64, p[8], p[9] - 64)
+            if p.msb <= 0x47 && variationBlock { peak(p[11], p[12] - 64, p[13]) }
+            let mix = p[10] == 0 ? 127 : p[10]
+            dry = min(1, Double(127 - mix) / 63)
+            wet = min(1, Double(mix - 1) / 63)
+            amount = exp2(Double(p[11]) * 5 / 127)
+        case 0x51:
+            high = StereoSection(.highPass, corner: corners[p[1]])
+            amount = exp2(Double(p[2]) * 5 / 127)
+            level = Double(p[3]) / 127 / sqrt(amount)
+        case 0x53, 0x54:
+            dynamics.configure(p, rate)
+        case 0x55:
+            low = StereoSection(.highPass, corner: corners[8 + p[11]])
+            high = StereoSection(.lowPass, corner: corners[34 + p[12]])
         case 0x4c:
             shelves(p[6], p[1] - 64, p[7], p[5] - 64)
             peak(p[2], p[3] - 64, p[4])
         case 0x4d:
             shelves(p[1], p[2] - 64, p[3], p[4] - 64)
         default:
+            if p.lsb == 1 { dynamics.configure(p, rate) }
             let amp = p.msb == 0x4b
             let trim: Double
             if amp {
@@ -121,18 +155,38 @@ struct XGProcessor {
         if input != .zero {
             tail = lifetime
         } else if tail == 0 {
+            skip(1)
             return .zero
-        } else if tail & 127 == 0 && drive.drained && low.drained && mid.drained && high.drained && cabinet.drained {
-            clear()
+        } else if tail & 127 == 0 && drive.drained && dynamics.settled &&
+            low.drained && mid.drained && high.drained && cabinet.drained && (!moving || motion.drained) {
+            clear(restart: false)
+            skip(1)
             return .zero
         }
         let pair = SIMD2(Double(input.x), Double(input.y))
         let guitar = (0x49...0x4b).contains(program.msb)
         var out = pair
+        switch program.msb {
+        case 0x51:
+            let bright = high.step(pair)
+            let mono = 0.5 * (bright.x + bright.y)
+            let color = (variation ? bright : .init(repeating: mono)) * amount
+            // Add an asymmetric overtone component above the high pass.
+            let shaped = color / (.init(repeating: 1) + .init(abs(color.x), abs(color.y)))
+            out = pair + (shaped + shaped * shaped * 0.2) * level
+        case 0x53, 0x54:
+            out = dynamics.process(pair, stereo: variation)
+        case 0x55:
+            let center = SIMD2<Double>(repeating: 0.5 * (pair.x + pair.y))
+            out = pair - high.step(low.step(center))
+        default: break
+        }
         if guitar || (program.msb == 0x4c && program[15] == 0) {
             var mono = (pair.x + pair.y) * 0.5
             if guitar {
-                if variation {
+                if program.lsb == 1 {
+                    mono = dynamics.process(pair, stereo: false).x
+                } else if variation {
                     envelope = max(abs(mono), envelope * release)
                     let gate = ((envelope - 0.00001) * 10_000).clamped(0, 1)
                     mono *= gate * gate * (3 - 2 * gate)
@@ -145,9 +199,18 @@ struct XGProcessor {
         if useMid { out = mid.step(out) }
         if useHigh { out = high.step(out) }
         if useCabinet { out = cabinet.step(out) }
+        if moving {
+            let filtered = out
+            out = motion.process(filtered, type: program.msb)
+            if program.msb == 0x4e && variation && program[11] != 0 {
+                let mono = drive.sample((out.x + out.y) * (0.5 * amount), edge: 0) / sqrt(amount)
+                out = SIMD2(repeating: mono)
+            }
+            if !system { out = out * wet + filtered * dry }
+        }
         if guitar && !system { out = out * wet + pair * dry }
         tail -= 1
-        if tail == 0 { clear() }
+        if tail == 0 { clear(restart: false) }
         return .init(Float(out.x), Float(out.y))
     }
 }

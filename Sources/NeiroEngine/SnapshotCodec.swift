@@ -239,7 +239,8 @@ struct SnapshotCodec {
         // The original module record carries the Variation connection and
         // delay taps. Never accept a second conflicting copy of those fields.
         let p = image.variation
-        try require(p.part == 127 && p.lsb == 0 && (p.msb == 0 || (p.active && p.msb == type)))
+        try require(p.part == 127 && (p.active || (p.msb == 0 && p.lsb == 0)))
+        if p.active { try require((p.lsb == 0 ? p.msb : 0) == type) }
         if p.delay {
             var initial = XGProgram()
             initial.select(p.msb, 0)

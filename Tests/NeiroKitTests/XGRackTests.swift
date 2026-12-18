@@ -205,3 +205,86 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
     s.send(edit(2, 3, 59) + edit(2, 4, 77) + edit(2, 2, 140))
     #expect(try s.snapshot() == saved)
 }
+
+@Test func xgDynamicsUseTimeConstantsAndSeparateGateThresholds() throws {
+    let s = try Fixture.synth()
+    func run(_ effect: [UInt8], _ velocity: UInt8 = 127) -> [Float] {
+        s.send(Wire.xgOn + effect + [0xb0, 10, 0, 91, 0, 0x90, 69, velocity])
+        return s.render(frames: 4096)
+    }
+    // 1 ms attack, 10 ms release, -22 dB threshold and a 20:1 ratio.
+    var setup = effect(0, 0x53)
+    for (id, v) in [(1, 0), (2, 0), (3, 105), (4, 7), (5, 127)] { setup += edit(0, id, v) }
+    let fast = run(setup)
+    let slow = run(setup + edit(0, 1, 19))
+    let bypass = run(setup + edit(0, 4, 0))
+    #expect(peak(fast) == peak(fast, channel: 1))
+    #expect(early(fast, from: 3000) < 0.8 * early(bypass, from: 3000))
+    #expect(early(slow, from: 200) > early(fast, from: 200))
+    let stereo = run(effect(2, 0x53))
+    #expect(peak(stereo) > 0.01 && peak(stereo, channel: 1) == 0)
+    let gate = effect(2, 0x54) + edit(2, 3, 97)
+    #expect(peak(run([], 18)) > 0 && peak(run(gate, 18)) == 0)
+    #expect(peak(run(gate)) > 0.1)
+    #expect(peak(run(gate + edit(2, 4, 0))) == 0)
+}
+
+@Test func xgExciterVoiceCancelAndCompressorDistortionRespectBlockAvailability() throws {
+    let s = try Fixture.synth()
+    func play(_ config: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + config + tone)
+        return s.render(frames: 4096)
+    }
+    let original = play([])
+    #expect(play(effect(1, 0x55)).elementsEqual(original))
+    #expect(early(play(effect(2, 0x55)), from: 1000) < early(original, from: 1000))
+    let exciter = effect(0, 0x51)
+    #expect(play(exciter + edit(0, 3, 0)).elementsEqual(original))
+    #expect(!play(exciter).elementsEqual(original))
+    let compound = Wire.xg([2, 1, 0x40, 0x49, 1]) + Wire.xg([2, 1, 0x5b, 0])
+    let full = play(compound)
+    #expect(peak(full) > 0.01)
+    #expect(!play(compound + edit(2, 14, 80)).elementsEqual(full))
+    let saved = try s.snapshot()
+    try s.restore(saved)
+    #expect(try s.snapshot() == saved)
+}
+
+@Test func xgAutoPanUsesThePublishedFrequencyAndAdvancesThroughRests() throws {
+    let s = try Fixture.synth()
+    var setup = Wire.xgOn + effect(0, 0x47)
+    // 53 maps to 2.23 Hz. Its first quarter is 4933 frames at 44 kHz.
+    for (parameter, value) in [(1, 53), (2, 70), (3, 23), (4, 0)] { setup += edit(0, parameter, value) }
+    func after(rests: [Int]) -> [Float] {
+        s.send(setup)
+        for n in rests { _ = s.render(frames: n) }
+        s.send(tone)
+        return s.render(frames: 100)
+    }
+    let quarter = after(rests: [4933])
+    #expect(quarter.elementsEqual(after(rests: [1, 31, 67, 192, 4642])))
+    let later = after(rests: [14798])
+    let ratio = sqrt(Float(127 + 70) / Float(127 - 70))
+    #expect(abs(peak(quarter, channel: 1) / peak(quarter) - ratio) < 0.003)
+    #expect(abs(peak(later) / peak(later, channel: 1) - ratio) < 0.003)
+}
+
+@Test func xgMovingEffectsUseIndependentPhaseAndRemainBoundedAtExtremeSettings() throws {
+    let bank = try Fixture.bank()
+    for rate in [8000, 48000, 384000] {
+        let s = try Synthesizer(soundFont: bank, sampleRate: rate)
+        for type: UInt8 in [0x45, 0x46, 0x47, 0x48, 0x4e] {
+            var setup = Wire.xgOn + effect(2, type) + edit(2, 1, 127) + edit(2, 2, 127)
+            if type != 0x45 { setup += edit(2, 3, 127) }
+            if type == 0x48 { setup += edit(2, 11, 12) + edit(2, 4, 127) + edit(2, 12, 1) }
+            if type == 0x4e { setup += edit(2, 4, 120) }
+            if type == 0x46 { setup += edit(2, 14, 124) }
+            s.send(setup + tone)
+            let a = s.render(frames: 16384)
+            s.send(setup + tone)
+            let b = [64, 1, 16, 3, 791, 132, 15377].flatMap { s.render(frames: $0) }
+            #expect(a.elementsEqual(b))
+            #expect(peak(a) > 0.0001 && a.allSatisfy { $0.isFinite && abs($0) < 20 })
+        }
+    }
+}

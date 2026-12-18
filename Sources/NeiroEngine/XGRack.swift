@@ -13,13 +13,15 @@ struct XGRack {
     private(set) var hasTail = false
 
     init(rate: Double, corners: FilterCorners, primary: Bool, storage: Storage) throws {
-        dsp = try storage.make(3) { XGProcessor(rate, corners) }
+        dsp = try storage.allocate(XGProcessor.self, count: 3)
         // Only the main module accepts XG. A second GS module still
         // borrows its own independent reflection buffer from slot 2.
         lines = try storage.allocate(Variation.self, count: 3)
         for i in 0..<3 {
             let duration = primary ? (i == 2 ? 1.486 : 0.7429) : (i == 2 ? 0.715 : 0)
             (lines + i).initialize(to: try Variation(rate: rate, storage: storage, maximum: duration))
+            let motion = try XGMotion(rate, lines[i].history, storage)
+            (dsp + i).initialize(to: XGProcessor(rate, corners, motion, variation: i == 2))
         }
         parts = try storage.buffer(repeating: Float(0), count: 6 * Mix.blockSize).baseAddress!
         restore(XGPrograms(), VariationSettings())
@@ -69,7 +71,7 @@ struct XGRack {
         for i in 0..<3 {
             let p = dsp[i].program
             let part = i < 2 ? p.part : (v.system ? 127 : v.part)
-            let enabled = p.active || (i == 2 && lines[2].enabled)
+            let enabled = i == 2 ? p.active || lines[2].enabled : p.dedicated
             assigned[i] = enabled ? UInt8(part) : 127
             if assigned[i] < 32 { mask |= 1 << part }
             if dsp[i].hasTail || lines[i].hasTail { hasTail = true }
@@ -154,6 +156,12 @@ struct XGRack {
         }
     }
 
+    func skip(_ frames: Int) {
+        for i in 0..<3 where assigned[i] != 127 || (i == 2 && system) {
+            dsp[i].skip(frames)
+        }
+    }
+
     func clearMix() {
         parts.update(repeating: 0, count: mask.nonzeroBitCount * 2 * Mix.blockSize)
     }
@@ -168,11 +176,9 @@ struct XGRack {
     @inline(__always)
     private func step(_ i: Int, _ x: SIMD2<Float>, system: Bool) -> SIMD2<Float> {
         if i == 2 ? lines[i].enabled : dsp[i].program.delay {
-            var wet = lines[i].wet(x)
-            if dsp[i].program.delay {
-                wet = dsp[i].step(wet, variation: i == 2, system: system)
-            }
-            return system ? wet : lines[i].mixed(x, wet)
+            let filtered = dsp[i].program.delay ? dsp[i].step(x, variation: i == 2, system: system) : x
+            let wet = lines[i].wet(filtered)
+            return system ? wet : lines[i].mixed(filtered, wet)
         }
         let out = dsp[i].step(x, variation: i == 2, system: system)
         return system ? out * 0.5 : out

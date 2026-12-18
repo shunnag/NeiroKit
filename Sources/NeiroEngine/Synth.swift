@@ -123,6 +123,7 @@ struct Synth: BitwiseCopyable {
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
             if silent {
+                if applyXG { modules[0].effects.xg.skip(frames - offset) }
                 if !add {
                     outL.update(repeating: 0, count: (frames - offset) * stride)
                     if stride == 1 { outR.update(repeating: 0, count: frames - offset) }
