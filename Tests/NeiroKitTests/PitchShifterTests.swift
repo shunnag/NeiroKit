@@ -118,3 +118,42 @@ private func amplitude(_ stereo: [Float], hz: Double, rate: Int) -> Double {
         #expect(s.render(frames: rate).allSatisfy { $0 == 0 })
     }
 }
+
+@Test func xgPitchChangeSumsItsInputAndEnsembleDetuneKeepsBothSides() throws {
+    let zones = [
+        Fixture.Zone(generators: Fixture.base + [(17, -500), (53, 0)]),
+        Fixture.Zone(generators: Fixture.base + [(17, 500), (53, 1)]),
+    ]
+    let bank = try Fixture.bank(Fixture.sf2(opposed: true, zones: zones))
+    let s = try Synthesizer(soundFont: bank, sampleRate: 48000)
+    s.send(shifter(7, mode: 6) + dry + [0x90, 69, 100])
+    #expect(peak(s.render(frames: 24000)) < 1e-6)
+
+    s.send(Wire.xgOn + Wire.xg([2, 1, 0x40, 0x57, 0]) + Wire.xg([2, 1, 0x5b, 0]))
+    s.send(Wire.xg([2, 1, 0x42, 0, 64]) + Wire.xg([2, 1, 0x54, 0, 127]))
+    s.send(dry + [0x90, 69, 100])
+    _ = s.render(frames: 12000)
+    let y = s.render(frames: 24000)
+    #expect(peak(y) > 0.01)
+    #expect(abs(frequency(y, rate: 48000) - 440) < 0.2)
+    let residual = stride(from: 0, to: y.count, by: 2).reduce(Float.zero) {
+        max($0, abs(y[$1] + y[$1 + 1]))
+    }
+    #expect(residual < peak(y) * 0.001)
+}
+
+@Test func xgPitchChangeReleasesPairedHeadsWhenFinePitchDiverges() throws {
+    let s = try Synthesizer(soundFont: Fixture.bank(), sampleRate: 48000)
+    s.send(shifter(7, mode: 6) + dry + [0x90, 69, 100])
+    _ = s.render(frames: 12000)
+    let y = s.render(frames: 24000)
+    #expect(peak(y) > 0.01)
+    #expect(abs(frequency(y, rate: 48000) - 659.255) < 0.2)
+    #expect(abs(frequency(Array(y.dropFirst()), rate: 48000) - 659.255) < 0.2)
+    // Move just the right fine pitch by 50 cents during a sustained note.
+    s.send(Wire.xg([2, 1, 0x48, 0, 114]))
+    _ = s.render(frames: 12000)
+    let z = s.render(frames: 24000)
+    #expect(abs(frequency(z, rate: 48000) - 659.255) < 0.2)
+    #expect(abs(frequency(Array(z.dropFirst()), rate: 48000) - 678.572) < 0.2)
+}

@@ -39,6 +39,7 @@ func xgDelayMS(_ n: Int) -> Double {
 struct XGMotion {
     private var phase = Phase(), second = Phase(), offset: UInt64 = 0
     private var offsetL = PitchAlignment(), offsetR = PitchAlignment()
+    private var sharedPitch = false
     private var lPan = SIMD2<Double>.zero, rPan = SIMD2<Double>.zero
     private var base = SIMD2<Double>.zero, reversed = false
     let curves: XGCurves
@@ -71,6 +72,7 @@ struct XGMotion {
         if restart { phase.position = 0; second.position = 0 }
         offsetL = PitchAlignment()
         offsetR = PitchAlignment()
+        sharedPitch = !stereo && phase.increment == second.increment && phase.position == second.position
         pos = 0
         filled = 0
         tail = 0
@@ -112,6 +114,11 @@ struct XGMotion {
                                : SIMD2(coarse + Double(p[3] - 64), coarse + Double(p[4] - 64))
             phase.increment = shiftIncrement(cents.x)
             second.increment = shiftIncrement(cents.y)
+            // MU100 Pitch Change sums both inputs before its two heads.
+            // Reuse the result only with identical histories and clocks.
+            // Ensemble Detune has separate left and right input paths.
+            sharedPitch = !detune && (filled == 0 || sharedPitch) &&
+                phase.increment == second.increment && phase.position == second.position
             stereo = detune
             reversed = p.lsb == 1
         case 0x58:
@@ -205,10 +212,17 @@ struct XGMotion {
         let source = pair + loop * feedback
         push(source)
         let left = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 0)
-        let right = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 1)
         offsetL.update(phase, width, base.x, rate, left)
-        offsetR.update(second, width, base.y, rate, right)
-        let out = SIMD2(shift(phase, 0, offsetL), shift(second, 1, offsetR))
+        let a = shift(phase, 0, offsetL)
+        let out: SIMD2<Double>
+        if sharedPitch {
+            offsetR = offsetL
+            out = .init(repeating: a)
+        } else {
+            let right = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 1)
+            offsetR.update(second, width, base.y, rate, right)
+            out = SIMD2(a, shift(second, 1, offsetR))
+        }
         move(source != .zero, max(base.x, base.y) + width + PitchAlignment.tail(rate))
         advance(1)
         if ensemble { return out }
