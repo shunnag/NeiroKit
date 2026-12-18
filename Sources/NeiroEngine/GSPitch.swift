@@ -11,6 +11,7 @@ struct GSPitch {
     private var panA = Pair.zero, panB = Pair.zero, delay = Pair.zero
     private var width = 1.0, wet = 0.0, feedback = 0.0, last = 0.0
     private var dual = false
+    private var offsetA = PitchAlignment(), offsetB = PitchAlignment()
 
     init(_ rate: Double, _ history: UnsafeMutableBufferPointer<SIMD2<Float>>) {
         self.rate = rate
@@ -19,6 +20,8 @@ struct GSPitch {
 
     mutating func clear() {
         line.clear()
+        offsetA = PitchAlignment()
+        offsetB = PitchAlignment()
         last = 0
     }
 
@@ -53,7 +56,7 @@ struct GSPitch {
             panA = pan(p[8])
             feedback = gsFeedback(p[5])
         }
-        line.setSpan(max(delay.x, delay.y) + width)
+        line.setSpan(max(delay.x, delay.y) + width + PitchAlignment.tail(rate))
     }
 
     mutating func advance(_ frames: Int) {
@@ -61,22 +64,28 @@ struct GSPitch {
         if dual { b.advance(frames) }
     }
 
-    private func read(_ head: Phase, _ pre: Double) -> Double {
+    @inline(__always)
+    private func read(_ head: Phase, _ pre: Double, _ offset: PitchAlignment) -> Double {
         if head.increment == 0 { return line.tap(pre, 0) }
         let x = Double(head.position) / Phase.cycle
         let weight = 0.5 - 0.5 * head.sine(1 << 62)
         let y = x < 0.5 ? x + 0.5 : x - 0.5
-        let u = line.tap(pre + width * x, 0)
-        let v = line.tap(pre + width * y, 0)
+        let u = line.tap(pre + width * x + offset.first, 0)
+        let v = line.tap(pre + width * y + offset.second, 0)
         return v.addingProduct(weight, u - v)
     }
 
     mutating func process(_ pair: Pair) -> Pair {
         let mono = (pair.x + pair.y) * 0.5
-        line.push(Pair(mono + last * feedback, 0))
-        last = read(a, delay.x)
+        let sample = mono + last * feedback
+        line.push(Pair(sample, 0))
+        offsetA.update(a, width, delay.x, rate, line.pitchHistory)
+        last = read(a, delay.x, offsetA)
         var shifted = panA * last
-        if dual { shifted += panB * read(b, delay.y) }
+        if dual {
+            offsetB.update(b, width, delay.y, rate, line.pitchHistory)
+            shifted += panB * read(b, delay.y, offsetB)
+        }
         advance(1)
         line.step()
         return pair * (1 - wet) + shifted * wet

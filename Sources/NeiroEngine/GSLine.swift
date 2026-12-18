@@ -15,6 +15,10 @@ struct GSLine {
 
     var drained: Bool { remaining == 0 }
 
+    var pitchHistory: PitchHistory {
+        PitchHistory(samples: buffer, position: position, available: filled, channel: 0)
+    }
+
     mutating func clear() {
         position = 0
         filled = 0

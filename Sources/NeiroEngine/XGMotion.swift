@@ -38,6 +38,7 @@ func xgDelayMS(_ n: Int) -> Double {
 // time in this slot. A program change invalidates it in constant time.
 struct XGMotion {
     private var phase = Phase(), second = Phase(), offset: UInt64 = 0
+    private var offsetL = PitchAlignment(), offsetR = PitchAlignment()
     private var lPan = SIMD2<Double>.zero, rPan = SIMD2<Double>.zero
     private var base = SIMD2<Double>.zero, reversed = false
     let curves: XGCurves
@@ -68,6 +69,8 @@ struct XGMotion {
 
     mutating func clear(restart: Bool) {
         if restart { phase.position = 0; second.position = 0 }
+        offsetL = PitchAlignment()
+        offsetR = PitchAlignment()
         pos = 0
         filled = 0
         tail = 0
@@ -188,20 +191,25 @@ struct XGMotion {
 
     // Hann windows on two heads half a cycle apart add to unity. The tap
     // speed follows the requested pitch ratio, including negative shifts.
-    private func shift(_ head: Phase, _ ch: Int) -> Double {
+    @inline(__always)
+    private func shift(_ head: Phase, _ ch: Int, _ align: PitchAlignment) -> Double {
         if head.increment == 0 { return tap(base[ch], ch) }
         let t = Double(head.position) / Phase.cycle
         let weight = 0.5 - 0.5 * head.sine(1 << 62)
-        let a = tap(base[ch] + width * t, ch)
-        let b = tap(base[ch] + width * (t < 0.5 ? t + 0.5 : t - 0.5), ch)
+        let a = tap(base[ch] + width * t + align.first, ch)
+        let b = tap(base[ch] + width * (t < 0.5 ? t + 0.5 : t - 0.5) + align.second, ch)
         return b.addingProduct(weight, a - b)
     }
 
     private mutating func detune(_ pair: SIMD2<Double>, ensemble: Bool) -> SIMD2<Double> {
         let source = pair + loop * feedback
         push(source)
-        let out = SIMD2(shift(phase, 0), shift(second, 1))
-        move(source != .zero, max(base.x, base.y) + width)
+        let left = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 0)
+        let right = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 1)
+        offsetL.update(phase, width, base.x, rate, left)
+        offsetR.update(second, width, base.y, rate, right)
+        let out = SIMD2(shift(phase, 0, offsetL), shift(second, 1, offsetR))
+        move(source != .zero, max(base.x, base.y) + width + PitchAlignment.tail(rate))
         advance(1)
         if ensemble { return out }
         loop = reversed ? SIMD2(out.y, out.x) : out
