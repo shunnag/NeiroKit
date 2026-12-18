@@ -31,7 +31,12 @@ extension Synth {
             voices.slots[i].region = nil
         }
         voices.trim()
-        for i in (start / 8)..<(end / 8) { sharedDrums[i].reset(gm: profile == Profile.gm, xg: profile == Profile.xg) }
+        for i in (start / 8)..<(end / 8) {
+            // Before the first program change both shared sets receive
+            // DT1 edits against the standard kit, even with no listeners.
+            sharedDrums[i].reset(gm: profile == Profile.gm, xg: profile == Profile.xg,
+                                 gs: GSDrumGroups.layout(profile))
+        }
         for i in start..<end {
             var ch = Channel()
             ch.mapZero = keepDefaults ? channels[i].mapZero :
@@ -165,8 +170,12 @@ extension Synth {
             // Simply attaching a part must keep prior edits intact.
             let sharedChange = profile == Profile.xg && ch.rhythm >= 2 && programChange
             let different = kit.pointee.preset != ch.preset || kit.pointee.tone.percussion != address.percussion
-            if sharedChange || (different && kit.pointee.preset != nil) {
-                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg)
+            let previous = kit.pointee.tone.request
+            let groups = GSDrumGroups.layout(address.request.map, address.request.program)
+            let prior = kit.pointee.preset == nil ? GSDrumGroups.layout(profile) :
+                GSDrumGroups.layout(previous.map, previous.program)
+            if sharedChange || groups != prior || (different && kit.pointee.preset != nil) {
+                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg, gs: groups)
                 if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
             }
             kit.pointee.preset = ch.preset

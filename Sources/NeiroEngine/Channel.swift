@@ -78,9 +78,10 @@ struct DrumSetup {
         return settings
     }
 
-    mutating func resetKeys(gm: Bool = false, xg: Bool = false) {
+    mutating func resetKeys(gm: Bool = false, xg: Bool = false, gs: GSDrumGroups = .none) {
         receiveOff = 0
         keys.update(repeating: DrumKey(), count: 128)
+        gs.apply(keys)
         // GM Level 1 Developer Guidelines, mutually-exclusive percussion.
         // XG uses the same first two groups. Each setup is independent,
         // including when a SoundFont has no SF2 exclusiveClass.
@@ -99,8 +100,8 @@ struct DrumSetup {
         }
     }
 
-    mutating func reset(gm: Bool = false, xg: Bool = false) {
-        resetKeys(gm: gm, xg: xg)
+    mutating func reset(gm: Bool = false, xg: Bool = false, gs: GSDrumGroups = .none) {
+        resetKeys(gm: gm, xg: xg, gs: gs)
         preset = nil
         tone = ToneAddress()
     }
