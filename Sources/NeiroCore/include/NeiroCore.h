@@ -240,7 +240,7 @@ void neiro_live_free(NeiroLive *live);
  * On overflow pending notes are silenced to avoid a lost Note Off. */
 int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,
                     uint8_t data2, uint64_t host_time) NEIRO_REALTIME;
-/* One complete F0 ... F7 message (1..1024 seven-bit payload bytes).
+/* One complete F0 ... F7 message (1..2048 seven-bit payload bytes).
  * Copied synchronously. Uses one queue entry per six payload bytes, all
  * or none. Returns 0 for a fixed preset, invalid framing or overflow. */
 int neiro_live_send_sysex(NeiroLive *live, unsigned port, const uint8_t *bytes,

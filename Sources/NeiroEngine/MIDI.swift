@@ -187,6 +187,7 @@ extension Synth {
             return
         }
         if s.pointee.exclusive {
+            if s.pointee.overflow { return }
             if s.pointee.length < MIDIStream.capacity {
                 s.pointee.sysex[s.pointee.length] = byte
                 s.pointee.length += 1

@@ -354,3 +354,55 @@ private func replaceChecksum(_ data: inout Data) {
         #expect(try s.snapshot() == saved)
     }
 }
+
+@Test func snapshotPreservesLongSysExOnBothPortsAndDiscardsAnOverflow() throws {
+    let a = try makeStateSynth(.xg)
+    let b = try makeStateSynth()
+    let initial = try a.snapshot()
+    let prefix = initial.count + 38
+    let first = [UInt8](repeating: 0x53, count: 1024)
+    a.send([0xf0] + first)
+    #expect(try a.snapshot().count == initial.count)
+    a.send([UInt8](repeating: 0x2a, count: 1396 - 1024))
+    a.send([0xf0] + first + first, port: .b)
+    let both = try a.snapshot()
+    #expect(both.count == prefix + 4 + 2048)
+    #expect(both[prefix] == 2)
+    #expect(both[prefix + 4] == 0x2a && both.last == 0x53)
+    try b.restore(both)
+    #expect(try b.snapshot() == both)
+    for item in [a, b] {
+        item.send(0xf7)
+        item.send([0x1a, 0x2a], port: .b)
+    }
+    // Once in overflow no data survives, including on a v1 round trip.
+    let discarded = try a.snapshot()
+    #expect(discarded.count == initial.count)
+    #expect(try b.snapshot() == discarded)
+    try b.restore(discarded)
+    b.send(first, port: .b)
+    #expect(try b.snapshot() == discarded)
+    b.send(0xf7, port: .b)
+    #expect(try b.snapshot() == initial)
+
+    a.send(0xf7, port: .b)
+    a.send(Wire.xg([2, 0x40, 9, 72]))
+    a.send([0xf0] + first + [1], port: .b)
+    let equalized = try a.snapshot()
+    #expect(equalized[prefix] == 3 && equalized.count == both.count + 29)
+    try b.restore(equalized)
+    #expect(try b.snapshot() == equalized)
+
+    // Bad mask, high bit, nonzero padding and a v1 length with no tail.
+    for (offset, byte): (Int, UInt8) in [(prefix, 0), (prefix + 4, 128), (prefix + 4 + 372, 1)] {
+        var corrupt = both
+        corrupt[offset] = byte
+        replaceChecksum(&corrupt)
+        #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(corrupt) }
+    }
+    var missing = initial
+    missing[333..<(333 + 1031)] = both[333..<(333 + 1031)]
+    replaceChecksum(&missing)
+    #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(missing) }
+    #expect(try b.snapshot() == equalized)
+}

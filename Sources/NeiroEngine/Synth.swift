@@ -6,7 +6,7 @@ struct MIDIStream {
     var pending = false, exclusive = false, overflow = false
     var length = 0
     let sysex: UnsafeMutablePointer<UInt8>
-    static let capacity = 1024
+    static let capacity = 2048
 
     mutating func reset() { self = MIDIStream(sysex: sysex) }
 }

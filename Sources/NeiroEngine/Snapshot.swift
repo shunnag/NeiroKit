@@ -22,7 +22,7 @@ private extension MIDIStream {
         let destination = sysex
         self = MIDIStream(running: source.running, first: source.pending ? source.first : 0,
                           pending: source.pending, exclusive: source.exclusive, overflow: source.overflow,
-                          length: source.length, sysex: destination)
+                          length: source.overflow ? SnapshotCodec.streamPrefix : source.length, sysex: destination)
         // Never persist bytes from a completed or discarded message.
         let count = overflow ? 0 : length
         destination.update(from: source.sysex, count: count)
@@ -72,7 +72,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask: UInt32 = eq == EQSettings() ? 0 : SnapshotCodec.equalizer
+            var mask = SnapshotCodec.sections(eq, streams)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -80,6 +80,10 @@ private struct Snapshot {
                 try codec.require(!dual && eq.hasXG != eq.hasGS)
                 try codec.require(eq.hasXG ? profile == Profile.xg : Profile.canUseGSEQ(profile))
             }
+            if mask & SnapshotCodec.longSysEx != 0 {
+                for i in 0..<2 { try codec.streamTail(&streams[i]) }
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -88,6 +92,8 @@ private struct Snapshot {
                     (profile == Profile.xg && Snapshot.usesVL(channels)))))
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
+        } else {
+            try codec.require(SnapshotCodec.sections(eq, streams) == 0)
         }
         try codec.require(codec.position == codec.size)
     }
@@ -193,7 +199,8 @@ private struct Snapshot {
 public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let module = Instrument(handle).pointee.modules
-    if module[0].effects.eq.settings != EQSettings() { return SnapshotCodec.bytes(SnapshotCodec.equalizer) }
+    let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams)
+    if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {
         return SnapshotCodec.extendedSize

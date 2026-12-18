@@ -71,7 +71,7 @@ public final class LiveInstrument: @unchecked Sendable {
     }
 
     /// Submit one F0 ... F7 message, including its framing. Payloads of
-    /// 1...1024 seven-bit bytes are copied before this call returns.
+    /// 1...2048 seven-bit bytes are copied before this call returns.
     /// Fixed-preset instruments reject SysEx. True indicates admission,
     /// even for a device address or parameter the synth will ignore.
     @discardableResult

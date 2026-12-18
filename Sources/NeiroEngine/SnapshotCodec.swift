@@ -6,7 +6,8 @@ import NeiroCore
 enum SnapshotError: Error { case invalid }
 
 struct SnapshotCodec {
-    static let headerSize = 16, moduleSize = 156, streamSize = 1031, channelSize = 344
+    static let streamPrefix = 1024
+    static let headerSize = 16, moduleSize = 156, streamSize = 7 + streamPrefix, channelSize = 344
     static let drumSize = 11 + 128 * 16
     static let legacySize = headerSize + 5 + 2 * (moduleSize + streamSize) + 32 * channelSize + 36 * drumSize
     static let extendedSize = legacySize + 4 + 2 + 32
@@ -17,12 +18,20 @@ struct SnapshotCodec {
     // a presence mask followed by its fields in bit order. Refuse unknown
     // bits, unsupported combinations and inconsistent lengths on restore.
     static let equalizer: UInt32 = 1
-    static let supported = equalizer
+    static let longSysEx: UInt32 = 2
+    static let supported = equalizer | longSysEx
+
+    static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>) -> UInt32 {
+        var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
+        for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
+        return mask
+    }
 
     static func bytes(_ mask: UInt32) -> Int {
         if mask == 0 { return extendedSize }
         var n = extendedSize + 4
         if mask & equalizer != 0 { n += 4 + 4 + 21 }
+        if mask & longSysEx != 0 { n += 2 * (MIDIStream.capacity - streamPrefix) }
         return n
     }
 
@@ -223,9 +232,17 @@ struct SnapshotCodec {
         try require(!s.pending || (s.running != 0 && s.running & 0xe0 != 0xc0))
         try require(s.pending || s.first == 0)
         try require(s.length == 0 || s.exclusive)
-        try require(!s.overflow || s.length == MIDIStream.capacity)
-        for i in 0..<MIDIStream.capacity { try byte(&s.sysex[i], 0, i < s.length ? 127 : 0) }
+        // Discarded messages use the original overflow marker. Restoring
+        // an older snapshot must keep discarding until the next status.
+        try require(!s.overflow || s.length == Self.streamPrefix)
+        for i in 0..<Self.streamPrefix { try byte(&s.sysex[i], 0, i < s.length ? 127 : 0) }
         try require(position - start == Self.streamSize)
+    }
+
+    mutating func streamTail(_ s: inout MIDIStream) throws {
+        for i in Self.streamPrefix..<MIDIStream.capacity {
+            try byte(&s.sysex[i], 0, i < s.length ? 127 : 0)
+        }
     }
 
     private mutating func tone(_ address: inout ToneAddress) throws {

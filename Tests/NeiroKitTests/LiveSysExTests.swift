@@ -74,7 +74,7 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
     #expect(fixed.send(0x90, 69, 120))
     #expect(peak(pcm(fixed)) > 0)
     for bad: [UInt8] in [[], [0xf0, 0xf7], [0xf0, 7, 0x80, 0xf7], [0xf0, 7], [7, 1, 0xf7],
-                         [0xf0] + Array(repeating: 1, count: 1025) + [0xf7]] {
+                         [0xf0] + Array(repeating: 1, count: 2049) + [0xf7]] {
         #expect(!voice.sendSystemExclusive(bad))
     }
     #expect(neiro_live_send_sysex(nil, 0, nil, 0, 0) == 0)
@@ -83,15 +83,15 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
 
 @Test func liveSysExQueueAdmissionIsAtomicAcrossAWrap() throws {
     let live = try configured()
-    let large = [UInt8(0xf0)] + Array(repeating: UInt8(0x7d), count: 1024) + [0xf7]
+    let large = [UInt8(0xf0)] + Array(repeating: UInt8(0x7d), count: 2048) + [0xf7]
     for _ in 0..<955 { try #require(live.send(0xb0, 1, 0)) }
     _ = pcm(live)
     // An exact fit, across the end of the physical ring.
-    for _ in 0..<852 { try #require(live.send(0xb0, 1, 0)) }
+    for _ in 0..<681 { try #require(live.send(0xb0, 1, 0)) }
     #expect(live.sendSystemExclusive(large))
     #expect(live.send(0x90, 69, 120))
     #expect(peak(pcm(live)) > 0)
-    for _ in 0..<854 { try #require(live.send(0xb0, 1, 0)) }
+    for _ in 0..<683 { try #require(live.send(0xb0, 1, 0)) }
     #expect(!live.sendSystemExclusive(large))
     #expect(live.overruns == 1)
     #expect(peak(pcm(live)) == 0)
@@ -141,7 +141,7 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
 @Test func umpSysEx7BoundsLongSequencesAndRecoversOnANewStart() throws {
     let live = try configured()
     packet(start, live)
-    for _ in 0..<171 { packet([0x30260000, 0], live) }
+    for _ in 0..<342 { packet([0x30260000, 0], live) }
     packet(end, live)
     #expect(live.send(0x90, 69, 127))
     #expect(peak(pcm(live)) > 0)
