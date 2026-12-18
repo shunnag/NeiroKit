@@ -92,8 +92,8 @@ struct Voice {
         // Preserve the default route order, including rounding at each sum.
         apply(.velocity, to: &g)
         apply(.cutoff, to: &g)
-        apply(.pressure, to: &g)
-        apply(.wheel, to: &g)
+        if !ch.xgPart { apply(.pressure, to: &g) }
+        if ch.xgControls.defaultWheel { apply(.wheel, to: &g) }
         apply(.volume, to: &g)
         apply(.pan, to: &g)
         apply(.expression, to: &g)
@@ -143,7 +143,8 @@ struct Voice {
             tune(ch, layer, layer.pointee.gen[.scaleTuning], layer.pointee.gen[.coarseTune], fine)
         }
         if fields & ControlChanges.vibrato != 0 {
-            let depth = applying(.pressure, to: layer.pointee.gen[.vibLFOPitch], mask, ch)
+            let base = layer.pointee.gen[.vibLFOPitch]
+            let depth = ch.xgPart ? base : applying(.pressure, to: base, mask, ch)
             pitchVibrato = applying(.wheel, to: depth, mask, ch).plusProduct(Float(ch[.vibratoDepth]), 2)
         }
         if fields & ControlChanges.level != 0 {
@@ -157,14 +158,16 @@ struct Voice {
         let layer = region!
         // Refresh the control clock at the exact frame of each event.
         dirtied = true
-        if !initial && fields != ControlChanges.all && layer.pointee.modulators.isEmpty {
+        if !initial && fields != ControlChanges.all && !ch.xgControls.changed && layer.pointee.modulators.isEmpty {
             change(ch, layer, fields)
             return
         }
         var g = generators(layer, ch)
+        let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g) : 1
         tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
         pitchVibrato = g[.vibLFOPitch].plusProduct(Float(ch[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
+        gain *= amplitude
         g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(ch[.brightness] + Int(drumKey.cutoff)), 100)
         g[.filterQ] = g[.filterQ].plusProduct(Float(ch[.resonance] + Int(drumKey.resonance)), 2)
         if ch.cc[67] >= 64 { g[.filterCutoff] -= 1200 }

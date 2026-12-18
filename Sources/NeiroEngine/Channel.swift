@@ -87,6 +87,8 @@ struct MIDIValues {
 struct Channel {
     var cc = MIDIValues(), pressure = MIDIValues()
     var receive = Switches()
+    var xgControls = XGControls()
+    var xgPart = false
     var input = 0, aftertouch = 0
     var selection = NeiroSelection()
     var tone = ToneAddress(), kitTone = ToneAddress()

@@ -304,6 +304,8 @@ extension Synth {
         case 0x14: ch.pointee.cc[94] = value
         case 0x15...0x1c: ch.pointee.modify[low - 0x15] = Int8(value - 64)
         case 0x23: if (40...88).contains(value) { ch.pointee.bendSemitones = value - 64 }
+        case 0x1d...0x22, 0x24...0x28, 0x4d...0x66:
+            ch.pointee.xgControls.set(XGControls.index(low), value)
         case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
         case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
         case 0x67: if value <= 1 { ch.pointee.cc[65] = value * 127 }; return

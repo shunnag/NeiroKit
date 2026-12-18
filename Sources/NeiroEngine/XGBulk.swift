@@ -49,7 +49,7 @@ extension Synth {
         case (8, 0...31, 0, 0x29):
             guard data[4] < 32 || data[4] == 127, data[5] <= 1, data[6] <= 2, data[7] <= 5,
                   (40...88).contains(data[8]), data[9] <= 15, data[10] <= 15,
-                  (40...88).contains(data[0x23]) else { return }
+                  (40...88).contains(data[0x1d]), (40...88).contains(data[0x23]) else { return }
             // Select once, with the requested part mode already in effect.
             // A separate mode change would overwrite the bank and program.
             channels[mid].rhythm = data[7]
@@ -60,6 +60,9 @@ extension Synth {
             update(mid)
         case (8, 0...31, 0x30, 0x3f):
             for i in 0...16 where data[i] > 1 { return }
+            for address in 0x4d...0x66 {
+                guard XGControls.valid(XGControls.index(address), data[address - low]) else { return }
+            }
             guard data[0x67 - 0x30] <= 1 else { return }
             for i in 0..<count { xgPart(mid, i + low, data[i], refresh: false) }
             update(mid)

@@ -20,12 +20,15 @@ struct SnapshotCodec {
     static let equalizer: UInt32 = 1
     static let longSysEx: UInt32 = 2
     static let xgEffects: UInt32 = 4
-    static let supported = equalizer | longSysEx | xgEffects
+    static let controls: UInt32 = 8
+    static let supported = equalizer | longSysEx | xgEffects | controls
 
-    static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms) -> UInt32 {
+    static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
+                         _ channels: UnsafeMutablePointer<Channel>) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
+        for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
         return mask
     }
 
@@ -35,6 +38,7 @@ struct SnapshotCodec {
         if mask & equalizer != 0 { n += 4 + 4 + 21 }
         if mask & longSysEx != 0 { n += 2 * (MIDIStream.capacity - streamPrefix) }
         if mask & xgEffects != 0 { n += 3 * (3 + 5 + 16 * 2) }
+        if mask & controls != 0 { n += 32 * (XGControls.size - 1) }
         return n
     }
 
@@ -223,6 +227,15 @@ struct SnapshotCodec {
         try number(&v.feedback.y, -0.95, 0.95)
     }
 
+    mutating func xgControls(_ paths: inout XGControls) throws {
+        for i in 0..<XGControls.size where i != 6 {
+            var value = Int(paths.data[i])
+            try byte(&value)
+            try require(XGControls.valid(i, value))
+            if input != nil { paths.set(i, value) }
+        }
+    }
+
     private mutating func xgProgram(_ p: inout XGProgram) throws {
         try byte(&p.msb)
         try byte(&p.lsb)
@@ -299,6 +312,7 @@ struct SnapshotCodec {
     // Drum ID 0 means melodic, 1 a private kit, 2..5 shared setups.
     mutating func channel(_ ch: inout Channel, _ drum: inout UInt8, _ profile: Int) throws {
         let start = position
+        ch.xgPart = profile == Profile.xg
         for i in 0..<128 { try byte(&ch.cc[i]) }
         for i in 0..<128 { try byte(&ch.pressure[i]) }
         try uint32(&ch.receive.mask)

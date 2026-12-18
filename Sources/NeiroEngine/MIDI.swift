@@ -49,6 +49,15 @@ extension Synth {
         let old = ch.pointee.cc[cc]
         ch.pointee.cc[cc] = value
         let slots = voices.slots
+        // Bank, data-entry and portamento controllers can also be the
+        // source of AC1/AC2. Their usual paths do not refresh held notes.
+        if ch.pointee.xgControls.changed &&
+            (cc == ch.pointee.xgControls.ac1 || cc == ch.pointee.xgControls.ac2) {
+            switch cc {
+            case 0, 5, 6, 32, 38, 65, 84: update(part, changes)
+            default: break
+            }
+        }
         switch cc {
         case 0, 32: return // Latched by the next Program Change.
         case 1: return update(part, changes, ControlChanges.vibrato)

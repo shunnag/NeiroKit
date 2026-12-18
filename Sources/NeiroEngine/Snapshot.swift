@@ -73,7 +73,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams, programs)
+            var mask = SnapshotCodec.sections(eq, streams, programs, channels)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -88,7 +88,11 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 try codec.xgPrograms(&programs, modules[0].variation.type)
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs))
+            if mask & SnapshotCodec.controls != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<32 { try codec.xgControls(&channels[i].xgControls) }
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, channels))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -98,7 +102,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams, programs) == 0)
+            try codec.require(SnapshotCodec.sections(eq, streams, programs, channels) == 0)
         }
         try codec.require(codec.position == codec.size)
     }
@@ -206,7 +210,7 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let module = Instrument(handle).pointee.modules
     let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams,
-                                      module[0].effects.xg.programs)
+                                      module[0].effects.xg.programs, Instrument(handle).pointee.channels)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {
