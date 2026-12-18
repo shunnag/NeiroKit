@@ -122,7 +122,11 @@ if [[ $compare == yes ]]; then
         tag=${revision:0:12}
         echo "# Reference commit $revision"
     fi
-    git archive "$revision" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
+    # bsdtar may stop at the end marker while git is still writing
+    # padding. With pipefail that can report SIGPIPE on a valid archive.
+    git archive --format=tar --output="$work/reference.tar" "$revision" \
+        Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh
+    tar -xf "$work/reference.tar" -C "$work"
 fi
 if [[ -z $bank ]]; then
     swift build -c release --product neiro >&2
