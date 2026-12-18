@@ -180,18 +180,26 @@ struct Filter {
 
 struct LFO {
     var speed = 0.0
+    var origin = 0.25
     var delayFrames: UInt64 = 0
 
-    mutating func setup(_ rate: Double, _ delay: Float, _ frequency: Float) {
+    mutating func setup(_ rate: Double, _ delay: Float, _ frequency: Float, _ hzOffset: Float, _ age: UInt64) {
         delayFrames = UInt64(timeFrames(rate, delay))
         let ratio = frequency == 0 ? 1 : exp2(Double(frequency.clamped(-16_000, 4500)) / 1200)
-        speed = 8.1757989156 * ratio / rate
+        let next = max(0, 8.1757989156 * ratio + Double(hzOffset)) / rate
+        if age > delayFrames && speed != next {
+            // A rate edit must not jump to the new frequency's phase as
+            // if it had been running since the beginning of the note.
+            let phase = origin.plusProduct(Double(age - delayFrames), speed - next)
+            origin = phase - floor(phase)
+        }
+        speed = next
     }
 
     @inline(__always)
     func value(_ frame: UInt64) -> Float {
         if frame <= delayFrames { return 0 }
-        let cycle = 0.25.plusProduct(Double(frame - delayFrames), speed)
+        let cycle = origin.plusProduct(Double(frame - delayFrames), speed)
         return Float(1.0.plusProduct(-4, abs(cycle - floor(cycle) - 0.5)))
     }
 }

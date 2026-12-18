@@ -36,6 +36,7 @@ extension Synth {
                 (preferred == Profile.map55 ? 1 : preferred == Profile.sc88 ? 2 : 3)
             ch.input = i
             ch.xgPart = profile == Profile.xg
+            ch.gsPart = Profile.isGS(profile)
             ch.rhythm = i % 16 == 9 ? 1 : 0
             if profile == Profile.gm {
                 ch.receive[.bankSelect] = false

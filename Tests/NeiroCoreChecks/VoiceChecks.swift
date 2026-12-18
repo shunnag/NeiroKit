@@ -49,6 +49,15 @@ enum VoiceChecks {
         let storage = Storage()
         defer { withExtendedLifetime(storage) {} }
         allocation(tone, storage)
+        // Rate edits on a held key must preserve the oscillator phase.
+        var oscillator = LFO()
+        oscillator.setup(48_000, -32_768, 0, 0, 0)
+        for i in 1...128 {
+            let frame = UInt64(i * 1579)
+            let previous = oscillator.value(frame)
+            oscillator.setup(48_000, -32_768, 0, Float((i * 3) % 21 - 10), frame)
+            precondition(abs(oscillator.value(frame) - previous) < 0.000001)
+        }
         let output = try! storage.allocate(Float.self, count: 64)
         let scratch = try! storage.allocate(Float.self, count: 96)
         let layer = try! storage.make(1) { first }
@@ -59,7 +68,7 @@ enum VoiceChecks {
         let custom = try! storage.copy([route])
         var verified = 0
         for rate: Double in [8_000, 44_100, 48_000, 96_000] {
-            for variant in 0..<64 {
+            for variant in 0..<192 {
                 var r = first
                 r.pcm = variant & 1 == 0 ? nil : UnsafePointer(decoded)
                 r.gen[.modes] = variant & 2 == 0 ? 1 : 3
@@ -81,8 +90,18 @@ enum VoiceChecks {
                 if variant & 32 != 0 { r.modulators = custom }
                 layer.pointee = r
                 var channel = Channel()
+                channel.gsPart = variant >= 64
+                if variant >= 128 {
+                    // Keep default routes in the middle 64 combinations.
+                    // In the last 64, make both oscillators affect the mix.
+                    for address in [3, 4, 5, 6, 7, 8, 9, 10, 13, 22, 24] {
+                        channel.gsControls[address] = 73
+                    }
+                    channel.gsControls.refresh()
+                }
                 var voice = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
-                let key = 35 + variant
+                // Repeat the same playable range for each controller map.
+                let key = 35 + (variant & 63)
                 voice.start(channel, tone: tone, layer: layer, part: 0, key: key, sampleKey: key,
                             velocity: 127, serial: 1, rate: rate)
                 var scalar = voice

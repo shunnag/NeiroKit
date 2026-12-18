@@ -103,6 +103,11 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 for i in 0..<4 { try codec.xgDrumOff(&shared[i]) }
             }
+            if mask & SnapshotCodec.gsControls != 0 {
+                for i in 0..<32 {
+                    try codec.gsControls(&channels[i].gsControls, modules[dual ? i / 16 : 0].profile)
+                }
+            }
             try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)

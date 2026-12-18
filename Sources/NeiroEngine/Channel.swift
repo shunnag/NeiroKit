@@ -127,6 +127,14 @@ struct Channel {
     var receive = Switches()
     var xgControls = XGControls()
     var xgPart = false
+    var gsControls = GSControls()
+    var gsPart = false
+    var usesGS: Bool { gsPart || gsControls.changed }
+    var hasPartControls: Bool { xgControls.changed || gsControls.changed }
+    func assignable(_ cc: Int) -> Bool {
+        (xgControls.changed && (cc == xgControls.ac1 || cc == xgControls.ac2)) ||
+        (gsControls.changed && (cc == gsControls.firstCC || cc == gsControls.secondCC))
+    }
     var input = 0, aftertouch = 0
     var selection = NeiroSelection()
     var tone = ToneAddress(), kitTone = ToneAddress()

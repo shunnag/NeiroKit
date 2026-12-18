@@ -34,6 +34,8 @@ struct Voice {
     let attenuation: UnsafePointer<Float>
     var filter = Filter()
     var vibrato = LFO(), lfo = LFO()
+    var gsWave = GSWave()
+    var controlLevel: Float = 1
 
     // SF2 2.04 generator 26. A modulation attack is convex in
     // cents/centibels. Interpolate the complement of the precomputed
@@ -103,6 +105,7 @@ struct Voice {
         case .pan: value = source(m.source, ch) * 0.5
         default: value = source(m.source, ch) * source(m.amountSource, ch)
         }
+        if route == .wheel && ch.usesGS { return input.plusProduct(value, 10) }
         return input.plusProduct(value, Float(m.amount))
     }
 
@@ -117,8 +120,8 @@ struct Voice {
         // Preserve the default route order, including rounding at each sum.
         apply(.velocity, to: &g)
         apply(.cutoff, to: &g)
-        if !ch.xgPart { apply(.pressure, to: &g) }
-        if ch.xgControls.defaultWheel { apply(.wheel, to: &g) }
+        if !ch.xgPart && !ch.usesGS { apply(.pressure, to: &g) }
+        if ch.xgControls.defaultWheel && ch.gsControls[4] == 10 { apply(.wheel, to: &g) }
         apply(.volume, to: &g)
         apply(.pan, to: &g)
         apply(.expression, to: &g)
@@ -169,7 +172,7 @@ struct Voice {
         }
         if fields & ControlChanges.vibrato != 0 {
             let base = layer.pointee.gen[.vibLFOPitch]
-            let depth = ch.xgPart ? base : applying(.pressure, to: base, mask, ch)
+            let depth = ch.xgPart || ch.usesGS ? base : applying(.pressure, to: base, mask, ch)
             pitchVibrato = applying(.wheel, to: depth, mask, ch).plusProduct(Float(ch[.vibratoDepth]), 2)
         }
         if fields & ControlChanges.level != 0 {
@@ -183,12 +186,14 @@ struct Voice {
         let layer = region!
         // Refresh the control clock at the exact frame of each event.
         dirtied = true
-        if !initial && fields != ControlChanges.all && !ch.xgControls.changed && layer.pointee.modulators.isEmpty {
+        if !initial && fields != ControlChanges.all && !ch.hasPartControls && layer.pointee.modulators.isEmpty {
             change(ch, layer, fields)
             return
         }
         var g = generators(layer, ch)
-        let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g) : 1
+        let gs = ch.gsControls.changed ? ch.gsControls.apply(ch, key, &g) : GSModulation()
+        gsWave = gs.wave
+        let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g) : gs.gain
         tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
         pitchVibrato = g[.vibLFOPitch].plusProduct(Float(ch[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
@@ -228,8 +233,8 @@ struct Voice {
         reverbSend = (g[.reverb] / 1000).clamped(0, 1) * (Float(drumKey.reverb) / 127)
         chorusSend = (g[.chorus] / 1000).clamped(0, 1) * (Float(drumKey.chorus) / 127)
         delaySend = (Float(ch.cc[94]) / 127) * (Float(drumKey.delay) / 127)
-        lfo.setup(rate, g[.modLFODelay], g[.modLFOFrequency])
-        vibrato.setup(rate, g[.vibLFODelay], g[.vibLFOFrequency])
+        lfo.setup(rate, g[.modLFODelay], g[.modLFOFrequency], gs.rate2, age)
+        vibrato.setup(rate, g[.vibLFODelay], g[.vibLFOFrequency], gs.rate1, age)
         if initial {
             volume.start(rate, g, pitchKey, volume: true)
             onsetFrame = UInt32(clamping: volume.remaining)
@@ -284,19 +289,25 @@ struct Voice {
             return
         }
         let env = modulationValue(level)
-        let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0
+        let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0 || gsWave.level2 != 0
         let mod = usesLFO ? lfo.value(age) : 0
-        var pitch = cents + Double(pitchVibrato != 0 ? pitchVibrato * vibrato.value(age) : 0)
+        let vib = pitchVibrato != 0 || gsWave.active ? vibrato.value(age) : 0
+        var pitch = cents + Double(pitchVibrato * vib)
             + Double(pitchLFO * mod) + Double(pitchEnv * env)
         if age < glideFrames { pitch = pitch.plusProduct(glideCents, 1 - Double(age) / Double(glideFrames)) }
         stride = stepForPitch(rate, pitch)
         controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
+        controlLevel = 1
+        if gsWave.active {
+            controlCutoff = controlCutoff.plusProduct(gsWave.cutoff, vib)
+            controlLevel = gsWave.tremolo(vib, mod)
+        }
         controlMod = mod
         // A sustaining or finished mod envelope is constant until an
         // event changes its routes or releases the voice.
         envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
         let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
-        steady = !usesLFO && pitchVibrato == 0 && fixedEnvelope && age >= glideFrames
+        steady = !usesLFO && pitchVibrato == 0 && !gsWave.active && fixedEnvelope && age >= glideFrames
         if audible { prepareOutput(rate) }
         dirtied = false
     }
@@ -304,6 +315,7 @@ struct Voice {
     mutating func prepareOutput(_ rate: Double) {
         resampler.setStride(stride)
         modGain = volumeLFO != 0 ? powf(10, (controlMod * volumeLFO).clamped(-960, 120) / 200) : 1
+        modGain *= controlLevel
         filter.configure(rate, controlCutoff, q)
     }
 }

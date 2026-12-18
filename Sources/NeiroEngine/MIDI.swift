@@ -50,9 +50,8 @@ extension Synth {
         ch.pointee.cc[cc] = value
         let slots = voices.slots
         // Bank, data-entry and portamento controllers can also be the
-        // source of AC1/AC2. Their usual paths do not refresh held notes.
-        if ch.pointee.xgControls.changed &&
-            (cc == ch.pointee.xgControls.ac1 || cc == ch.pointee.xgControls.ac2) {
+        // source of XG AC1/AC2 or GS CC1/CC2. Refresh held notes too.
+        if ch.pointee.assignable(cc) {
             switch cc {
             case 0, 5, 6, 32, 38, 65, 84: update(part, changes)
             default: break

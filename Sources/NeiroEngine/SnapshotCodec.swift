@@ -23,7 +23,8 @@ struct SnapshotCodec {
     static let controls: UInt32 = 8
     static let systemEffects: UInt32 = 16
     static let xgDrumOff: UInt32 = 32
-    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff
+    static let gsControls: UInt32 = 64
+    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff | gsControls
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit) -> UInt32 {
@@ -33,6 +34,7 @@ struct SnapshotCodec {
         if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
+        for i in 0..<32 where channels[i].gsControls.changed { mask |= gsControls; break }
         return mask
     }
 
@@ -45,6 +47,7 @@ struct SnapshotCodec {
         if mask & controls != 0 { n += 32 * (XGControls.size - 1) }
         if mask & systemEffects != 0 { n += 2 * (2 + 16) }
         if mask & xgDrumOff != 0 { n += 4 * 16 }
+        if mask & gsControls != 0 { n += 32 * GSControls.size }
         return n
     }
 
@@ -241,6 +244,24 @@ struct SnapshotCodec {
         try require(XGSystemPrograms.supports(p, room: room) && p.valid)
     }
 
+    mutating func gsControls(_ paths: inout GSControls, _ profile: Int) throws {
+        var first = paths.firstCC, second = paths.secondCC
+        try byte(&first, 0, 95)
+        try byte(&second, 0, 95)
+        if input != nil {
+            paths.assign(true, first)
+            paths.assign(false, second)
+        }
+        for index in 0..<66 where index != GSControls.bendRange {
+            var value = paths[index]
+            try byte(&value)
+            try require(GSControls.valid(index, value))
+            if input != nil { paths[index] = value }
+        }
+        if input != nil { paths.refresh() }
+        try require(!paths.changed || profile == Profile.auto || Profile.isGS(profile))
+    }
+
     mutating func xgControls(_ paths: inout XGControls) throws {
         for i in 0..<XGControls.size where i != 6 {
             var value = Int(paths.data[i])
@@ -329,6 +350,7 @@ struct SnapshotCodec {
     mutating func channel(_ ch: inout Channel, _ drum: inout UInt8, _ profile: Int) throws {
         let start = position
         ch.xgPart = profile == Profile.xg
+        ch.gsPart = Profile.isGS(profile)
         for i in 0..<128 { try byte(&ch.cc[i]) }
         for i in 0..<128 { try byte(&ch.pressure[i]) }
         try uint32(&ch.receive.mask)

@@ -67,7 +67,9 @@ private struct Timeline {
         for t in stride(from: 0, to: total, by: rate / 200) {
             let i = t / (rate / 200)
             add(t, 0xe0, UInt8(i % 128), UInt8(60 + i % 8))
-            add(t, 0xb0, 1, UInt8(i % 80))
+            // Use the breath controller to isolate the insertion from
+            // profile-specific changes to the modulation wheel depth.
+            add(t, 0xb0, 2, UInt8(i % 80))
             add(t + 9, 0xb0, 11, UInt8(64 + i % 64))
         }
         queue.sort { $0.time < $1.time }
@@ -95,7 +97,7 @@ private func measure(_ live: OpaquePointer, _ program: Int, _ line: Timeline, ra
         neiro_live_panic(live)
         dt1([0x40, 0x41, 0x22, 1])
         dt1([0x40, 3, 0, UInt8(program >> 8), UInt8(program & 127)])
-        dt1([0x40, 3, 0x1b, 1])
+        dt1([0x40, 3, 0x1b, 2])
         dt1([0x40, 3, 0x1c, 80])
         neiro_live_render_planar(live, left, right, frames, 0)
     }

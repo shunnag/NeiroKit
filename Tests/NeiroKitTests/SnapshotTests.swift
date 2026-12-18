@@ -547,3 +547,54 @@ private func replaceChecksum(_ data: inout Data) {
     s.send(Wire.xg([0, 0, 0x7d, 0]) + Wire.xg([0, 0, 0x7d, 3]))
     #expect(try s.snapshot().count == base.count)
 }
+
+@Test func snapshotValidatesGSControllerRowsAndPreservesLegacySize() throws {
+    let s = try makeStateSynth(.sc88Pro)
+    let original = try s.snapshot()
+    s.send(Wire.gs([0x40, 0x21, 0x10, 76]))
+    // The range remains in the existing RPN 0 field.
+    #expect(try s.snapshot().count == original.count)
+    s.send(Wire.gs([0x40, 0x11, 0x1f, 8]))
+    s.send(Wire.gs([0x40, 0x21, 0x20, 52]))
+    s.send(Wire.gs([0x50, 0x2f, 0x5a, 127]))
+    let saved = try s.snapshot()
+    let first = saved.count - 32 * 67
+    #expect(first == original.count + 38 + 4)
+    #expect(saved[first - 4] == 64)
+    #expect(saved[first] == 8)
+    #expect(saved[first + 23] == 52)
+    #expect(saved.last == 127)
+    let copy = try makeStateSynth(.xg)
+    let before = try copy.snapshot()
+    for (i, bad): (Int, UInt8) in [(0, 96), (1, 127), (2, 39), (23, 89), (67 * 31 + 66, 128)] {
+        var invalid = saved
+        invalid[first + i] = bad
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == before)
+    }
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    copy.send(Wire.gs([0x40, 0x11, 0x1f, 16]))
+    copy.send(Wire.gs([0x40, 0x21, 0x20, 64]))
+    copy.send(Wire.gs([0x50, 0x2f, 0x5a, 0]))
+    copy.send(Wire.gs([0x40, 0x21, 0x10, 66]))
+    #expect(try copy.snapshot() == original)
+}
+
+@Test func snapshotValidatesGSControllerProfilesIndependentlyInDualMode() throws {
+    let s = try makeStateSynth(.sc88Pro)
+    s.send(Wire.gs([0, 0, 0x7f, 1]))
+    s.send(Wire.gm, port: .a)
+    s.send(Wire.gs([0x40, 0x21, 0x50, 52]), port: .b)
+    let saved = try s.snapshot()
+    let copy = try makeStateSynth()
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    // A valid numerical depth on the GM side is still invalid here.
+    var invalid = saved
+    invalid[saved.count - 32 * 67 + 2] = 76
+    replaceChecksum(&invalid)
+    #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+    #expect(try copy.snapshot() == saved)
+}

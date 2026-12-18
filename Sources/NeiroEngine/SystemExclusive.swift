@@ -176,6 +176,10 @@ extension Synth {
             }
             return
         }
+        let controls = modules[b].profile == Profile.auto || Profile.isGS(modules[b].profile)
+        if mid >> 4 == 2 && length == 1 && controls {
+            return gsControl(part, low, value)
+        }
         if mid >> 4 != 1 { return }
         if low == 0 && length == 2 {
             ch.pointee.cc[0] = value
@@ -206,6 +210,9 @@ extension Synth {
             case 0x1c: ch.pointee.setPan(value)
             case 0x1d: ch.pointee.lowKey = value; return
             case 0x1e: ch.pointee.highKey = value; return
+            case 0x1f, 0x20:
+                guard controls && value <= 95 else { return }
+                ch.pointee.gsControls.assign(low == 0x1f, value)
             case 0x21: ch.pointee.cc[93] = value
             case 0x22: ch.pointee.cc[91] = value
             case 0x23: return ch.pointee.receiveSwitch(Receive.bankSelect.rawValue, value)

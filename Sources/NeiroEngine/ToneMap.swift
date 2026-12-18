@@ -10,6 +10,7 @@ enum Profile {
     static let lite = Int(NEIRO_XG_LITE.rawValue), liteExtended = Int(NEIRO_XG_LITE_EXTENDED.rawValue)
     static let last = liteExtended
 
+    static func isGS(_ p: Int) -> Bool { (sc55...pro).contains(p) }
     static func canUseGSEQ(_ p: Int) -> Bool { p == auto || (map55...pro).contains(p) }
     static func isLite(_ p: Int) -> Bool { p == lite || p == liteExtended }
     static func isXG(_ p: Int) -> Bool { p == xg || isLite(p) }
