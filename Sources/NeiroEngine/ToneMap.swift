@@ -90,8 +90,8 @@ struct LabelHints {
 // A prepared subset may not include the patches that identify a bank's
 // layout. Keep only the original routing hints, never pointers into the file.
 struct ToneLayout {
-    let mixed, honky2, effectAtBass, gsKit: Bool
-    let melodicBanks, gsEffects: UInt128
+    let mixed, honky2, effectAtBass: Bool
+    let melodicBanks, gsEffects, gsKitKeys: UInt128
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
         func label(_ bank: Int, _ pc: Int) -> LabelHints? {
@@ -108,7 +108,7 @@ struct ToneLayout {
         }
         melodicBanks = mask
         gsEffects = EffectAliases.matches(presets)
-        gsKit = PercussionMap.hasEffectsKit(presets)
+        gsKitKeys = PercussionMap.effectsKeys(presets)
     }
 }
 
@@ -126,7 +126,6 @@ struct ToneMap {
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
     let standard, jazz, brushes, reverse: Tone?
-    let reverseKey: Int
     private var mixed: Bool { bank.layout.mixed }
 
     init(_ bank: Bank) {
@@ -139,12 +138,10 @@ struct ToneMap {
         jazz = drum(32)
         brushes = drum(40)
         if let p = bank.find(0, 119), p.pointee.normalizedLabel == "reversecymbal",
-           let r = p.pointee.regions.first {
+           !p.pointee.regions.isEmpty {
             reverse = p
-            reverseKey = min(r.highKey, max(r.lowKey, Int(r.gen[.rootKey])))
         } else {
             reverse = nil
-            reverseKey = 0
         }
         for i in bank.presets.indices {
             let preset = bank.presets[i]
@@ -298,6 +295,13 @@ struct ToneMap {
         return Choice(kit, Resolution.exact)
     }
 
+    // A missing SFX kit key can have an individual XG or GS voice.
+    // Reuse the same bank and label checks as MSB 64. Rules for an
+    // unrelated, melodic SFX selection must not remap the kit.
+    func kitEffect(_ map: Int, _ pc: Int) -> Tone? {
+        xg(Request(map: map, kind: Kind.sfx, msb: 64, program: pc), 0).preset
+    }
+
     private func xg(_ r: Request, _ previousLSB: Int) -> Choice {
         let pc = r.program
         var b = r.lsb
@@ -326,14 +330,16 @@ struct ToneMap {
                 if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
                 return .silent(Reason.conflict)
             }
-            guard pc < 2, bank.layout.gsKit, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
-            let route: PercussionMap = pc == 0 ? .effects1 : (lite ? .liteEffects2 : .effects2)
+            guard pc < 2, bank.layout.gsKitKeys != 0, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
+            let route: PercussionMap = pc == 0
+                ? (lite ? .liteEffects1 : .effects1)
+                : (lite ? .liteEffects2 : .effects2)
             return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: route)
         }
         if r.kind == Kind.sfx {
             if let p = bank.find((64 << 7) | b, pc) { return Choice(p, Resolution.exact, b) }
             if b != 0 { return .silent(Reason.bank) }
-            if mixed && !lite && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
+            if mixed && !lite && !Programs.effect(pc) { return .silent(Reason.program) }
             if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             // SC-55 sets have only one scratch. Use the same variant for

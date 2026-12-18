@@ -8,13 +8,13 @@ private let sfx1: [UInt8: UInt8] = [
     36: 48, 37: 49, 39: 50, 52: 51, 68: 79, 69: 80, 70: 81, 71: 83, 72: 84, 84: 76, 85: 77, 86: 78
 ]
 private let sfx2: [UInt8: UInt8] = [
-    37: 59, 38: 60, 39: 61, 41: 62, 52: 63, 53: 64, 54: 65, 55: 66, 56: 67, 57: 68, 58: 69,
+    37: 59, 38: 60, 39: 61, 40: 41, 41: 62, 52: 63, 53: 64, 54: 65, 55: 66, 56: 67, 57: 68, 58: 69,
     59: 71, 68: 52, 69: 53, 70: 54, 71: 55, 72: 56, 73: 58, 84: 73, 85: 74, 86: 75
 ]
 
 private func effectsBank(_ extras: [Fixture.Patch] = [], label: String = "GS SFX Set",
-                         omitting key: Int? = nil) throws -> SoundFont {
-    let zones = (39...84).filter { $0 != key }.map { note in
+                         omitting key: Int? = nil, range: ClosedRange<Int> = 39...84) throws -> SoundFont {
+    let zones = range.filter { $0 != key }.map { note in
         Fixture.Zone(generators: [(43, note * 257), (41, 0)])
     }
     let kit = Fixture.Patch(name: label, bank: 128, program: 56, zones: zones)
@@ -157,5 +157,104 @@ private func effectsBank(_ extras: [Fixture.Patch] = [], label: String = "GS SFX
         #expect(neiro_synth_note_target(s, 0, 60, 70, &raw) == 1)
         #expect(raw.bank == 0 && raw.preset == 0 && raw.key == 60 && raw.velocity == 70)
         #expect(neiro_synth_active_voices(s) == 0)
+    }
+}
+
+@Test func percussionMapUsesExtendedKeysOnlyForListedEffects() throws {
+    let bank = try effectsBank(range: 21...96)
+    let s = try Synthesizer(soundFont: bank)
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        try s.configure(.init(profile: profile))
+        for pc: UInt8 in [0, 1] {
+            s.send(Wire.select(126, 0, pc))
+            var expected = pc == 0 ? sfx1 : sfx2
+            if pc == 0 {
+                expected[37] = 33
+                expected[86] = 86
+                if profile == .xg {
+                    expected[38] = 35
+                    expected[40] = 37
+                    expected[41] = 38
+                    expected[87] = 85
+                    expected[88] = 87
+                }
+            } else {
+                expected[40] = 31
+                expected[42] = 90
+                if profile != .xg { expected.removeValue(forKey: 73) }
+            }
+            for key: UInt8 in 0...127 {
+                #expect(s.noteTarget(key: key, velocity: 75)?.key == expected[key])
+            }
+        }
+    }
+}
+
+@Test func percussionMapFillsMissingKeysWithIndividualEffects() throws {
+    let phone = SoundFontAddress(bank: 1, program: 124)
+    let burst = SoundFontAddress(bank: 9, program: 125)
+    let call = SoundFontAddress(bank: 8192, program: 64)
+    let bank = try effectsBank([
+        Wire.patch(1, 124, "Telephone 2"), Wire.patch(9, 125, "Burst Noise"),
+        Wire.patch(8192, 64, "Dial"), Wire.patch(64, 91, "Sfx_Connectivity")
+    ])
+    let file = try MIDIFile(events: [
+        .init(time: 0, bytes: Wire.xgOn),
+        .init(time: 0, bytes: [0xb0, 0, 126]),
+        .init(time: 0, bytes: [0xc0, 1]),
+        .init(time: 0, bytes: [0x90, 36, 100]),
+        .init(time: 0, bytes: [0x90, 42, 96]),
+        .init(time: 0, bytes: [0x90, 60, 100])
+    ], duration: 0.1)
+    let needed = try bank.requiredPresets(for: file)
+    for p in [gsSFX, burst, phone, call] { #expect(needed.contains(p)) }
+    for font in [bank, try bank.preparing(for: file)] {
+        let s = try Synthesizer(soundFont: font)
+        s.send(Wire.xgOn + Wire.select(126, 0, 1))
+        let state = try s.snapshot()
+        s.send(Wire.gm)
+        try s.restore(state)
+        #expect(s.selection()?.target == gsSFX)
+        #expect(s.noteTarget(key: 36, velocity: 85)?.preset == call)
+        #expect(s.noteTarget(key: 42, velocity: 85)?.preset == phone)
+        #expect(s.noteTarget(key: 60, velocity: 85)?.preset == burst)
+        s.send([0x90, 42, 100])
+        #expect(s.render(frames: 100).contains { $0 != 0 })
+        s.send([0x80, 42, 0])
+        _ = s.render(frames: 4096)
+        #expect(s.activeVoices == 0)
+    }
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xgLite))
+    s.send(Wire.select(126, 0, 1))
+    #expect(s.noteTarget(key: 42, velocity: 85)?.preset == phone)
+    #expect(s.noteTarget(key: 63, velocity: 85) == nil)
+    let other = try Synthesizer(soundFont: effectsBank([Wire.patch(9, 125, "Helicopter")]))
+    other.send(Wire.xgOn + Wire.select(126, 0, 1))
+    #expect(other.noteTarget(key: 60, velocity: 85) == nil)
+}
+
+@Test func percussionMapConstrainsIndividualSubstitutesToEachKit() throws {
+    let bank = try effectsBank((0..<128).map { Wire.patch(8192, $0, "Dedicated SFX") })
+    let s = try Synthesizer(soundFont: bank)
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        try s.configure(.init(profile: profile))
+        for pc: UInt8 in 0...1 {
+            s.send(Wire.select(126, 0, pc))
+            var accepted: Set<UInt8> = pc == 0
+                ? [36, 37, 39, 52, 68, 69, 70, 71, 72, 73, 84, 85, 86, 91]
+                : [36, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62,
+                   68, 69, 70, 71, 72, 84, 85, 86, 87]
+            if profile == .xg {
+                accepted.formUnion(pc == 0 ? [28, 29, 38, 40, 41, 74, 87, 88, 89, 90] : [63, 64, 73, 88])
+            }
+            for n: UInt8 in 0...127 {
+                let target = s.noteTarget(key: n, velocity: 100)
+                #expect((target != nil) == accepted.contains(n))
+                if let target, target.preset != gsSFX {
+                    let index = pc == 1 || n < 36 ? n + 28 : n - 36
+                    #expect(target.preset == .init(bank: 8192, program: UInt16(index)))
+                }
+            }
+        }
     }
 }

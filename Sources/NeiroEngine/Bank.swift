@@ -88,6 +88,9 @@ struct Preset {
     let regions: UnsafeBufferPointer<Region>
     let label: LabelHints
     private(set) var gsDrumKeys: UInt128 = 0
+    // Single-preset substitutes for kit notes use a nearby sample root.
+    // Prefer middle C for a multi-sampled instrument.
+    let percussionKey: Int
 
     init(bank: Int, program: Int, name: UnsafePointer<CChar>, regions: UnsafeBufferPointer<Region>) {
         self.bank = bank
@@ -95,6 +98,8 @@ struct Preset {
         self.name = name
         self.regions = regions
         self.label = LabelHints(name)
+        let r = regions.first { $0.lowKey <= 60 && $0.highKey >= 60 } ?? regions.first
+        percussionKey = r.map { min($0.highKey, max($0.lowKey, Int($0.gen[.rootKey]))) } ?? 60
         if bank == 128 { gsDrumKeys = PercussionMap.gsDrumKeys(self) }
     }
 

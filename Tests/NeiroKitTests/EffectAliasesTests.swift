@@ -136,3 +136,25 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
     subset.send(Wire.xgOn + Wire.select(64, 0, 68))
     #expect(subset.selection()?.resolution == .silent)
 }
+
+@Test func effectAliasesCheckEveryMU100AddressInMixedBanks() throws {
+    var patches = (0..<128).map { Wire.patch(64, $0, "Sfx_Test") }
+    patches.append(Wire.patch(126, 0, "XG SFX"))
+    let bank = try effectBank(patches)
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    let published: Set<UInt8> = [
+        0, 1, 2, 3, 4, 5, 16, 32, 33, 34, 35, 36, 37, 38,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+        64, 65, 66, 67, 68, 69, 70,
+        80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92,
+        96, 97, 98, 99, 100, 101, 112, 113, 114, 115, 116
+    ]
+    for pc: UInt8 in 0...127 {
+        s.send(Wire.select(64, 0, pc))
+        if published.contains(pc) {
+            #expect(s.selection()?.target == .init(bank: 64, program: UInt16(pc)))
+        } else {
+            #expect(s.selection()?.reason == .unknownProgram)
+        }
+    }
+}

@@ -4,51 +4,73 @@
 // Only the lookup key changes. MIDI releases, pressure and drum edits still
 // address the original key. Rebuild this derived value on snapshot restore.
 enum PercussionMap: UInt8 {
-    case native, effects1, effects2, liteEffects2, drums, xgDrums
+    case native, effects1, liteEffects1, effects2, liteEffects2, drums, xgDrums
 
-    // MU100 Sound List p. 105, SC-88Pro Owner's Manual p. 175.
-    // Unrelated sounds at the same note number must stay silent.
-    func key(_ n: Int) -> Int? {
+    // MU100 Sound List pp. 74, 88, 105 and PSR-E373/E473 kit lists.
+    // Kit notes follow MSB 64 programs with two offsets. MU100 places
+    // Insects and Bacteria outside the first row, at notes 28 and 29.
+    func effectProgram(_ n: Int) -> Int? {
+        let pc: Int
         switch self {
-        case .native, .drums, .xgDrums: return n
-        case .effects1:
-            return switch n {
-            case 36, 37: n + 12       // guitar cuts
-            case 39: 50               // string slap
-            case 52: 51               // flute key click
-            case 68...70: n + 11      // rain, thunder, wind
-            case 71, 72: n + 12       // stream and bubbles
-            case 84...86: n - 8       // animals
-            default: nil
-            }
+        case .effects1 where n == 28 || n == 29: return n + 28
+        case .effects1, .liteEffects1:
+            guard (36...91).contains(n) else { return nil }
+            pc = n - 36
         case .effects2, .liteEffects2:
-            return switch n {
-            case 37...39: n + 22      // doors and scratch
-            case 41: 62               // chime
-            case 52...58: n + 11      // vehicles
-            case 59: 71               // starship (skip helicopter)
-            case 68...72: n - 16      // voices and footsteps
-            case 73: self == .effects2 ? 58 : nil // MU100 applause
-            case 84...86: n - 11      // machine gun through explosion
-            default: nil
-            }
+            guard (36...88).contains(n) else { return nil }
+            pc = n + 28
+        default: return nil
         }
+        let lite = self == .liteEffects1 || self == .liteEffects2
+        let valid = lite ? XGLite.accepts(Profile.lite, Kind.sfx, pc) : Programs.effect(pc)
+        return valid ? pc : nil
+    }
+
+    // SC-88Pro Owner's Manual, native SFX set. Some GS banks only
+    // provide the middle part of the kit (keys 39 through 84).
+    static func effectKey(_ pc: Int, _ keys: UInt128) -> Int? {
+        let n: Int
+        switch pc {
+        case 0: n = 48
+        case 1: n = keys & (1 << 33) != 0 ? 33 : 49
+        case 2: n = keys & (1 << 35) != 0 ? 35 : 36
+        case 3: n = 50
+        case 4, 5: n = pc + 33
+        case 16: n = 51
+        case 32...34: n = pc + 47
+        case 35, 36: n = pc + 48
+        case 48, 49: n = pc + 28
+        case 50: n = keys & (1 << 86) != 0 ? 86 : 78
+        case 51: n = 85
+        case 52: n = 87
+        case 65...67: n = pc - 6
+        case 68: n = keys & (1 << 31) != 0 ? 31 : 41
+        case 69: n = 62
+        case 70: n = 90
+        case 80...86: n = pc - 17
+        case 87: n = 71
+        case 96...100: n = pc - 44
+        case 101: n = 58
+        case 112...114: n = pc - 39
+        default: return nil
+        }
+        return keys & (1 << n) != 0 ? n : nil
     }
 
     // The GS SFX slot is also used for custom kits and melodic patches.
     // Require a matching label and discrete percussion zones spanning the
     // expected layout. This runs only while loading the original bank.
-    static func hasEffectsKit(_ presets: UnsafeBufferPointer<Preset>) -> Bool {
-        guard let tone = Bank.find(128, 56, in: presets) else { return false }
+    static func effectsKeys(_ presets: UnsafeBufferPointer<Preset>) -> UInt128 {
+        guard let tone = Bank.find(128, 56, in: presets) else { return 0 }
         let p = tone.pointee
         guard ["sfx", "sfxkit", "sfxset", "gssfx", "gssfxkit", "gssfxset"].contains(p.normalizedLabel) else {
-            return false
+            return 0
         }
         var keys: UInt128 = 0
         for region in p.regions where region.highVelocity > 0 {
             if region.lowKey == region.highKey { keys |= 1 << region.lowKey }
         }
-        return [48, 51, 52, 59, 60, 63, 69, 73, 76, 79, 84].allSatisfy { keys & (1 << $0) != 0 }
+        return [48, 51, 52, 59, 60, 63, 69, 73, 76, 79, 84].allSatisfy { keys & (1 << $0) != 0 } ? keys : 0
     }
 }
 
@@ -107,7 +129,7 @@ extension ToneMap {
         case 23, 24: sampleKey -= 1                       // sequencer clicks
         case 28 where electronic:
             guard let reverse else { return nil }
-            sampleKey = reverseKey
+            sampleKey = reverse.pointee.percussionKey
             return reverse
         case 25...28:
             if !brush { kit = brushes }

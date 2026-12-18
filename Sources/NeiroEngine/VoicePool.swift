@@ -80,9 +80,15 @@ extension Synth {
             if ch.tone.percussion == .drums {
                 guard let target = mapping.xgDrum(tone, &sampleKey) else { return nil }
                 tone = target
-            } else if ch.tone.percussion != .native {
-                guard let mapped = ch.tone.percussion.key(key) else { return nil }
-                sampleKey = mapped
+            } else if ch.tone.percussion != .native && ch.tone.percussion != .xgDrums {
+                guard let pc = ch.tone.percussion.effectProgram(key) else { return nil }
+                if let mapped = PercussionMap.effectKey(pc, mapping.bank.layout.gsKitKeys) {
+                    sampleKey = mapped
+                } else {
+                    guard let effect = mapping.kitEffect(ch.tone.request.map, pc) else { return nil }
+                    tone = effect
+                    sampleKey = effect.pointee.percussionKey
+                }
             } else if mode(part) == Profile.mt32 && ch.selection.resolution != Resolution.direct {
                 guard let rhythm = mt32Rhythm(ch, &sampleKey) else { return nil }
                 tone = rhythm

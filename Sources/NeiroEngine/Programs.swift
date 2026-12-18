@@ -170,10 +170,11 @@ enum Programs {
         }
     }
 
-    static func effects(_ bank: Int) -> UInt128 {
-        switch bank {
-        case 0: 0x000f003f07ff007f_00ff003f0001003f
-        default: 0
+    // MSB 64, LSB 0. MU100 Sound List pp. 74 and 88.
+    static func effect(_ pc: Int) -> Bool {
+        switch pc {
+        case 0...5, 16, 32...38, 48...57, 64...70, 80...92, 96...101, 112...116: true
+        default: false
         }
     }
 

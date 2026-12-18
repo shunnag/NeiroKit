@@ -90,7 +90,9 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 
 `64 / 0 / PC` の専用音色が見つからないときは、[41種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。Scratch Split（PC 68）は `7:124` の Scratch 2 を優先し、元の音源にないときは `4:124` の Scratch でも代用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
 
-XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [XGlite の表](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
+XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=4) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
+
+GS に同じ効果音が単鍵で収録されていない場合、MSB 64 に対応する単体音色も探します。たとえばキット 2 の 60（Burst）では PC 88 の音色、または GS `9:125` の Burst Noise を使えます。GS キットの 72 は銃声なので代替には使いません。選択結果の `selection()` はキットを指し、`noteTarget(key:velocity:)` は個々の音色と発音する鍵を返します。
 
 XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC にあるバンク 128 の音色が GS 配列なら、次のように鍵を読み替えます。キットの名前、低い鍵の有無、27〜34 の単鍵領域と主要な楽器の配置を SF2 読み込み時に確認します。[MU100 の標準キット](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)・[電子ドラム](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=101)・[ジャズなど](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=102)、[MU80](https://uk.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=38)、[SC-88Pro の通常キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=166)と[オーケストラ](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=169)の配置に基づく近似です。
 
@@ -109,7 +111,7 @@ XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC に
 
 VL 音色は [PLG100-VL のバンク選択](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10) と [代替音の指定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=34) に合わせます。XG・XGlite とも、手動規則、SF2 のバンク `CC0 × 128 + CC32` を順に検索します。CC0 が 97 の場合のみ、次にバンク 0 の同じ PC を試します。該当音色がなければ無音です。規則の `kind` は `vl`、`variation` は CC32 です。81 と 97 は同じ手動規則を使います。パートの移調や音量は代替後も有効です。物理モデル合成や VL 専用の音色編集には対応していません。
 
-併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら MU80 の音色表も参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。
+併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら通常音色には MU80、MSB 64 の効果音には MU100 の一覧を参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。
 
 ### XGlite
 
