@@ -38,9 +38,19 @@ extension Synth {
                                  gs: GSDrumGroups.layout(profile))
         }
         for i in start..<end {
-            var ch = Channel()
-            ch.mapZero = keepDefaults ? channels[i].mapZero :
+            localDrums[i].reset(xg: profile == Profile.xg)
+            let map = keepDefaults ? channels[i].mapZero :
                 (preferred == Profile.map55 ? 1 : preferred == Profile.sc88 ? 2 : 3)
+            // All melodic parts start with the same program, receive
+            // switches and routing. Reuse the first part when the map agrees.
+            // MT-32 uses its own programs, keyed to the part number.
+            if i != start && i % 16 != 9 && map == channels[start].mapZero && profile != Profile.mt32 {
+                channels[i] = channels[start]
+                channels[i].input = i
+                continue
+            }
+            var ch = Channel()
+            ch.mapZero = map
             ch.input = i
             ch.xgPart = profile == Profile.xg
             ch.gsPart = Profile.isGS(profile)
@@ -66,11 +76,15 @@ extension Synth {
                 }
             }
             channels[i] = ch
-            localDrums[i].reset(xg: profile == Profile.xg)
+            if ch.rhythm == 0 && profile != Profile.mt32 { choose(i, 0) }
         }
-        for i in start..<end {
-            if profile == Profile.mt32 { initMT32(i) }
-            else { choose(i, 0) }
+        // A kit change may update all parts attached to the old kit.
+        // Detach every part in the reset range before choosing a kit.
+        if profile == Profile.mt32 {
+            for i in start..<end { initMT32(i) }
+        } else {
+            choose(start + 9, 0)
+            if end - start == 32 { choose(25, 0) }
         }
         rebuildReceivers()
     }
@@ -103,7 +117,13 @@ extension Synth {
     }
 
     func choose(_ part: Int, _ program: Int, programChange: Bool = false) {
-        var ch = channels[part], program = program
+        let receiver = channels + part
+        choose(part, &receiver.pointee, program, programChange)
+    }
+
+    @inline(never)
+    private func choose(_ part: Int, _ ch: inout Channel, _ program: Int, _ programChange: Bool) {
+        var program = program
         let profile = mode(part), msb = ch.cc[0], lsb = ch.cc[32]
         var map = profile, kind = ch.rhythm == 0 ? Kind.melodic : Kind.drum
         if Profile.isXG(profile) {
@@ -140,7 +160,6 @@ extension Synth {
             }
             program = ch.kitProgram
         } else if choice.resolution == Resolution.retained {
-            channels[part].selection = ch.selection
             return
         }
 
@@ -198,7 +217,6 @@ extension Synth {
         } else if Profile.isXG(profile) {
             ch.rhythm = 0
         }
-        channels[part] = ch
     }
 
     func setRhythm(_ part: Int, _ rhythm: Int) {

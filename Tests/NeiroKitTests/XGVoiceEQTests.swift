@@ -174,3 +174,42 @@ private func level(_ samples: [Float], channel: Int = 0) -> Double {
         #expect(s.render(frames: 4096) == actual)
     }
 }
+
+@Test func xgVoiceEQResetsOnlyTheRequestedDrumsAfterEditsAndRestore() throws {
+    let bank = try Wire.combined()
+    func synth() throws -> Synthesizer {
+        try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    }
+    let initial = try synth()
+    let clean = try initial.snapshot()
+    func edit(_ s: Synthesizer, excluding: Set<UInt8> = []) {
+        s.send(partEQ(0, bassGain: 93) + partEQ(31, treble: 29, hpf: 98))
+        for setup: UInt8 in 0...3 where !excluding.contains(setup) {
+            for key: UInt8 in [13, 31, 32, 63, 64, 91] {
+                s.send(drumEQ(setup, key) + Wire.xg([0x30 + setup, key, 9, 1]))
+            }
+            // A changed corner also needs a reset with both gains flat.
+            s.send(Wire.xg([0x30 + setup, 16, 0x24, 37]))
+            s.send(Wire.xg([0x30 + setup, 69, 0x20, 93]) + Wire.xg([0x30 + setup, 69, 0x20, 64]))
+        }
+    }
+    edit(initial)
+    let saved = try initial.snapshot()
+    #expect(saved != clean)
+    let restored = try synth()
+    try restored.restore(saved)
+    let order: [UInt8] = [3, 0, 2, 1]
+    for s in [initial, restored] {
+        var cleared = Set<UInt8>()
+        for i in order {
+            let expected = try synth()
+            cleared.insert(i)
+            edit(expected, excluding: cleared)
+            s.send(Wire.xg([0, 0, 0x7d, i]))
+            #expect(try s.snapshot() == expected.snapshot())
+        }
+        #expect(try s.snapshot() != clean)
+        s.send(Wire.xgOn)
+        #expect(try s.snapshot() == clean)
+    }
+}

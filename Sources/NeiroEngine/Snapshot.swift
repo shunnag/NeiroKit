@@ -12,6 +12,7 @@ struct ModuleState {
 
 private extension DrumSetup {
     mutating func copy(from source: DrumSetup) {
+        invalidateKeys()
         keys.update(from: source.keys, count: 128)
         receiveOff = source.receiveOff
         preset = source.preset

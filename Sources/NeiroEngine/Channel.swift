@@ -49,6 +49,17 @@ struct DrumKey {
 
 struct DrumSetup {
     let keys: UnsafeMutablePointer<DrumKey>
+
+    // A reset often arrives with the first Note On. Reuse a pristine
+    // map instead of rewriting 128 keys for each of the 36 drum setups.
+    private enum Layout: Equatable { case plain, gm, xg, gs(GSDrumGroups) }
+    private var layout = Layout.plain
+    private var edited: UInt128 = 0
+
+    init(keys: UnsafeMutablePointer<DrumKey>) { self.keys = keys }
+
+    mutating func invalidateKeys() { edited = .max }
+    mutating func invalidateKey(_ note: Int) { edited |= 1 << note }
     var preset: Tone?
     var tone = ToneAddress()
 
@@ -79,8 +90,34 @@ struct DrumSetup {
     }
 
     mutating func resetKeys(gm: Bool = false, xg: Bool = false, gs: GSDrumGroups = .none) {
+        let target: Layout = gs != .none ? .gs(gs) : xg ? .xg : gm ? .gm : .plain
+        if layout == target && edited == 0 { return }
+        if case .gs = layout, layout != target { edited = .max }
+        // Sparse edits are common. Prefer a sequential fill for dense
+        // changes, restored snapshots and changes of a GS layout.
+        if edited.nonzeroBitCount > 8 {
+            keys.update(repeating: DrumKey(), count: 128)
+            edited = 0
+        } else {
+            while edited != 0 {
+                keys[edited.trailingZeroBitCount] = DrumKey()
+                edited &= edited &- 1
+            }
+        }
+        if layout != target && (layout == .xg || layout == .gm) {
+            // On a profile change only these keys differ from plain.
+            keys[13].group = 0
+            keys[14].group = 0
+            keys[17].group = 0
+            keys[18].group = 0
+            keys[42].group = 0
+            keys[44].group = 0
+            keys[46].group = 0
+            keys[80].group = 0
+            keys[81].group = 0
+        }
+        layout = target
         receiveOff = 0
-        keys.update(repeating: DrumKey(), count: 128)
         gs.apply(keys)
         // GM Level 1 Developer Guidelines, mutually-exclusive percussion.
         // XG uses the same first two groups. Each setup is independent,

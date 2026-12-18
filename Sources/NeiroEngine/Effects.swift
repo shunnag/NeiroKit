@@ -17,30 +17,40 @@ private struct Line {
     let samples: UnsafeMutablePointer<Float>
     let count: Int
     var pos = 0
+    var output: UnsafePointer<Float>
 
     init(_ count: Int, _ storage: Storage) throws {
         samples = try storage.allocate(Float.self, count: count)
         self.count = count
+        output = UnsafePointer(samples)
     }
 
-    mutating func clear() {
-        samples.initialize(repeating: 0, count: count)
+    mutating func clear(_ silence: UnsafePointer<Float>) {
+        output = silence
         pos = 0
     }
 
     @inline(__always)
     mutating func move(_ frames: Int) {
         pos += frames
-        if pos >= count { pos -= count }
+        if pos >= count {
+            pos -= count
+            output = UnsafePointer(samples)
+        }
     }
 
     @inline(__always)
-    func tap(_ distance: Double) -> Float {
+    func tap(_ distance: Double, available: Int = .max) -> Float {
         let index = Double(pos + count) - distance.clamped(1, Double(count - 1))
         var i = Int(index)
         let frac = Float(index - Double(i))
+        let age = pos + count - i
         if i >= count { i -= count }
+        // A first fractional echo can straddle the reset. Do not read
+        // the older point in that case, or the current write slot at 1.
         let j = i + 1 == count ? 0 : i + 1
+        if age > available { return age == available &+ 1 && frac != 0 ? samples[j] * frac : 0 }
+        if age == 1 { return samples[i] }
         return samples[i].plusProduct(samples[j] - samples[i], frac)
     }
 }
@@ -55,6 +65,7 @@ private func mixReturn(_ a: Float, _ b: Float, _ pan: Float, _ left: inout Float
 // Advance all feedback paths in SIMD lanes without changing the mix order.
 private struct Room {
     var a, b, c, d: Line
+    let silence: UnsafePointer<Float>
     var damp = SIMD4<Float>.zero
 
     init(_ rate: Double, _ storage: Storage) throws {
@@ -62,13 +73,17 @@ private struct Room {
         b = try Line(Int(rate * 0.0371) | 1, storage)
         c = try Line(Int(rate * 0.0411) | 1, storage)
         d = try Line(Int(rate * 0.0437) | 1, storage)
+        let zero = try storage.buffer(repeating: Float(0), count: d.count)
+        silence = UnsafePointer(zero.baseAddress!)
     }
 
     mutating func clear() {
-        a.clear()
-        b.clear()
-        c.clear()
-        d.clear()
+        // All four cursors write consecutively. Read a common silent
+        // line until each one has completed its own first lap.
+        a.clear(silence)
+        b.clear(silence)
+        c.clear(silence)
+        d.clear(silence)
         damp = .zero
     }
 
@@ -89,7 +104,7 @@ private struct Room {
     mutating func reflect(_ input: Float, _ offset: Int, _ s: EffectSettings,
                           _ left: inout Float, _ right: inout Float) -> Float {
         let i = a.pos + offset, j = b.pos + offset, k = c.pos + offset, m = d.pos + offset
-        let x = SIMD4(a.samples[i], b.samples[j], c.samples[k], d.samples[m])
+        let x = SIMD4(a.output[i], b.output[j], c.output[k], d.output[m])
         let feedback = SIMD4<Float>(0.76, 0.71, 0.68, 0.66) * s.feedback
         damp = damp.plusProduct(.init(repeating: 0.55), x - damp)
         let next = SIMD4(repeating: input).plusProduct(damp, feedback)
@@ -109,7 +124,7 @@ struct Effects {
     private var chorusLine, delayLine: Line
     private var delayFilled = 0, tail = 0
     private var phase = 0.0
-    private var chorusStarted = false
+    private var chorusFilled = 0
     var xg: XGRack
     var system: XGSystem
     var returns: GSReturns
@@ -147,8 +162,8 @@ struct Effects {
     mutating func clearShared() {
         room.clear()
         returns.clear()
-        chorusLine.clear()
-        chorusStarted = false
+        chorusLine.pos = 0
+        chorusFilled = 0
         delayLine.pos = 0
         delayFilled = 0
         phase = 0
@@ -227,7 +242,7 @@ struct Effects {
         let lifetime = max(Int(rate * (s.delayEnabled ? 10 : 4)), echo ? returns.duration : 0)
         // For reverb alone, run to the nearest wrap. Keep the chorus clock
         // advancing in sample order for a later CC93.
-        if !extended && mix.sends <= 1 && tail > frames && !chorusStarted && delayFilled == 0 &&
+        if !extended && mix.sends <= 1 && tail > frames && chorusFilled == 0 && delayFilled == 0 &&
             mtReverb[0] != 3 {
             var offset = 0
             while offset < frames {
@@ -257,11 +272,11 @@ struct Effects {
             if tail > 0 {
                 // Once started, process the chorus even after CC93 drops.
                 var regeneration: Float = 0
-                if chorusStarted || chorus != 0 || toChorus != 0 {
-                    chorusStarted = true
+                if chorusFilled > 0 || chorus != 0 || toChorus != 0 {
                     let mod = sin(phase) * Double(s.chorusDepth)
-                    let cl = chorusLine.tap(rate * (Double(s.chorusDelay) + mod))
-                    let cr = chorusLine.tap(rate * (Double(s.chorusDelay) + 0.003 - mod))
+                    let cl = chorusLine.tap(rate * (Double(s.chorusDelay) + mod), available: chorusFilled)
+                    let cr = chorusLine.tap(rate * (Double(s.chorusDelay) + 0.003 - mod), available: chorusFilled)
+                    if chorusFilled < chorusLine.count { chorusFilled += 1 }
                     let mean = (cl + cr) * 0.5
                     regeneration = mean
                     if toChorus == 0 {

@@ -99,6 +99,7 @@ extension Synth {
             else { key.velocityCutoff = offset }
         default: return
         }
+        kit.pointee.invalidateKey(note)
         kit.pointee.keys[note] = key
         if !refresh { return }
         let slots = voices.slots

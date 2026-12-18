@@ -110,3 +110,25 @@ private func resetSynth(_ bank: SoundFont, _ profile: MIDIProfile, _ rate: Int =
         }
     }
 }
+
+@Test func resetRestoresSparseAndDenseKeysIncludingExplicitDefaultValues() throws {
+    let s = try resetSynth(Wire.combined(), .xg)
+    let fresh = try s.snapshot()
+    let keys: [UInt8] = [13, 14, 31, 32, 42, 63, 64, 81, 91, 17, 18, 46]
+    for count in [1, 7, 8, 9, 12, 2] {
+        for key in keys.prefix(count) {
+            s.send(Wire.xg([0x32, key, 3, 7]) + Wire.xg([0x32, key, 9, 1]))
+            s.send(Wire.xg([0x32, key, 2, 15]) + Wire.xg([0x32, key, 2, 127]))
+        }
+        #expect(try s.snapshot() != fresh)
+        s.send(Wire.xg([0, 0, 0x7d, 2]))
+        #expect(try s.snapshot() == fresh)
+    }
+    // Key 127 can also be edited through GS, including the highest bit.
+    s.send(Wire.gsReset)
+    let gs = try s.snapshot()
+    s.send(Wire.gs([0x41, 3, 127, 4]) + Wire.gs([0x41, 3, 0, 4]))
+    #expect(try s.snapshot() != gs)
+    s.send(Wire.gsReset)
+    #expect(try s.snapshot() == gs)
+}

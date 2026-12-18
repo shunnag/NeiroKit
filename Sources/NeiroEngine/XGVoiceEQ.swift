@@ -104,7 +104,11 @@ struct XGVoiceFilters {
     private let sections: UnsafeMutablePointer<ToneSections>
     private let states: UnsafeMutableBufferPointer<ToneHistory>
     private var revision: UInt64 = 0
-    private var active = 0, edited = 0
+    private var active = 0
+    // One group of 32 for parts, four groups per drum setup. Clearing
+    // a kit need only rebuild sections that received explicit edits.
+    private var groups: UInt32 = 0
+    private var edited = SIMD32<UInt32>()
 
     init(_ corners: FilterCorners, _ voices: Int, _ storage: Storage) throws {
         self.corners = corners
@@ -120,18 +124,30 @@ struct XGVoiceFilters {
     }
 
     mutating func reset(_ setup: Int? = nil) {
-        guard edited != 0 else { return }
-        let first = setup.map { XGVoiceEQ.drum($0, 0) } ?? 0
-        let last = setup == nil ? XGVoiceEQ.total : first + 128
-        for i in first..<last where settings[i] != XGVoiceEQ() {
-            replace(i, XGVoiceEQ())
+        if groups == 0 { return }
+        var pending = groups
+        if let setup { pending &= 15 << (XGVoiceEQ.drum(setup, 0) >> 5) }
+        while pending != 0 {
+            let group = pending.trailingZeroBitCount
+            var bits = edited[group]
+            while bits != 0 {
+                replace(group * 32 + bits.trailingZeroBitCount, XGVoiceEQ())
+                bits &= bits &- 1
+            }
+            pending &= pending &- 1
         }
     }
 
     mutating func replace(_ i: Int, _ image: XGVoiceEQ) {
         guard image != settings[i] else { return }
-        if settings[i] != XGVoiceEQ() { edited -= 1 }
-        if image != XGVoiceEQ() { edited += 1 }
+        let group = i >> 5, mask: UInt32 = 1 << (i & 31)
+        if image != XGVoiceEQ() {
+            edited[group] |= mask
+            groups |= 1 << group
+        } else {
+            edited[group] &= ~mask
+            if edited[group] == 0 { groups &= ~(1 << group) }
+        }
         if sections[i].mask != 0 { active -= 1 }
         settings[i] = image
         revision &+= 1
