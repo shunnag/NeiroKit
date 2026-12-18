@@ -187,7 +187,9 @@ struct GSInsertion {
         }
     }
 
-    mutating func process(_ mix: Mix, _ frames: Int) {
+    mutating func process(_ mix: Mix, _ frames: Int, equalize: Bool) {
+        let useEQ = equalize && settings.parameters[0x1f] == 1
+        let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
         let size = history.count
         for i in 0..<frames {
             let signal = SIMD2(mix.insertL[i], mix.insertR[i])
@@ -203,8 +205,8 @@ struct GSInsertion {
                 reflections += history[read < 0 ? read + size : read] * tap.gain
             }
             let filtered = high.process(low.process(signal * dry + reflections * wet)) * level
-            mix.left[i] += filtered.x
-            mix.right[i] += filtered.y
+            left[i] += filtered.x
+            right[i] += filtered.y
             let send = sends * ((filtered.x + filtered.y) * 0.70710677)
             mix.room[i] += send.x
             mix.chorus[i] += send.y

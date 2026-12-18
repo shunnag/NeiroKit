@@ -188,9 +188,18 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 | 共通 | GM1、ユニバーサルマスター音量、ピッチベンド、RPN のベンド幅・微調整・粗調整、NRPN のビブラート・フィルター・エンベロープ・キー別ドラム設定、ポルタメント、ペダル |
 | GS | System Mode Set、GS Reset、DT1 の機器 ID・サイズ・チェックサム、マップ選択、入力の変更、受信スイッチ、音量・パン・移調・スケール調律、リズムマップ 1／2、ドラムパラメーター |
 | XG | XG System On、システムとマルチパートの主要な設定、受信スイッチ、鍵域・ベロシティ範囲、CC71〜74、DrumS1〜4 のパラメーターと初期化 |
+| イコライザー | GS のパート選択式2バンド EQ、XG のマスター5バンド EQ |
 | エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、SC-88Pro Gate Reverb、XG Variation のディレイ 4 種 |
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
+
+### イコライザー
+
+- GS の `40 02 00`〜`03` は低域周波数、低域ゲイン、高域周波数、高域ゲインの順です。200／400 Hz と 3／6 kHz のシェルフを ±12 dB で設定できます。パートの直接音は `40 4x 20`、挿入エフェクトの出力は `40 03 1F` で個別に切り替えます。初期値はオンです。初代 SC-55 と Mode 2 では使えません。[SC-88Pro の信号経路](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=47)
+- XG の `02 40 00` は5種類のプリセットです。タイプを変更すると5バンドすべてを再設定します。`01`・`05`・`09`・`0D`・`11` が各ゲイン、続く2バイトが周波数と Q、`04`・`14` は両端のシェルフとピーキングの切り替えです。値は各アドレスに1バイトずつ指定します。エフェクトを含む出力全体に適用します。[MU80 のパラメーター表](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=15) と [プリセットの周波数](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=97) を参照しています。Flat 以外の既定ゲインは NeiroKit の近似値です。
+- フィルターは [双一次変換](https://www.w3.org/TR/audio-eq-cookbook/) によるステレオの2次セクションで、サンプルレートに応じて係数を決めます。ゲインがすべて 0 dB のときはフィルターを通しません。
+
+### 挿入エフェクトと Variation
 
 SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=70) は、指定した複数のパートをまとめて処理します。自動設定または SC-88Pro で、次の GS DT1 を送ります。表中のアドレスと値は16進です。モード変更時には以前のエフェクトの残響を消去します。
 

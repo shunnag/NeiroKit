@@ -184,7 +184,7 @@ Call `let saved = try synth.snapshot()` and `try synth.restore(saved)` on a seri
 
 Restoring stops sounding voices and clears effect tails. The target keeps its SoundFont, mapping rules, preferred reset mode, device number, sample rate, polyphony and output gain. MIDI addresses resolve again against this configuration. An unavailable direct preset becomes silent. If restoration fails, playback continues unchanged.
 
-In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles and non-default GS insertion settings require version 2. Recheck the required buffer size before saving. An older engine will reject a version 2 snapshot. The APIs may allocate temporary memory.
+In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles, non-default GS insertion settings and equalizer edits require version 2. Recheck the required buffer size before saving. An older engine will reject a version 2 snapshot. The APIs may allocate temporary memory.
 
 ## C host integration
 
@@ -211,7 +211,7 @@ Use `neiro_synth_advance` to skip audio. To set a mix level, start with a full-s
 
 - SMF formats 0 and 1, tempo changes, PPQ and SMPTE timing, split SysEx events and up to two MIDI ports per file (FF 21).
 - Two independent 16-channel input streams, 32 parts, running status, percussion, pitch bend, RPN, NRPN, pressure, modulation, portamento, volume, expression, pan, sustain and sostenuto.
-- GM1, selected GS and XG messages, receive switches, master and part parameters, shared drum setups, per-key edits, GS delay, SC-88Pro Gate Reverb and XG Variation types 05–08 in system and insertion modes. Instrument aliases and effects are approximations. See the [MIDI support table](MIDI.md) for limitations and the device manuals used for testing.
+- GM1, selected GS and XG messages, receive switches, master and part parameters, shared drum setups, per-key edits, GS two-band part EQ and XG five-band master EQ, GS delay, SC-88Pro Gate Reverb and XG Variation types 05–08 in system and insertion modes. Instrument aliases and effects are approximations. See the [MIDI support table](MIDI.md) for limitations and the device manuals used for testing.
 - Uncompressed SF2 with 16-bit or 24-bit samples, layered zones, loops, envelopes, LFOs, filters, common modulators, exclusive classes, 32-tap resampling, chorus and reverb. The default limit is 64 sample voices for live instruments and 256 for ordinary synths, configurable up to 1,024. Layers use separate voices.
 - SF3, DLS and SMF format 2 are unsupported.
 

@@ -112,6 +112,8 @@ struct Synth: BitwiseCopyable {
         if frames <= 0 { return }
         skipping = false
         let assigned = modules[0].effects.insertion.mask
+        let eqParts = modules[0].effects.eq.parts
+        let eqActive = modules[0].effects.eq.active
         var offset = 0
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
@@ -123,7 +125,7 @@ struct Synth: BitwiseCopyable {
                 return
             }
             let count = min(Mix.blockSize, frames - offset)
-            modules[0].mix.clear()
+            modules[0].mix.clear(equalize: eqActive && !modules[0].effects.eq.master)
             if dual { modules[1].mix.clear() }
             for i in 0..<voices.limit where voices.slots[i].region != nil {
                 let v = voices.slots.baseAddress! + i
@@ -132,7 +134,8 @@ struct Synth: BitwiseCopyable {
                 let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
                 let gs = assigned != 0 && assigned & (1 << channel) != 0 &&
                     (!dual || channels[channel].input < 16)
-                modules[b].mix.add(v, samples, active, insert: insert, gs: gs)
+                let equalize = eqParts != 0 && eqParts & (1 << channel) != 0
+                modules[b].mix.add(v, samples, active, insert: insert, gs: gs, equalize: equalize)
             }
             voices.trim()
             for b in 0..<(dual ? 2 : 1) {
@@ -140,8 +143,11 @@ struct Synth: BitwiseCopyable {
                 let scale = gain * modules[b].master * modules[b].attenuation
                 let l = scale * min(1, 1 - modules[b].pan)
                 let r = scale * min(1, 1 + modules[b].pan)
-                if mix.sends != 0 || modules[b].effects.hasTail {
+                if mix.sends != 0 || modules[b].effects.hasTail || eqActive {
                     modules[b].effects.apply(mix, count)
+                    if eqActive && modules[b].effects.eq.master {
+                        modules[b].effects.eq.apply(mix, count)
+                    }
                 }
                 if add || b > 0 {
                     for i in 0..<count {

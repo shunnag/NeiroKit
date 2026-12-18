@@ -132,6 +132,12 @@ extension Synth {
             return
         }
 
+        let gsEQ = !dual && Profile.canUseGSEQ(modules[b].profile)
+        if mid == 2 {
+            if gsEQ && length == 1 { modules[b].effects.eq.gsParameter(low, value) }
+            return
+        }
+
         // In mode 2 only group A has an insertion processor.
         let pro = b == 0 && (modules[b].profile == Profile.pro || modules[b].profile == Profile.auto)
         if mid == 3 {
@@ -145,7 +151,9 @@ extension Synth {
         }
         let part = port * 16 + blockPart(mid & 15), ch = channels + part
         if mid >> 4 == 4 && length == 1 {
-            if low == 0x22 && pro {
+            if low == 0x20 && gsEQ {
+                modules[b].effects.eq.setPart(part, value)
+            } else if low == 0x22 && pro {
                 modules[b].effects.insertion.assign(part, value)
             } else if low == 0 && value <= 3 {
                 ch.pointee.cc[32] = value
@@ -232,6 +240,10 @@ extension Synth {
                 if low == 6 && (40...88).contains(value) { modules[0].transpose = value - 64; tune(port) }
                 if low == 0x7d && value < 4 { sharedDrums[value].keys.update(repeating: DrumKey(), count: 128) }
             }
+            return
+        }
+        if high == 2 && mid == 0x40 && length == 1 {
+            modules[0].effects.eq.xgParameter(low, value)
             return
         }
         if high == 2 && mid == 1 {

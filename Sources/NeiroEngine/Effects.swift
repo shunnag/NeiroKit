@@ -112,10 +112,12 @@ struct Effects {
     var insertion: GSInsertion
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var settings = EffectSettings()
+    var eq: Equalizer
 
     init(rate: Double, storage: Storage) throws {
         self.rate = rate
         room = try Room(rate, storage)
+        eq = try Equalizer(rate: rate, storage: storage)
         chorusLine = try Line(Int(rate * 0.06), storage)
         // GS side taps allow up to five times the center delay.
         delayLine = try Line(Int(rate * 5) + 2, storage)
@@ -124,11 +126,12 @@ struct Effects {
         clearShared()
     }
 
-    var hasTail: Bool { tail > 0 || variation.hasTail || insertion.hasTail }
+    var hasTail: Bool { tail > 0 || variation.hasTail || insertion.hasTail || eq.hasTail }
 
     mutating func clear() {
         variation.clear()
         insertion.clear()
+        eq.clear()
         clearShared()
     }
 
@@ -146,6 +149,7 @@ struct Effects {
         clearShared()
         variation.reset()
         insertion.restore(GSInsertionSettings())
+        eq.restore(EQSettings())
         settings = EffectSettings()
         mtReverb = .init(0, 5, 3, 0)
         settings.delayEnabled = !dual && (profile == Profile.sc88 || profile == Profile.pro || profile == Profile.map55)
@@ -174,7 +178,11 @@ struct Effects {
     }
 
     mutating func apply(_ mix: Mix, _ frames: Int) {
-        if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames) }
+        let processSends = mix.sends != 0 || tail > 0 || variation.hasTail || insertion.hasTail
+        let gsEQ = eq.active && !eq.master
+        if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ) }
+        if gsEQ { eq.apply(mix, frames) }
+        if !processSends { return }
         let s = settings
         let tau = 2 * Double.pi
         let step = tau * Double(s.chorusRate) / rate

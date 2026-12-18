@@ -36,6 +36,7 @@ private struct Snapshot {
     var dual = false
     var serial: UInt32 = 0
     var insertion = GSInsertionSettings()
+    var eq = EQSettings()
     let modules: UnsafeMutablePointer<ModuleState>
     let streams: UnsafeMutablePointer<MIDIStream>
     let channels: UnsafeMutablePointer<Channel>
@@ -63,14 +64,22 @@ private struct Snapshot {
         try codec.require(codec.position == SnapshotCodec.legacySize)
         if codec.extended {
             try codec.insertion(&insertion)
-            if Profile.isLite(modules[0].profile) {
-                try codec.require(!dual && insertion == GSInsertionSettings())
-            } else {
-                try codec.require(insertion != GSInsertionSettings())
-                try codec.require(modules[0].profile == Profile.auto || modules[0].profile == Profile.pro)
+            let profile = modules[0].profile
+            var mask: UInt32 = eq == EQSettings() ? 0 : SnapshotCodec.equalizer
+            if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
+            try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
+            if mask & SnapshotCodec.equalizer != 0 {
+                try codec.equalizer(&eq)
+                try codec.require(!dual && eq.hasXG != eq.hasGS)
+                try codec.require(eq.hasXG ? profile == Profile.xg : Profile.canUseGSEQ(profile))
             }
-            try codec.require(modules[0].variation == VariationSettings())
-            try codec.require(!dual || insertion.parts >> 16 == 0)
+            if insertion != GSInsertionSettings() {
+                try codec.require(profile == Profile.auto || profile == Profile.pro)
+                try codec.require(!dual || insertion.parts >> 16 == 0)
+            } else {
+                try codec.require(mask != 0 || (Profile.isLite(profile) && !dual))
+            }
+            if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         }
         try codec.require(codec.position == codec.size)
     }
@@ -78,6 +87,7 @@ private struct Snapshot {
     mutating func capture(_ s: Synth) throws {
         dual = s.dual
         insertion = s.modules[0].effects.insertion.settings
+        eq = s.modules[0].effects.eq.settings
         serial = UInt32(truncatingIfNeeded: s.noteSerial)
         for i in 0..<(dual ? 2 : 1) {
             let m = s.modules[i]
@@ -157,6 +167,7 @@ private struct Snapshot {
             s.modules[i].effects.settings = m.fx
             s.modules[i].effects.variation.restore(m.variation)
             s.modules[i].effects.insertion.restore(i == 0 ? insertion : GSInsertionSettings())
+            s.modules[i].effects.eq.restore(i == 0 ? eq : EQSettings())
             s.streams[i].copy(from: streams[i])
         }
         for i in 0..<4 { s.sharedDrums[i].copy(from: shared[i]) }
@@ -173,6 +184,7 @@ private struct Snapshot {
 public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let module = Instrument(handle).pointee.modules
+    if module[0].effects.eq.settings != EQSettings() { return SnapshotCodec.bytes(SnapshotCodec.equalizer) }
     if Profile.isLite(module[0].profile) { return SnapshotCodec.extendedSize }
     return module[0].effects.insertion.settings == GSInsertionSettings()
         ? SnapshotCodec.legacySize : SnapshotCodec.extendedSize
@@ -200,7 +212,7 @@ public func saveState(_ handle: OpaquePointer?, _ buffer: UnsafeMutableRawPointe
 
 @_cdecl("neiro_synth_restore")
 public func restoreState(_ handle: OpaquePointer?, _ buffer: UnsafeRawPointer?, _ size: Int) -> Int32 {
-    guard let handle, let buffer, size == SnapshotCodec.legacySize || size == SnapshotCodec.extendedSize else {
+    guard let handle, let buffer, SnapshotCodec.validSize(size) else {
         return 0
     }
     let storage = Storage()

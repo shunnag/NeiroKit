@@ -339,3 +339,18 @@ private func replaceChecksum(_ data: inout Data) {
     try restored.restore(legacy)
     #expect(try restored.snapshot() == legacy)
 }
+
+@Test func rejectsInvalidEqualizerSectionsEvenWithValidCRC() throws {
+    let s = try makeStateSynth(.xg)
+    s.send(Wire.xg([2, 0x40, 9, 72]))
+    let saved = try s.snapshot()
+    let prefix = 87_527 + 38
+    #expect(saved.count == prefix + 4 + 29)
+    for i in [prefix, prefix + 4, prefix + 8, prefix + 12, prefix + 15, prefix + 32] {
+        var damaged = saved
+        damaged[i] = i == prefix ? 2 : (i == prefix + 4 || i == prefix + 15 ? 0 : 127)
+        replaceChecksum(&damaged)
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(damaged) }
+        #expect(try s.snapshot() == saved)
+    }
+}

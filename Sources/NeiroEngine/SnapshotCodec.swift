@@ -11,7 +11,24 @@ struct SnapshotCodec {
     static let legacySize = headerSize + 5 + 2 * (moduleSize + streamSize) + 32 * channelSize + 36 * drumSize
     static let extendedSize = legacySize + 4 + 2 + 32
     let size: Int
-    var extended: Bool { size == Self.extendedSize }
+    var extended: Bool { size >= Self.extendedSize }
+
+    // Version 2 retains its original prefix. A nonempty optional block has
+    // a presence mask followed by its fields in bit order. Refuse unknown
+    // bits, unsupported combinations and inconsistent lengths on restore.
+    static let equalizer: UInt32 = 1
+    static let supported = equalizer
+
+    static func bytes(_ mask: UInt32) -> Int {
+        if mask == 0 { return extendedSize }
+        var n = extendedSize + 4
+        if mask & equalizer != 0 { n += 4 + 4 + 21 }
+        return n
+    }
+
+    static func validSize(_ n: Int) -> Bool {
+        n == legacySize || (extendedSize...bytes(supported)).contains(n)
+    }
 
     let input: UnsafeRawPointer?
     let output: UnsafeMutableRawPointer?
@@ -113,6 +130,19 @@ struct SnapshotCodec {
             if settings.program == GSInsertionSettings.gate && (i == 0x13 || i == 0x14) {
                 try require((52...76).contains(value))
             }
+        }
+    }
+
+    mutating func equalizer(_ eq: inout EQSettings) throws {
+        try uint32(&eq.parts)
+        for i in 0..<4 {
+            try byte(&eq.gs[i])
+            try require(EQSettings.validGS(i, Int(eq.gs[i])))
+        }
+        for i in 0...20 {
+            try byte(&eq.xg[i])
+            if i == 8 || i == 12 || i == 16 { try require(eq.xg[i] == 0) }
+            else { try require(EQSettings.validXG(i, Int(eq.xg[i]))) }
         }
     }
 

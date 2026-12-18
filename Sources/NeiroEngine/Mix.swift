@@ -12,22 +12,26 @@ private extension SIMD4 where Scalar == Float {
 struct Mix {
     static let blockSize = 64
     let left, right, insertL, insertR, room, chorus, delay: UnsafeMutablePointer<Float>
+    let eqL, eqR: UnsafeMutablePointer<Float>
     var sends = 0
 
     init(storage: Storage) throws {
         let block = Self.blockSize
-        left = try storage.allocate(Float.self, count: block * 7)
+        left = try storage.allocate(Float.self, count: block * 9)
         right = left + block
         insertL = right + block
         insertR = insertL + block
         room = insertR + block
         chorus = room + block
         delay = chorus + block
-        left.initialize(repeating: 0, count: block * 7)
+        eqL = delay + block
+        eqR = eqL + block
+        left.initialize(repeating: 0, count: block * 9)
     }
 
-    mutating func clear() {
+    mutating func clear(equalize: Bool = false) {
         left.update(repeating: 0, count: Self.blockSize * 7)
+        if equalize { eqL.update(repeating: 0, count: Self.blockSize * 2) }
         sends = 0
     }
 
@@ -39,24 +43,26 @@ struct Mix {
 
     @inline(__always)
     mutating func add(_ source: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int,
-                      insert: Bool, gs: Bool) {
+                      insert: Bool, gs: Bool, equalize: Bool) {
         let v = Send(left: source.pointee.left, right: source.pointee.right, dry: source.pointee.dry,
                      reverbSend: source.pointee.reverbSend, chorusSend: source.pointee.chorusSend,
                      delaySend: source.pointee.delaySend)
         // Choose the last send once so dry voices avoid unused buses.
         // GS applies the system effect sends to the combined insertion return.
-        if gs { add(v, samples, count, true, last: 0) }
-        else if v.delaySend != 0 { add(v, samples, count, insert, last: 3) }
-        else if v.chorusSend != 0 { add(v, samples, count, insert, last: 2) }
-        else if v.reverbSend != 0 { add(v, samples, count, insert, last: 1) }
-        else { add(v, samples, count, insert, last: 0) }
+        let l = insert || gs ? insertL : (equalize ? eqL : left)
+        let r = insert || gs ? insertR : (equalize ? eqR : right)
+        if insert || gs { sends = 3 }
+        if gs { add(v, samples, count, l, r, last: 0) }
+        else if v.delaySend != 0 { add(v, samples, count, l, r, last: 3) }
+        else if v.chorusSend != 0 { add(v, samples, count, l, r, last: 2) }
+        else if v.reverbSend != 0 { add(v, samples, count, l, r, last: 1) }
+        else { add(v, samples, count, l, r, last: 0) }
     }
 
     @inline(__always)
     private mutating func add(_ v: Send, _ samples: UnsafePointer<Float>, _ count: Int,
-                              _ insert: Bool, last: Int) {
-        let l = insert ? insertL : left, r = insert ? insertR : right
-        sends = max(sends, insert ? 3 : last)
+                              _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, last: Int) {
+        sends = max(sends, last)
         var i = 0
         typealias Vector = SIMD4<Float>
         let dry = Vector(repeating: v.dry)
