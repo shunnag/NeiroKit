@@ -86,7 +86,7 @@ struct GSPitch {
     mutating func process(_ pair: Pair, attack: Pair) -> Pair {
         let mono = (pair.x + pair.y) * 0.5
         let unison = a.increment == 0 || (dual && b.increment == 0)
-        let sample = mono - attack.y + last * feedback
+        let sample = mono - attack.y + gsLoopReturn(last * feedback)
         // Reuse the free side of the mono delay for the attack.
         // The return enters the feedback loop just once.
         line.push(Pair(sample, unison ? attack.y : attack.x))

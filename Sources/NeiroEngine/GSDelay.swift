@@ -120,7 +120,7 @@ struct GSDelay {
         // With delay zero, take the feedback path from one sample back.
         // Fractional offsets below one frame can still include direct input.
         let past = line.pair(Pair(max(1, delays.x), max(1, delays.y)))
-        let returned = filter(past) * feedback
+        let returned = gsLoopReturn(filter(past) * feedback)
         line.push(x + (cross ? Pair(returned.y, returned.x) : returned))
         if delays.x < 1 || delays.y < 1 {
             let immediate = line.pair(delays)
@@ -133,7 +133,7 @@ struct GSDelay {
     private mutating func multi(_ x: Pair) -> Pair {
         let first = code == 0x0154 ? time : taps.x
         let repeatTap = line.tap(max(1, first), 0)
-        let y = filter(Pair(repeating: repeatTap)) * feedback
+        let y = gsLoopReturn(filter(Pair(repeating: repeatTap)) * feedback)
         line.push(Pair(repeating: (x.x + x.y) * 0.5) + y)
         let a = first < 1 ? line.tap(first, 0) : repeatTap
         if code == 0x0154 {

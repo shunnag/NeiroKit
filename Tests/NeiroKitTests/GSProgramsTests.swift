@@ -618,3 +618,32 @@ private let gsTypes: [Int] = {
     }
     #expect(distinct == 20)
 }
+
+@Test func gsDelayKeepsTheFirstTapLinearAndBoundsOnlyTheRepeat() throws {
+    // 25 ms is exactly 11 cycles at 440 Hz. With +98% feedback, every
+    // recurrence reinforces the preceding one. Use an over-range first
+    // tap as well as a quiet one to distinguish a return from a master clip.
+    for layers in [1, 12] {
+        let zone = Fixture.Zone(generators: Fixture.base + [(53, 0)])
+        let bank = try Fixture.bank(Fixture.sf2(zones: Array(repeating: zone, count: layers)))
+        let s = try Synthesizer(soundFont: bank, sampleRate: 44000, configuration: .init(profile: .sc88Pro))
+        s.setGain(1)
+        let dry = play(s, [], 44000)
+        if layers == 12 { #expect(peak(dry) > 1) }
+        let setups: [(Int, UInt8, [(UInt8, UInt8)])] = [
+            (0x150, 5, [(3,75), (4,75)]),
+            (0x157, 6, [(3,75), (7,127), (8,0), (9,0)]),
+            (0x161, 5, [(3,64), (6,75), (0x14,64)])
+        ]
+        for (type, address, settings) in setups {
+            let d = patch(type, edits: settings + [(0x12,127)])
+            let delayed = play(s, d + set(address,64), 44000)
+            let high = play(s, d + set(address,113), 44000)
+            #expect(delayed.prefix(2200).allSatisfy { $0 == 0 })
+            #expect(delayed[2200..<4400].elementsEqual(dry.prefix(2200)))
+            #expect(high.prefix(4400).elementsEqual(delayed.prefix(4400)))
+            let repeatPeak = zip(high, delayed).map { abs($0 - $1) }.max()!
+            #expect(repeatPeak > 0.95 && repeatPeak <= 1.25001)
+        }
+    }
+}

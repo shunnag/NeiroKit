@@ -79,3 +79,22 @@ func gsDamping(_ value: UInt8, _ gs: GSCurves) -> Double {
     let g = gs.cutoff(value + 8)
     return 2 * g / (1 + 2 * g)
 }
+
+// Keep the recirculating signal linear through full scale. At very short
+// delay times repeated passes at 98% feedback can otherwise add up to 50x
+// the input. Above full scale, bend the return smoothly toward 1.25. Apply
+// the same gain to both sides, leaving the dry signal and first tap alone.
+@inline(__always)
+private func gsLoopGain(_ peak: Double) -> Double {
+    if peak <= 1 { return 1 }
+    let x = peak - 1
+    return (1 + x / sqrt(1 + 16 * x * x)) / peak
+}
+
+@inline(__always)
+func gsLoopReturn(_ x: SIMD2<Double>) -> SIMD2<Double> {
+    x * gsLoopGain(max(abs(x.x), abs(x.y)))
+}
+
+@inline(__always)
+func gsLoopReturn(_ x: Double) -> Double { x * gsLoopGain(abs(x)) }
