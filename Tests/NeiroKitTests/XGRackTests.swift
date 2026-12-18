@@ -288,3 +288,54 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
         }
     }
 }
+
+@Test func xgChorusDelayUsesProgramUnitsAndDryWetIsIndependent() throws {
+    let s = try burst()
+    for slot in 0...2 {
+        for type: UInt8 in [0x41, 0x42, 0x43, 0x44] {
+            let setup = Wire.xgOn + effect(slot, type) + edit(slot, 2, 0)
+                + edit(slot, type == 0x44 ? 3 : 4, 100)
+            s.send(setup + edit(slot, 10, 127) + tone)
+            #expect(peak(s.render(frames: 440)) == 0)
+            #expect(peak(s.render(frames: 120)) > 0.01)
+            s.send(setup + edit(slot, 10, 1) + tone)
+            #expect(peak(s.render(frames: 120)) > 0.01)
+            #expect(peak(s.render(frames: 600)) == 0)
+        }
+    }
+}
+
+@Test func xgAlternateChorusPresetsAndAmbienceHaveSeparateStereoTaps() throws {
+    let s = try Fixture.synth()
+    func play(_ program: [UInt8]) throws -> [Float] {
+        s.send(Wire.xgOn + program + Wire.xg([2, 1, 0x5b, 0]) + edit(2, 10, 127))
+        let saved = try s.snapshot()
+        try s.restore(saved)
+        s.send(tone)
+        return s.render(frames: 4096)
+    }
+    for type: UInt8 in [0x41, 0x42, 0x43, 0x48] {
+        let a = try play(Wire.xg([2, 1, 0x40, type, 0]))
+        let b = try play(Wire.xg([2, 1, 0x40, type, 8]))
+        #expect(peak(a) > 0 && peak(b) > 0 && !a.elementsEqual(b))
+    }
+    let ambience = try play(effect(2, 0x58) + edit(2, 1, 40) + edit(2, 2, 1))
+    #expect(peak(ambience) > 0 && ambience.prefix(2 * 176).allSatisfy { $0 == 0 })
+    #expect(stride(from: 0, to: ambience.count, by: 2).allSatisfy { ambience[$0] == -ambience[$0 + 1] })
+}
+
+@Test func xgPitchChangeAndDetuneUseTheSamplingClock() throws {
+    let s = try Fixture.synth()
+    for delta in [-12, 12] {
+        var cmd = Wire.xgOn + effect(2, 0x50)
+        for (id, v) in [(1, delta + 64), (3, 64), (4, 64), (10, 127)] { cmd += edit(2, id, v) }
+        s.send(cmd + tone)
+        _ = s.render(frames: 4000)
+        let pcm = s.render(frames: 22000)
+        #expect(abs(frequency(pcm) - (delta < 0 ? 220 : 880)) < 15)
+    }
+    s.send(Wire.xgOn + effect(0, 0x57) + edit(0, 1, 114) + edit(0, 10, 127) + tone)
+    _ = s.render(frames: 4000)
+    let output = s.render(frames: 22000)
+    #expect(frequency(output) > 448 && frequency(Array(output.dropFirst())) < 432)
+}

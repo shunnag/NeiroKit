@@ -22,6 +22,17 @@ func xgLFOFrequency(_ code: Int) -> Double {
     return (Double(steps) * (44100.0 / 1048576) * precision).rounded() / precision
 }
 
+// MU100 tables 2 and 7. Interpolate the longer offsets in tenths of ms.
+func xgOffsetMS(_ n: Int) -> Double {
+    if n <= 100 { return Double(n) * 0.1 }
+    if n <= 105 { return 10 + Double(n - 100) * 1.1 }
+    return (155 + (Double(n - 105) * (345.0 / 22.0)).rounded()) * 0.1
+}
+
+func xgDelayMS(_ n: Int) -> Double {
+    (1 + (Double(n) * (3999.0 / 127.0)).rounded()) * 0.1
+}
+
 private struct Phase {
     var position: UInt64 = 0, increment: UInt64 = 0
     static let cycle = 18446744073709551616.0
@@ -53,7 +64,9 @@ private struct Phase {
 // also serves the fixed-tap programs, but those cannot run at the same
 // time in this slot. A program change invalidates it in constant time.
 struct XGMotion {
-    private var phase = Phase(), offset: UInt64 = 0
+    private var phase = Phase(), second = Phase(), offset: UInt64 = 0
+    private var lPan = SIMD2<Double>.zero, rPan = SIMD2<Double>.zero
+    private var base = SIMD2<Double>.zero, reversed = false
     private let rate: Double
     private let stages: UnsafeMutablePointer<SIMD2<Double>>
     private let history: UnsafeMutableBufferPointer<SIMD2<Float>>
@@ -79,7 +92,7 @@ struct XGMotion {
     }
 
     mutating func clear(restart: Bool) {
-        if restart { phase.position = 0 }
+        if restart { phase.position = 0; second.position = 0 }
         pos = 0
         filled = 0
         tail = 0
@@ -97,7 +110,35 @@ struct XGMotion {
         count = 0
         offset = 0
         stereo = false
+        feedback = 0
         switch p.msb {
+        case 0x41...0x44:
+            stereo = p.msb == 0x43 || p[15] != 0
+            width = rate * depth * (p.msb == 0x43 ? 0.0016 : 0.004)
+            center = max(width, xgOffsetMS(p[p.msb == 0x44 ? 3 : 4]) * rate / 1000)
+            if p.msb != 0x44 { feedback = Double(p[3] - 64) / 68 }
+            offset = p.msb == 0x43 ? Phase.offset((p[14] - 64) * 3) : 1 << 62
+        case 0x50, 0x57:
+            let detune = p.msb == 0x57
+            if detune {
+                base = SIMD2(xgOffsetMS(p[2]), xgOffsetMS(p[3])) * (rate / 1000)
+            } else {
+                base = .init(repeating: xgDelayMS(p[2]) * rate / 1000)
+                feedback = Double(p[5] - 64) / 64
+                lPan = Self.pan(p[11]) * (Double(p[12]) / 127)
+                rPan = Self.pan(p[13]) * (Double(p[14]) / 127)
+            }
+            width = max(8, (rate * 0.04).rounded())
+            let coarse = Double(p[1] - 64) * (detune ? 1 : 100)
+            let cents = detune ? SIMD2(coarse, -coarse)
+                               : SIMD2(coarse + Double(p[3] - 64), coarse + Double(p[4] - 64))
+            phase.increment = shiftIncrement(cents.x)
+            second.increment = shiftIncrement(cents.y)
+            stereo = detune
+            reversed = p.lsb == 1
+        case 0x58:
+            center = xgOffsetMS(p[1]) * rate / 1000
+            reversed = p[2] == 1
         case 0x45:
             width = 0.00085 * rate * depth
         case 0x46:
@@ -117,8 +158,19 @@ struct XGMotion {
         }
     }
 
+    private static func pan(_ code: Int) -> SIMD2<Double> {
+        let angle = Double(code - 1) * Double.pi / 252
+        return SIMD2(cos(angle), sin(angle))
+    }
+
+    private func shiftIncrement(_ cents: Double) -> UInt64 {
+        let step = (1 - exp2(cents / 1200)) / width
+        return UInt64(bitPattern: Int64((step * Phase.cycle).rounded()))
+    }
+
     mutating func advance(_ frames: Int) {
         phase.position &+= phase.increment &* UInt64(frames)
+        second.position &+= second.increment &* UInt64(frames)
     }
 
     // Linear interpolation of a causal tap. Zero delay returns the
@@ -132,15 +184,71 @@ struct XGMotion {
         return x.addingProduct(y - x, distance - Double(n))
     }
 
-    private mutating func vibrato(_ pair: SIMD2<Double>, _ l: Double, _ r: Double) -> SIMD2<Double> {
-        if width == 0 { return pair }
+    private mutating func push(_ pair: SIMD2<Double>) {
         history[pos] = SIMD2(Float(pair.x), Float(pair.y))
         filled = min(filled + 1, history.count)
-        let out = SIMD2(tap(width * (1 + l), 0), tap(width * (1 + r), 1))
+    }
+
+    private mutating func move(_ active: Bool, _ limit: Double) {
         pos += 1
         if pos == history.count { pos = 0 }
-        if pair != .zero { tail = Int(2 * width) + 2 }
+        if active { tail = Int(limit) + 2 }
         else if tail > 0 { tail -= 1 }
+    }
+
+    // Hann windows on two heads half a cycle apart add to unity. The tap
+    // speed follows the requested pitch ratio, including negative shifts.
+    private func shift(_ head: Phase, _ ch: Int) -> Double {
+        if head.increment == 0 { return tap(base[ch], ch) }
+        let t = Double(head.position) / Phase.cycle
+        let weight = 0.5 - 0.5 * head.sine(1 << 62)
+        let a = tap(base[ch] + width * t, ch)
+        let b = tap(base[ch] + width * (t < 0.5 ? t + 0.5 : t - 0.5), ch)
+        return b.addingProduct(weight, a - b)
+    }
+
+    private mutating func detune(_ pair: SIMD2<Double>, ensemble: Bool) -> SIMD2<Double> {
+        let source = pair + loop * feedback
+        push(source)
+        let out = SIMD2(shift(phase, 0), shift(second, 1))
+        move(source != .zero, max(base.x, base.y) + width)
+        advance(1)
+        if ensemble { return out }
+        loop = reversed ? SIMD2(out.y, out.x) : out
+        return lPan * out.x + rPan * out.y
+    }
+
+    private func voice(_ l: Double, _ r: Double) -> SIMD2<Double> {
+        SIMD2(tap(center + width * l, 0), tap(center + width * r, 1))
+    }
+
+    private mutating func modulate(_ x: SIMD2<Double>, _ type: Int, _ l: Double, _ r: Double,
+                                   _ q: Double) -> SIMD2<Double> {
+        let source = x + loop * feedback
+        push(source)
+        var out = voice(l, r)
+        if type == 0x42 || type == 0x44 {
+            // Three phases, with quadrature between the stereo outputs.
+            let a = -0.5 * l, b = 0.8660254037844386 * q
+            let c = -0.5 * q, d = 0.8660254037844386 * l
+            out += voice(a + b, c - d) + voice(a - b, c + d)
+            if type == 0x44 {
+                out += voice(-l, -r) + voice(-a - b, -c + d) + voice(-a + b, -c - d)
+                out *= 1.0 / 6
+            } else {
+                out *= 1.0 / 3
+            }
+        }
+        move(source != .zero, center + width)
+        if feedback != 0 { loop = out }
+        return out
+    }
+
+    private mutating func vibrato(_ pair: SIMD2<Double>, _ l: Double, _ r: Double) -> SIMD2<Double> {
+        if width == 0 { return pair }
+        push(pair)
+        let out = SIMD2(tap(width * (1 + l), 0), tap(width * (1 + r), 1))
+        move(pair != .zero, 2 * width)
         return out
     }
 
@@ -173,11 +281,19 @@ struct XGMotion {
     mutating func process(_ pair: SIMD2<Double>, type: Int) -> SIMD2<Double> {
         let mono = SIMD2<Double>(repeating: 0.5 * (pair.x + pair.y))
         let x = stereo ? pair : mono
+        if type == 0x50 || type == 0x57 { return detune(x, ensemble: type == 0x57) }
+        if type == 0x58 {
+            push(mono)
+            let y = tap(center, 0)
+            move(mono != .zero, center)
+            return SIMD2(y, reversed ? -y : y)
+        }
         let wave = phase.sine(), other = offset == 0 ? wave : phase.sine(offset)
         let front = phase.sine(1 << 62)
         let saw = Double(Int64(bitPattern: phase.position)) / (0.5 * Phase.cycle)
         advance(1)
         switch type {
+        case 0x41...0x44: return modulate(x, type, wave, other, front)
         case 0x45:
             let pan = wave * (0.6 * depth)
             return vibrato(mono, front, -front) * SIMD2(1 - pan, 1 + pan)

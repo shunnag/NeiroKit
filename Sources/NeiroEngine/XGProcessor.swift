@@ -87,10 +87,11 @@ struct XGProcessor {
         switch p.msb {
         case 5...8:
             shelves(p[13], p[14] - 64, p[15], p[16] - 64)
-        case 0x45...0x48, 0x4e:
+        case 0x41...0x48, 0x4e, 0x50, 0x57, 0x58:
             moving = true
             motion.configure(p, variation: variationBlock)
-            shelves(p[6], p[7] - 64, p[8], p[9] - 64)
+            if p.msb == 0x57 { shelves(p[11], p[12] - 64, p[13], p[14] - 64) }
+            else if p.msb != 0x50 { shelves(p[6], p[7] - 64, p[8], p[9] - 64) }
             if p.msb <= 0x47 && variationBlock { peak(p[11], p[12] - 64, p[13]) }
             let mix = p[10] == 0 ? 127 : p[10]
             dry = min(1, Double(127 - mix) / 63)

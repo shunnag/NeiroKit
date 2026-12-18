@@ -18,11 +18,16 @@ struct XGProgram: Equatable {
     var delay: Bool { (5...8).contains(msb) && lsb == 0 }
     var active: Bool {
         switch (msb, lsb) {
+        case (0x50, 0...1): true
+        case (0x41...0x42, 0...2), (0x41...0x43, 8), (0x43, 0...1), (0x44, 0), (0x57...0x58, 0): true
         case (5...8, 0), (0x45...0x4e, 0), (0x48, 8), (0x49, 1), (0x51, 0), (0x53...0x55, 0): true
         default: false
         }
     }
-    var dedicated: Bool { active && msb != 0x55 && lsb == 0 }
+    var dedicated: Bool {
+        if (0x41...0x43).contains(msb) { return active }
+        return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
+    }
 
     subscript(_ id: Int) -> Int { Int(values[id - 1]) }
 
@@ -38,6 +43,19 @@ struct XGProgram: Equatable {
         case 6: values = SIMD16(2500, 3750, 3400, 3750, 81, 10, 0, 0, 0, 64, 0, 0, 28, 64, 46, 64)
         case 7: values = SIMD16(2500, 81, 3300, 81, 10, 1250, 1650, 64, 0, 64, 0, 0, 28, 64, 46, 64)
         case 8: values = SIMD16(2500, 3300, 81, 2, 10, 0, 0, 0, 0, 64, 0, 0, 28, 64, 46, 64)
+        case 0x41, 0x42:
+            let tone = low == 8 ? 3 : low
+            let speeds = high == 0x41 ? SIMD4<UInt16>(6, 12, 26, 9) : SIMD4<UInt16>(10, 17, 30, 6)
+            let widths = SIMD4<UInt16>(54, 78, 46, 94)
+            let delays = SIMD4<UInt16>(106, 96, 112, 99)
+            values = SIMD16(speeds[tone], widths[tone], high == 0x41 ? 77 : 64, delays[tone],
+                            0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0)
+        case 0x43:
+            values = SIMD16(low == 0 ? 6 : 15, 72, low == 1 ? 22 : 105, low == 8 ? 8 : 22,
+                            0, 28, 64, 46, 64, 64, 46, 64, 10, 124, 0, 0)
+        case 0x44: values = SIMD16(12, 70, 106, 0, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0)
+        case 0x57: values = SIMD16(72, 30, 40, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0)
+        case 0x58: values = SIMD16(106, 1, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0)
         case 0x45: values = SIMD16(76, 84, 0, 0, 0, 20, 64, 46, 64, 127, 34, 64, 10, 0, 0, 0)
         case 0x46: values = SIMD16(80, 84, 0, 0, 0, 20, 64, 46, 64, 0, 34, 64, 10, 64, 0, 0)
         case 0x47: values = SIMD16(20, 100, 0, 0, 0, 20, 64, 46, 64, 0, 34, 64, 10, 0, 0, 0)
@@ -52,6 +70,7 @@ struct XGProgram: Equatable {
             values = SIMD16(64, 34, 64, 10, 64, 20, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x4d:
             values = SIMD16(20, 64, 46, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x50: values = SIMD16(64, 0, 71, 57, 64, 0, 0, 0, 0, 64, 1, 100, 127, 100, 0, 0)
         case 0x51: values = SIMD16(44, 44, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x53: values = SIMD16(4, 9, 109, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x54: values = SIMD16(0, 9, 67, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -66,20 +85,31 @@ struct XGProgram: Equatable {
             return XGProgram.compressor(id - 11, value)
         }
         switch (msb, id) {
+        case (0x41...0x44, 1...2), (0x41...0x43, 4), (0x44, 3),
+             (0x57, 2...3), (0x58, 1): return value <= 127
+        case (0x41...0x43, 3), (0x41...0x44, 10), (0x57...0x58, 10): return (1...127).contains(value)
+        case (0x41...0x42, 15), (0x58, 2): return value <= 1
+        case (0x43, 14): return (4...124).contains(value)
+        case (0x57, 1): return (14...114).contains(value)
         case (0x45...0x48, 1...2), (0x46...0x48, 3), (0x4e, 1...3), (0x4e, 11): return value <= 127
-        case (0x45...0x48, 6), (0x4e, 6): return (4...40).contains(value)
-        case (0x45...0x48, 7), (0x45...0x48, 9), (0x45...0x47, 12),
+        case (0x41...0x48, 6), (0x4e, 6), (0x57, 11), (0x58, 6): return (4...40).contains(value)
+        case (0x41...0x48, 7), (0x41...0x48, 9), (0x41...0x47, 12),
+             (0x57, 12), (0x57, 14), (0x58, 7), (0x58, 9),
              (0x4e, 7), (0x4e, 9): return (52...76).contains(value)
-        case (0x45...0x48, 8), (0x4e, 8): return (28...58).contains(value)
+        case (0x41...0x48, 8), (0x4e, 8), (0x57, 13), (0x58, 8): return (28...58).contains(value)
         case (0x45, 10), (0x48, 4), (0x48, 10), (0x4e, 10): return (1...127).contains(value)
-        case (0x45...0x47, 11): return (14...54).contains(value)
-        case (0x45...0x47, 13), (0x4e, 4): return (10...120).contains(value)
+        case (0x41...0x47, 11): return (14...54).contains(value)
+        case (0x41...0x47, 13), (0x4e, 4): return (10...120).contains(value)
         case (0x46, 14): return (4...124).contains(value)
         case (0x46, 15): return value <= 1
         case (0x47, 4): return value <= 5
         case (0x48, 11): return (lsb == 0 ? 4...12 : 3...6).contains(value)
         case (0x48, 12): return lsb == 0 && value <= 1
         case (0x48, 13): return lsb == 8 && (4...124).contains(value)
+        case (0x50, 1): return (40...88).contains(value)
+        case (0x50, 2), (0x50, 12), (0x50, 14): return value <= 127
+        case (0x50, 3...4): return (14...114).contains(value)
+        case (0x50, 5), (0x50, 10...11), (0x50, 13): return (1...127).contains(value)
         case (0x51, 1): return (28...58).contains(value)
         case (0x51, 2...3), (0x54, 4): return value <= 127
         case (0x53, 1...5), (0x54, 1...2): return XGProgram.compressor(id, value)
