@@ -49,11 +49,10 @@ private let direct: [UInt8] = [0xb0, 10, 0, 91, 0, 93, 0, 0x90, 69, 115]
         s.send(Wire.xgOn + p + direct)
         return s.render(frames: 2500)
     }
-    let source = play([])
     for type: UInt8 in [0x4e, 0x52] {
         for alt: UInt8 in [1, 2] {
             for slot: UInt8 in [0, 1] {
-                #expect(play(setup(slot, type, alt)).elementsEqual(source))
+                #expect(play(setup(slot, type, alt)).elementsEqual(play(setup(slot, type, 0))))
             }
             let p = setup(2, type, alt)
             let y = play(p)

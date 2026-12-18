@@ -53,6 +53,15 @@ struct XGProgram: Equatable {
 
     subscript(_ id: Int) -> Int { Int(values[id - 1]) }
 
+    // Slots 1 and 2 each have a smaller subtype map. Gray cells on
+    // MU100 p. 10 resolve to column zero, including Variation-only
+    // subtypes such as Phaser 2 or Auto Wah + Distortion.
+    mutating func selectInsert(_ high: Int, _ low: Int) {
+        select(high, low)
+        if !dedicated && low != 0 { select(high, 0) }
+        if !dedicated { select(0x40, 0) }
+    }
+
     mutating func select(_ high: Int, _ low: Int) {
         msb = high
         lsb = low

@@ -75,7 +75,7 @@ struct XGRack {
         mask = 0
         hasTail = false
         let v = variation
-        system = v.system && (lines[2].enabled || dsp[2].program.active)
+        system = v.system && (lines[2].enabled || dsp[2].program.active || v.type == 0x40)
         for i in 0..<3 {
             let p = dsp[i].program
             let part = i < 2 ? p.part : (v.system ? 127 : v.part)
@@ -100,7 +100,7 @@ struct XGRack {
             switch address {
             case 0:
                 guard data[12] < 32 || data[12] == 127 else { return }
-                p.select(data[0], data[1])
+                p.selectInsert(data[0], data[1])
                 if !p.delay {
                     for id in 1...10 { p.edit(id, data[id + 1]) }
                 }
@@ -114,7 +114,7 @@ struct XGRack {
             }
         } else {
             switch (address, data.count) {
-            case (0, 2): p.select(data[0], data[1])
+            case (0, 2): p.selectInsert(data[0], data[1])
             case (2...11, 1) where !p.delay: p.edit(address - 1, data[0])
             case (12, 1) where data[0] < 32 || data[0] == 127: p.part = data[0]
             case (13...17, 1): p.controls[address - 13] = UInt8(data[0])
@@ -137,8 +137,13 @@ struct XGRack {
         var p = dsp[2].program
         switch address {
         case 0x40:
-            lines[2].set(address, value)
+            // MU100 p. 9. Unassigned LSBs use the basic program of
+            // the row. Empty rows in the upper half pass a system send
+            // through. Lower empty rows silence the return.
             p.select(value >> 7, value & 127)
+            if !p.active && p.lsb != 0 { p.select(p.msb, 0) }
+            let type = p.active ? p.msb : (p.msb >= 64 ? 64 : 0)
+            lines[2].set(address, type << 7 | p.lsb)
             // The original snapshot prefix already stores delay settings.
             // Only add a section when there is extra information to save.
             if !p.active || p.delay { p.select(0, 0) }
@@ -205,6 +210,7 @@ struct XGRack {
             let wet = lines[i].wet(filtered)
             return system ? wet : lines[i].mixed(filtered, wet)
         }
+        if system && lines[i].settings.type == 0x40 { return x * 0.5 }
         let out = dsp[i].step(x, variation: i == 2, system: system)
         if i == 2 && dsp[i].program.compound {
             let echo = lines[i].echo(out.x)

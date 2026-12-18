@@ -190,3 +190,43 @@ private func transient(_ rate: Int) throws -> Synthesizer {
         #expect(s.render(frames: 12_000).allSatisfy { $0 == 0 })
     }
 }
+
+@Test func xgThruPassesSystemSendsWhileNoEffectMutesTheReturn() throws {
+    let s = try Fixture.synth()
+    let system = Wire.xg([2, 1, 0x5a, 1]) + Wire.xg([8, 0, 0x11, 0])
+    func play(_ type: UInt8, _ low: UInt8 = 0, _ send: UInt8 = 127) throws -> [Float] {
+        s.send(Wire.xgOn + fx(type, low) + system)
+        let state = try s.snapshot()
+        try s.restore(state)
+        s.send([0xb0, 94, send] + note)
+        return s.render(frames: 1500)
+    }
+    let through = try play(64)
+    #expect(peak(through) > 0 && peak(through) == peak(through, channel: 1))
+    #expect(try play(64, 0, 0).allSatisfy { $0 == 0 })
+    for t: UInt8 in [0, 12, 15, 21, 63] {
+        #expect(try play(t, 42).allSatisfy { $0 == 0 })
+    }
+    for t: UInt8 in [64, 0x4f, 0x59, 0x5b, 0x7f] {
+        #expect(try play(t, 17).elementsEqual(through))
+    }
+}
+
+@Test func xgUnsetSubtypesSelectTheBasicProgramInEachSlot() throws {
+    let s = try Fixture.synth()
+    for n: UInt8 in 0...2 {
+        for t: UInt8 in [1, 5, 7, 0x14, 0x41, 0x48, 0x49, 0x4e, 0x52, 0x57, 0x60] {
+            func saved(_ low: UInt8) throws -> Data {
+                let select = n == 2 ? fx(t, low) : Wire.xg([3, n, 0, t, low]) + Wire.xg([3, n, 12, 0])
+                s.send(Wire.xgOn + select)
+                return try s.snapshot()
+            }
+            let base = try saved(0)
+            #expect(try saved(127) == base)
+            if t == 0x48 || t == 0x49 || t == 0x4e || t == 0x52 {
+                let alternate = try saved(t == 0x48 ? 8 : 1)
+                #expect((base == alternate) == (n != 2))
+            }
+        }
+    }
+}
