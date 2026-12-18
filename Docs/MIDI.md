@@ -201,7 +201,7 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 | GS | System Mode Set、GS Reset、DT1 の機器 ID・サイズ・チェックサム、マップ選択、入力の変更、受信スイッチ、音量・パン・移調・スケール調律、リズムマップ 1／2、ドラムパラメーター |
 | XG | XG System On、システムとマルチパートの主要な設定、受信スイッチ、鍵域・ベロシティ範囲、CC71〜74、DrumS1〜4 のパラメーターと初期化 |
 | イコライザー | GS のパート選択式2バンド EQ、XG のマスター5バンド EQ |
-| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、SC-88Pro Gate Reverb、XG Variation のディレイ 4 種 |
+| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、SC-88Pro Gate Reverb、[XG の 5 ブロック](#xg-のエフェクト) |
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
 
@@ -213,6 +213,8 @@ XG モードで [XG Native Bulk Dump](https://data.yamaha.com/files/download/oth
 | --- | ---: | --- |
 | `00 00 00` | 7 | 調律、音量、減衰、移調 |
 | `02 01 00`、`02 01 20`、`02 01 40` | 14、15、33 | リバーブ、コーラス、Variation |
+| `02 01 10`、`02 01 30`、`02 01 70` | 各 6 | リバーブ、コーラス、Variation のパラメーター 11〜16 |
+| `03 nn 00`、`03 nn 20`、`03 nn 30` | 18、6、20 | 挿入 1・2 の基本設定、追加パラメーター、ディレイ用の 2 バイト単位の設定 |
 | `02 40 00` | 21 | 5バンド EQ |
 | `08 nn 00`、`08 nn 30` | 41、63 | パート 1〜32 の音色、入力、調律、受信スイッチなど |
 | `3n rr 00` | 16 | DrumS1〜4 のキー 13〜91 |
@@ -239,9 +241,44 @@ SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_O
 
 内部では32本の反射音と2つのシェルビングフィルターで近似します。Mode 2 ではグループ A でのみ使用でき、ディレイへは送りません。パラメーター番号と時間の換算は Roland の [エフェクト一覧](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=180)、[換算表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=184)、[アドレス表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=198) に従います。
 
-XG Variation はタイプ MSB `05`（Delay L,C,R）、`06`（Delay L,R）、`07`（Echo）、`08`（Cross Delay）で LSB `00` を扱います。System 接続では CC94、リターン、パン、リバーブ／コーラスへの送りを使用します。Insertion 接続では指定した 1 パートの直接音に対して Dry/Wet を適用します。初期状態は Insertion で対象パートは未指定です。未知のタイプはバイパスします。[XG のタイプ番号](https://dk.yamaha.com/files/download/other_assets/2/318072/MU50E2.pdf#page=24) と [MU80 のパラメーター](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=3) を参照しました。
+### XG のエフェクト
 
-**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、独立した XG Insertion Effect ブロック、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
+[MU100 の一覧](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=4) を基準にしています。表の件数は MSB と LSB の組み合わせで、NO EFFECT と THRU を除きます。[選択テスト](../Tests/NeiroKitTests/XGProgramsTests.swift) では全 182 通りを個別に MIDI で選び、左右の入力レベルが異なる音に作用することを検査します。複数の機能が同じ処理を共有します。実機との音響的な一致は検証していません。
+
+| ブロック | 種類 | タイプのアドレス（16進） | 使い方 |
+| --- | ---: | --- | --- |
+| Reverb | 12 | `02 01 00` | CC91。ホール、ルーム、ステージ、プレート、White Room、Tunnel、Canyon、Basement |
+| Chorus | 14 | `02 01 20` | CC93。コーラス、セレステ、フランジャー、シンフォニック、アンサンブルデチューン、フェイザー |
+| Variation | 70 | `02 01 40` | CC94 を使う System 接続か、1 パートの Insertion 接続。初期状態は後者でパート未指定 |
+| Insertion 1、2 | 各 43 | `03 00 00`、`03 01 00` | 各ブロックを 1 パートに設定。`03 nn 0C` でパートを選択 |
+
+同じパートに重ねた場合は Insertion 1、Insertion 2、挿入接続の Variation の順で処理します。パート番号 `00`〜`1F` は A1〜B16、`7F` は未指定です。レイヤーを合成してから歪みやコンプレッサーをかけます。処理後の共有信号には、発音中の各レイヤーのゲインで重み付けした送り量を使用します。SF2 側で送りがある場合、CC91 や CC93 が 0 でも残響が生じます。
+
+- `02 01 5A` の `00` が挿入、`01` が System です。挿入では `02 01 5B` でパートを選び、対応するタイプではパラメーター 10 で原音とのバランスを変えます。System では CC94 の信号を処理し、リターン、パン、リバーブとコーラスへの送りを `02 01 56`〜`59` で調整します。Chorus から Reverb へは `02 01 2E` を使います。
+- タイプを指定するとパラメーターが初期化されます。未定義の LSB ではそのブロックの LSB 0 に戻ります。Variation で行全体が未定義の場合、MSB `00`〜`3F` は System では無音、挿入では通過です。`40`〜`7F` はどちらでも通過です。[MU100 の選択表](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=7) を参照してください。
+- Variation のパラメーター 1〜10 は `02 01 42`〜`54` の偶数アドレスに上位、下位の順で 7 ビットずつ送ります。挿入 1・2 ではディレイ 4 種（MSB `05`〜`08`）に `03 nn 30`〜`42` の偶数アドレスを使い、ほかのタイプには `03 nn 02`〜`0B` に各 1 バイトを送ります。パラメーター 11〜16 は Variation が `02 01 70`〜`75`、挿入が `03 nn 20`〜`25` です。
+- 演奏中の操作はモジュレーション、ベンド、チャンネルプレッシャー、AC1、AC2 の順で深さを設定します。Variation は `02 01 5C`〜`60`、挿入は `03 nn 0D`〜`11` です。初期値 `40` は効果なしです。操作対象はタイプごとに異なります。
+- パート単位では上の 5 入力とポリフォニックキープレッシャーを、音程、カットオフ、振幅、音程・フィルター・音量の LFO 深さに割り当てられます。`08 nn 1D`〜`28` と `08 nn 4D`〜`66` を使います。AC1 と AC2 の既定は CC16 と CC17 です。XG 初期状態ではチャンネルプレッシャーによるビブラートはオフです。音源のモジュレーターによる制御は独立して働きます。
+
+#### Swift でオルガンに回転効果をかける
+
+```swift
+let synth = try Synthesizer(soundFont: font, configuration: MIDIConfiguration(profile: .xg))
+synth.send([0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x40, 0x56, 0, 0xF7]) // 2Way Rotary
+synth.send([0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x5B, 0, 0xF7])       // A1
+synth.send([0xF0, 0x43, 0x10, 0x4C, 2, 1, 0x5F, 108, 0xF7])     // AC1 で回転速度を制御
+synth.send([0xC0, 16, 0x90, 60, 100])
+let slow = synth.render(frames: 24_000)
+synth.send([0xB0, 16, 127])
+let fast = synth.render(frames: 24_000)
+synth.send([0x80, 60, 0])
+```
+
+これはオフライン合成の例です。ライブ入力には[時刻付き SysEx](Live.md#ライブ演奏で-sysex-を送る) を使います。
+
+エフェクト名、パラメーターと範囲は [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=10)、[日本語の用語解説](https://jp.yamaha.com/files/download/other_assets/1/316751/MU100BJ.pdf#page=104)、初期値は [XG 1.35 の表](https://data.yamaha.com/files/download/other_assets/7/321747/efctparamdeflt.pdf) も参照しました。残響の反射経路、変調波形、アンプ、歪み、フィルター、制御の深さは独自の近似です。Talking Modulator の共鳴帯域には[日本語母音の計測例](https://www.nict.go.jp/publication/journal/16/083-084/Journal_Vol16_No083-084_pp077-093.pdf#page=9)を参考にしました。
+
+**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、XG のマイク入力用ハーモニー、MU100 以降の機種で追加された一部のエフェクト、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
 
 ### 実装時の参照資料
 
