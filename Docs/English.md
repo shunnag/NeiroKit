@@ -6,7 +6,9 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.14.0.** A reset and the following notes take less time to process in one callback. GS adds [pre-delay, input filters, echo programs and cross-sends](MIDI.md#gs-のリバーブとコーラスとディレイ). Drum choke groups now follow the selected GS kit and map. Some percussion combinations and default chorus and delay settings sound different.
+**New in 0.15.0.** The SF2 velocity filter respects the 2.01 switch, and explicit pan modulators use their full range. Held notes can update pan and effect sends without recomputing unrelated parameters. Measure this with `--mixer-cpu` or compare the sound with [FluidSynth](#comparing-gm-output-with-fluidsynth) and [a SoundFont hardware recording](#comparing-a-soundfont-hardware-recording).
+
+**Added in 0.14.0.** A reset and the following notes take less time to process in one callback. GS adds [pre-delay, input filters, echo programs and cross-sends](MIDI.md#gs-のリバーブとコーラスとディレイ). Drum choke groups now follow the selected GS kit and map. Some percussion combinations and default chorus and delay settings sound different.
 
 **Added in 0.13.0.** [GS part controllers](MIDI.md#gs-のパートごとのコントローラー), XG pitch envelopes, part and drum EQ, VL edits and [voice reservations](MIDI.md#同時発音数と予約) for XG and the original SC-55. These can change the timbre, mix peaks and which voices remain at full polyphony. Snapshots that use the new settings need 0.13.0 or later. Try `neiro verify-live` with `--polyphony 64` and the [saturated voice benchmark](Live.md#発音数の上限に達したとき).
 
@@ -66,7 +68,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.14.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.15.0")
 ```
 
 Choose a product in your target's dependencies.
