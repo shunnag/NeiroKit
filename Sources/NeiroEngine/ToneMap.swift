@@ -168,6 +168,10 @@ struct ToneMap {
         rules = try storage.copy(next)
     }
 
+    func markRuleTargets(_ marks: PresetMarks) {
+        for rule in rules { marks.include(rule.preset) }
+    }
+
     private func lookup(_ request: Request, _ variation: Int) -> Rule? {
         let key = Rule.key(request.map, request.kind, variation, request.program)
         var low = 0, high = rules.count

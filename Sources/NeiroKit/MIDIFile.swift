@@ -23,6 +23,14 @@ public struct MIDIFile: Sendable {
     public let events: [Event]
     public let duration: TimeInterval
 
+    // The preset scan and the renderer must interpret SMF port labels alike.
+    func outputPorts() throws -> [UInt8: MIDIPort] {
+        let ids = Set(events.lazy.map(\.port)).sorted()
+        guard ids.count <= 2 else { throw NeiroError.invalidMIDI("At most two MIDI ports are supported.") }
+        if ids == [1] { return [1: .b] }
+        return Dictionary(uniqueKeysWithValues: zip(ids, [MIDIPort.a, .b]))
+    }
+
     /// Creates a sequence directly, for example to audition an instrument.
     public init(events: [Event], duration: TimeInterval) throws {
         guard duration.isFinite, duration >= 0 else { throw NeiroError.invalidMIDI("Invalid duration.") }

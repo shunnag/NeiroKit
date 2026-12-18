@@ -61,6 +61,28 @@ public final class SoundFont: @unchecked Sendable {
     /// Size of the decoded sample pool in a prepared bank. Zero for an SF2 file.
     public var preparedSampleBytes: Int { neiro_bank_prepared_bytes(handle) }
 
+    /// Returns the presets needed to replay a file with this configuration.
+    /// Includes initial selections, rule targets, program changes, SysEx and
+    /// per-note substitutions. Run this scan on a loading thread.
+    public func requiredPresets(for file: MIDIFile, configuration: MIDIConfiguration = .init()) throws
+        -> [SoundFontAddress] {
+        let scanner = try Synthesizer(soundFont: self, polyphony: 1, configuration: configuration)
+        var marks = [UInt8](repeating: 0, count: presets.count)
+        try marks.withUnsafeMutableBufferPointer { try scanner.scanPresets(file, $0) }
+        return presets.indices.compactMap { i in
+            guard marks[i] != 0 else { return nil }
+            return SoundFontAddress(bank: presets[i].bank, program: presets[i].program)
+        }
+    }
+
+    /// Prepare for the specific file and configuration. Add any further
+    /// presets for live input via requiredPresets(for:configuration:).
+    public func preparing(for file: MIDIFile, configuration: MIDIConfiguration = .init(),
+                          maximumSampleBytes: Int = 64 * 1024 * 1024) throws -> SoundFont {
+        let selected = try requiredPresets(for: file, configuration: configuration)
+        return try preparing(selected, maximumSampleBytes: maximumSampleBytes)
+    }
+
     /// Decode just these presets into an independent in-memory bank. Overlapping
     /// samples are stored once. The limit excludes metadata and synth state.
     /// This synchronous operation belongs on a loading thread, before playback.

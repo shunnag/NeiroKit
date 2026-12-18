@@ -52,6 +52,23 @@ public final class Synthesizer {
         return MIDINoteTarget(preset: .init(bank: raw.bank, program: raw.preset), key: raw.key, velocity: raw.velocity)
     }
 
+    // Use only on a private analysis synth. Its parser accepts the same
+    // running status and split SysEx payloads as the file renderer.
+    func scanPresets(_ file: MIDIFile, _ marks: UnsafeMutableBufferPointer<UInt8>) throws {
+        let ports = try file.outputPorts()
+        guard neiro_synth_scan_presets(handle, 0, nil, 0, marks.baseAddress, marks.count) != 0 else {
+            throw NeiroError.invalidConfiguration
+        }
+        for event in file.events {
+            guard let port = ports[event.port] else { throw NeiroError.invalidMIDI("Unknown MIDI port.") }
+            let ok = event.bytes.withUnsafeBufferPointer {
+                neiro_synth_scan_presets(handle, UInt32(port.rawValue), $0.baseAddress, $0.count,
+                                         marks.baseAddress, marks.count)
+            }
+            if ok == 0 { throw NeiroError.invalidConfiguration }
+        }
+    }
+
     deinit { neiro_synth_free(handle) }
 
     public var activeVoices: Int { neiro_synth_active_voices(handle) }

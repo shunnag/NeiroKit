@@ -134,6 +134,8 @@ Activate the host's audio session before checking the output rate. Use the actua
 
 `lastRenderFrameCount` shows the most recent render size. Try 128 or 64 frames when the route supports them. A 64-frame block lasts 1.33 ms at 48 kHz. The total input-to-output time also depends on event delivery, callback timing, the attack and the output device. The library never changes the system output settings.
 
+When the MIDI file is known, call `font.preparing(for: file, configuration: config, maximumSampleBytes: limit)` on a loading thread. The scan covers initial patches, manual destinations, Program Change, SysEx, and per-note substitutions across both ports. To add sounds for live input, extend `font.requiredPresets(for: file, configuration: config)` before preparing the bank. C hosts can use `neiro_synth_scan_presets` with a separate analysis synth. Send the actual performance events to the live instrument with the same configuration.
+
 During setup the engine decodes selected samples, builds filter tables and allocates the voice pool. The live callbacks then use fixed storage and atomic queues. Run `Scripts/check-realtime.sh` to inspect optimized LLVM IR for each supported slice. The check follows direct calls from the audio and MIDI callbacks and rejects unexpected external calls, indirect calls and Swift runtime operations such as reference counting. It cannot predict OS scheduling or the cost of a host's own callbacks.
 
 ### Benchmarks

@@ -19,10 +19,7 @@ public final class MIDIRenderer {
                 polyphony: Int = 256, tail: TimeInterval = 2) throws {
         synthesizer = try Synthesizer(soundFont: soundFont, sampleRate: sampleRate, polyphony: polyphony)
         self.file = file
-        let ids = Set(file.events.lazy.map(\.port)).sorted()
-        guard ids.count <= 2 else { throw NeiroError.invalidMIDI("At most two MIDI ports are supported.") }
-        if ids == [1] { ports = [1: .b] }
-        else { ports = Dictionary(uniqueKeysWithValues: zip(ids, [MIDIPort.a, .b])) }
+        ports = try file.outputPorts()
         let rate = Double(sampleRate)
         guard tail >= 0, let total = Int(exactly: ((file.duration + tail) * rate).rounded()),
               total <= Int.max / 2 else { throw NeiroError.invalidMIDI("Duration out of range.") }

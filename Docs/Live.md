@@ -132,6 +132,21 @@ func prepareBand(_ font: SoundFont, rate: Double) throws -> LiveInstrument {
 }
 ```
 
+再生する曲が決まっている場合は、曲と同じ設定を使って必要な音色を調べられます。走査と PCM の展開は音声コールバックの外で実行してください。
+
+```swift
+func prepareSong(_ file: MIDIFile, font: SoundFont, rate: Double) throws -> LiveInstrument {
+    let config = MIDIConfiguration(profile: .automatic)
+    let ready = try font.preparing(for: file, configuration: config,
+                                   maximumSampleBytes: 256 * 1024 * 1024)
+    return try LiveInstrument(prepared: ready, sampleRate: rate, configuration: config)
+}
+```
+
+`font.requiredPresets(for:configuration:)` は同じ走査でアドレスの一覧を返します。初期音色、規則の参照先、PC と SysEx で選んだ音色、ノートごとに使う別のキットを含みます。鍵盤で追加演奏する音色があればこの一覧に加えてから `preparing(_:maximumSampleBytes:)` を呼びます。音色の準備だけでは曲は始まりません。実際のメッセージと時刻はホストが送ります。
+
+C では走査専用のシンセを作り、`neiro_bank_preset_count` 個のバイトをゼロで初期化します。`neiro_synth_scan_presets` にまず `NULL, 0` の入力を渡し、次に演奏と同じ順番で各ポートの MIDI バイトを渡します。1 が立ったインデックスを `neiro_bank_preset` で調べて `neiro_bank_prepare` に渡してください。走査はシンセの MIDI 状態を進めます。
+
 GS と XG の音色を収めた SF2 では、元のバンクの判定情報を引き継ぎます。たとえば、SC-88 の音色を別の番号のピアノで再生する場合は、`Synthesizer.selection(channel:)` の `target` が示すプリセットだけを準備できます。判定に使ったほかの音色の波形は不要です。
 
 指定したプリセットが元の SF2 に存在しない場合は準備に失敗します。準備したバンクに含まれる音色だけが音色検索や代替の対象です。演奏中に足りない音色をディスクから追加読み込みすることはありません。[音色マップ](MIDI.md) で使う代替先も準備に含めてください。

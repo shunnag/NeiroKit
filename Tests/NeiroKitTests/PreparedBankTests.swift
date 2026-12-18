@@ -153,3 +153,86 @@ private let second = SoundFontAddress(bank: 0, program: 1)
         }
     }
 }
+
+@Test func filePreparationScansEscapesSplitSysExAndUnplayedRules() throws {
+    let bank = try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, Fixture.high, Fixture.drum, Wire.patch(0, 4, "Rule"),
+        Wire.patch(0, 6, "Unused"), Wire.patch(6, 125, "Train"), Wire.patch(126, 1, "XG SFX 2")
+    ]))
+    let mapped = SoundFontAddress(bank: 0, program: 4)
+    let config = MIDIConfiguration(mappings: [.init(map: .xg, kind: .sfx, program: 10, target: mapped)])
+    let events: [MIDIFile.Event] = [
+        .init(time: 0, bytes: Array(Wire.xgOn.dropLast(2)), port: 1),
+        .init(time: 0, bytes: Array(Wire.xgOn.suffix(2)), port: 1),
+        .init(time: 0, bytes: [0xc0, 1, 0xf8, 0] + Wire.select(64, 0, 85), port: 1),
+        .init(time: 0, bytes: [0x90, 60, 94], port: 1),
+        .init(time: 0.01, bytes: Wire.select(126, 0, 1) + [0x90, 61, 115], port: 1)
+    ]
+    let file = try MIDIFile(events: events, duration: 0.02)
+    let selected = try bank.requiredPresets(for: file, configuration: config)
+    #expect(selected == [first, second, mapped, .init(bank: 6, program: 125),
+                         .init(bank: 126, program: 1), .init(bank: 128, program: 0)])
+    let ready = try bank.preparing(for: file, configuration: config)
+    #expect(ready.presets.count == selected.count)
+    let a = try MIDIRenderer(file: file, soundFont: bank, configuration: config)
+    let b = try MIDIRenderer(file: file, soundFont: ready, configuration: config)
+    #expect(a.ports == [1: .b])
+    var expected = [Float](repeating: 0, count: 4096)
+    var actual = expected
+    let lhs = expected.withUnsafeMutableBufferPointer { a.render(into: $0) }
+    let rhs = actual.withUnsafeMutableBufferPointer { b.render(into: $0) }
+    #expect(lhs == 2048 && rhs == lhs)
+    #expect(expected.contains { $0 != 0 })
+    #expect(actual.elementsEqual(expected))
+    #expect(throws: NeiroError.self) {
+        try bank.preparing(for: file, configuration: config, maximumSampleBytes: 1)
+    }
+}
+
+@Test func filePreparationFollowsMT32RunningStatusForAlternateKit() throws {
+    let bank = try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, Fixture.drum, Wire.patch(128, 56, "Effects")
+    ]))
+    let config = MIDIConfiguration(profile: .mt32)
+    let effect = SoundFontAddress(bank: 128, program: 56)
+    let events: [MIDIFile.Event] = [
+        .init(time: 0, bytes: [0x99, 36, 90, 93]),
+        .init(time: 0.01, bytes: [0xf8]),
+        .init(time: 0.01, bytes: [90])
+    ]
+    let short = try MIDIFile(events: Array(events.prefix(2)), duration: 0.02)
+    let full = try MIDIFile(events: events, duration: 0.02)
+    #expect(try !bank.requiredPresets(for: short, configuration: config).contains(effect))
+    #expect(try bank.requiredPresets(for: full, configuration: config).contains(effect))
+    let ready = try bank.preparing(for: full, configuration: config)
+    let s = try Synthesizer(soundFont: ready, configuration: config)
+    #expect(s.noteTarget(key: 93, velocity: 100, channel: 9)?.preset == effect)
+    #expect(s.noteTarget(key: 93, velocity: 100, channel: 9)?.key == 69)
+}
+
+@Test func filePreparationRejectsUnsupportedPortCounts() throws {
+    let file = try MIDIFile(events: (0...2).map { .init(time: 0, bytes: [0xc0, 0], port: $0) }, duration: 0.1)
+    let bank = try Fixture.bank()
+    #expect(throws: NeiroError.self) { try bank.requiredPresets(for: file) }
+}
+
+@Test func presetScanChecksCallerStorageBeforeConsumingMessages() throws {
+    try Fixture.withFile(Fixture.sf2()) { url in
+        let font = try #require(neiro_bank_open(url.path, nil, 0))
+        defer { neiro_bank_free(font) }
+        let s = try #require(neiro_synth_create(font, 48000, 1))
+        defer { neiro_synth_free(s) }
+        var marks = [UInt8](repeating: 0, count: 3)
+        let msg: [UInt8] = [0xc0, 1]
+        #expect(neiro_synth_scan_presets(nil, 0, nil, 0, &marks, 3) == 0)
+        #expect(neiro_synth_scan_presets(s, 2, msg, 2, &marks, 3) == 0)
+        #expect(neiro_synth_scan_presets(s, 0, nil, 2, &marks, 3) == 0)
+        #expect(neiro_synth_scan_presets(s, 0, msg, 2, nil, 3) == 0)
+        #expect(neiro_synth_scan_presets(s, 0, msg, 2, &marks, 2) == 0)
+        #expect(marks == [0, 0, 0])
+        #expect(neiro_synth_scan_presets(s, 0, nil, 0, &marks, 3) == 1)
+        #expect(marks == [1, 0, 1])
+        #expect(neiro_synth_scan_presets(s, 0, msg, 2, &marks, 3) == 1)
+        #expect(marks == [1, 1, 1])
+    }
+}

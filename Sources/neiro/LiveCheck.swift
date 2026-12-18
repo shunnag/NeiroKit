@@ -13,21 +13,9 @@ struct LiveCheck {
 
     private func frame(_ seconds: Double) -> Int { Int((seconds * Double(rate)).rounded()) }
 
-    // Capture actual program destinations instead of guessing the SF2 bank
-    // numbering. Include initial presets and any edits addressed by SysEx.
-    private func prepare(_ ports: [UInt8: MIDIPort]) throws -> SoundFont {
-        let inspect = try Synthesizer(soundFont: bank, configuration: configuration)
-        var targets = Set(configuration.mappings.compactMap(\.target))
-        func collect() {
-            for port in MIDIPort.allCases {
-                for ch in UInt8(0)...15 {
-                    if let target = inspect.selection(channel: ch, port: port)?.target { targets.insert(target) }
-                }
-            }
-        }
-        collect()
+    private func prepare() throws -> SoundFont {
         for event in file.events {
-            guard let first = event.bytes.first, let port = ports[event.port] else {
+            guard let first = event.bytes.first else {
                 throw NeiroError.invalidMIDI("Expected a complete MIDI message.")
             }
             if first == 0xf0 {
@@ -38,18 +26,14 @@ struct LiveCheck {
                         event.bytes.count != (first & 0xe0 == 0xc0 ? 2 : 3) {
                 throw NeiroError.invalidMIDI("Expected a channel message or a complete SysEx.")
             }
-            if first < 0xa0 { continue }
-            inspect.send(event.bytes, port: port)
-            if first == 0xf0 || first & 0xf0 == 0xc0 { collect() }
         }
-        guard !targets.isEmpty else { throw NeiroError.invalidSoundFont("No selected presets.") }
-        return try bank.preparing(Array(targets), maximumSampleBytes: 512 * 1024 * 1024)
+        return try bank.preparing(for: file, configuration: configuration, maximumSampleBytes: 512 * 1024 * 1024)
     }
 
     func run() throws {
         let ref = try MIDIRenderer(file: file, soundFont: bank, sampleRate: rate,
                                    polyphony: 256, tail: 0, configuration: configuration)
-        let ready = try prepare(ref.ports)
+        let ready = try prepare()
         let live = try LiveInstrument(prepared: ready, sampleRate: Double(rate), polyphony: 256,
                                       configuration: configuration)
         guard ref.totalFrames > 0 else { throw NeiroError.invalidMIDI("No frames to compare.") }

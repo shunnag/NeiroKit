@@ -176,6 +176,13 @@ int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection
  * The result contains SF2 lookup values before layer-specific generators. */
 int neiro_synth_note_target(const NeiroSynth *synth, unsigned part, unsigned key,
                             unsigned velocity, NeiroNoteTarget *out);
+/* Off the audio thread, use a dedicated configured synth and one zeroed
+ * byte per preset in neiro_bank_preset() order. First pass NULL,0 to mark
+ * initial selections and mapping targets. Then feed each port's bytes
+ * in playback order. This advances MIDI state and marks selected presets
+ * and per-note substitutions with 1. Returns 0 on invalid arguments. */
+int neiro_synth_scan_presets(NeiroSynth *synth, unsigned port, const uint8_t *bytes,
+                             size_t count, uint8_t *marks, size_t capacity);
 /* Host gain is linear, clamped to 0..16, and initially 0.5. Resets preserve
  * this value. The host should limit the final mix when converting to PCM16. */
 void neiro_synth_set_gain(NeiroSynth *synth, float gain);
