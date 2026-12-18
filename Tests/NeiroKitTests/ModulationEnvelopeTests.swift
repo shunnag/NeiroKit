@@ -49,3 +49,35 @@ private func pitchAt(_ samples: [Float], _ center: Int) -> Double {
     let instant = try sweep(1200, attack: -32768)
     #expect(abs(frequency(instant.render(frames: 4096)) - 880) < 1)
 }
+
+@Test func sf2FilterFollowsConvexAttackAndReleasesFromItsCurrentCutoff() throws {
+    let reference = try sweep(0)
+    let filtered = try sweep(0, filter: -7800)
+    func verify(_ x: [Float], _ y: [Float], frame: Int, envelope: Double) {
+        // The fixture is a 440 Hz tone. Compare four complete cycles with
+        // the magnitude of a two-pole Butterworth filter, Q = 1/sqrt(2).
+        var dry = 0.0, wet = 0.0
+        for i in (frame - 200)..<(frame + 200) {
+            dry += Double(x[i * 2] * x[i * 2])
+            wet += Double(y[i * 2] * y[i * 2])
+        }
+        let cutoff = 440 * exp2((13500 - 7800 * envelope - 6900) / 1200)
+        let ratio = tan(.pi * 440 / 44000) / tan(.pi * cutoff / 44000)
+        let magnitude = 1 / sqrt(1 + pow(ratio, 4))
+        #expect(dry > 0)
+        #expect(abs(sqrt(wet / dry) - magnitude) < 0.02)
+    }
+    let x = reference.render(frames: 22000)
+    let y = filtered.render(frames: 22000)
+    for i in [4400, 11000, 19800] {
+        verify(x, y, frame: i, envelope: 1 + (40.0 / 96) * log10(Double(i) / 44000))
+    }
+    reference.send([0x80, 69, 0])
+    filtered.send([0x80, 69, 0])
+    let a = reference.render(frames: 11000)
+    let b = filtered.render(frames: 11000)
+    let start = 1 + (40.0 / 96) * log10(0.5)
+    for i in [1100, 4400, 8800] {
+        verify(a, b, frame: i, envelope: start * (1 - Double(i) / 44000))
+    }
+}
