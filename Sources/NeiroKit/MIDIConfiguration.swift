@@ -50,6 +50,13 @@ public struct SoundFontAddress: Hashable, Codable, Sendable {
     }
 }
 
+/// The SF2 preset, lookup key and velocity before layer-specific generators.
+public struct MIDINoteTarget: Hashable, Sendable {
+    public let preset: SoundFontAddress
+    public let key: UInt8
+    public let velocity: UInt8
+}
+
 /// A rule for the effective map after decoding bank select. A nil destination
 /// intentionally silences the address (JSON must contain "target": null).
 public struct MIDIMapping: Equatable, Codable, Sendable {

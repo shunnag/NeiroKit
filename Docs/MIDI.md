@@ -83,12 +83,14 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 | 64 | `sfx` | `8192 + CC32` のバンクを優先。CC32 が 0 の場合は 64、125 にある効果音名の候補も調べる |
 | 81 | `vl` | CC32 が 112〜119 の VL-XG 音色。代替なし |
 | 97 | `vl` | CC32 が 112〜119 の VL-XG 音色。同じ PC の基本音に代替可能 |
-| 126 | `sfxKit` | バンク 16128、続いてバンク 126 にある効果音キットの候補 |
+| 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補、GS の SFX キットを使った鍵の変換の順 |
 | 127 | `drum` | バンク 16256、バンク 128 の XG 用キット候補、バンク 128 の同じ PC の順。未対応なら直前のキットを維持 |
 
 通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。通常のドラムパートになっているチャンネル 10 は CC0 と CC32 を受け付けません。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
 
-`64 / 0 / PC` の専用音色が見つからないときは、[40種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。`sfxKit` のノート単位の変換は行いません。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
+`64 / 0 / PC` の専用音色が見つからないときは、[40種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
+
+XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [XGlite の表](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
 
 VL 音色は [PLG100-VL のバンク選択](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10) と [代替音の指定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=34) に合わせます。XG・XGlite とも、手動規則、SF2 のバンク `CC0 × 128 + CC32` を順に検索します。CC0 が 97 の場合のみ、次にバンク 0 の同じ PC を試します。該当音色がなければ無音です。規則の `kind` は `vl`、`variation` は CC32 です。81 と 97 は同じ手動規則を使います。パートの移調や音量は代替後も有効です。物理モデル合成や VL 専用の音色編集には対応していません。
 
@@ -140,6 +142,18 @@ swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg --map 
 | `direct` | ホストが SF2 の番号を直接指定 |
 
 `reason` は必要な場合に、マップ上の欠番 `unknownProgram`、未対応バンク `unknownBank`、SF2 側の欠落 `missingPreset`、配置の衝突 `conflictingPreset`、未使用 MSB `unusedMSB`、GS でドラムに非ゼロの CC0 を送った場合の `drumBank` を返します。`target` が実際の SF2 番号です。選択後も、ノートの鍵域、ベロシティ、音量などにより無音になることがあります。
+
+## ノートごとの確認
+
+`SoundFont.hasRegion` は SF2 に書かれた鍵域とベロシティ範囲をそのまま調べます。`Synthesizer.noteTarget` と C の `neiro_synth_note_target` は、現在のパート設定と鍵の変換を適用した検索結果を返します。受信チャンネルを変更した場合は転送先のパートを指定します。
+
+```swift
+if let hit = synth.noteTarget(key: 37, velocity: 100, channel: 0) {
+    print(hit.preset.bank, hit.preset.program, hit.key, hit.velocity)
+}
+```
+
+この照会では発音も状態変更もしません。キーは 0〜127、ベロシティは 1〜127 です。該当する領域がなければ Swift は `nil`、C は 0 を返します。返す値は各 SF2 レイヤーでキーやベロシティを固定する前の値です。音量や同時発音数、波形の無音区間までは判定しません。
 
 ## ホストから使う
 

@@ -68,22 +68,34 @@ struct VoicePool {
 }
 
 extension Synth {
-    mutating func noteOn(_ part: Int, _ key: Int, _ velocity: Int) {
-        let ch = channels[part]
+    // Share the routing calculation with the read-only host query. Do not
+    // scan regions here. The voice allocator walks matching layers once.
+    @inline(__always)
+    func noteTarget(_ ch: Channel, _ part: Int, _ key: Int, _ velocity: Int) -> (Tone, Int, Int)? {
         guard var tone = ch.preset, key >= ch.lowKey, key <= ch.highKey,
-              velocity >= ch.lowVelocity, velocity <= ch.highVelocity else { return }
-        let drum = ch.drum?.pointee.keys[key]
-        if drum?.noteOn == false { return }
-        // Match Note Off to the original key when a kit remaps the sample.
+              velocity >= ch.lowVelocity, velocity <= ch.highVelocity else { return nil }
         var sampleKey = key
-        if drum != nil && mode(part) == Profile.mt32 && ch.selection.resolution != Resolution.direct {
-            guard let kit = mt32Rhythm(ch, &sampleKey) else { return }
-            tone = kit
+        if let kit = ch.drum {
+            if !kit.pointee.keys[key].noteOn { return nil }
+            if ch.tone.percussion != .native {
+                guard let mapped = ch.tone.percussion.key(key) else { return nil }
+                sampleKey = mapped
+            } else if mode(part) == Profile.mt32 && ch.selection.resolution != Resolution.direct {
+                guard let rhythm = mt32Rhythm(ch, &sampleKey) else { return nil }
+                tone = rhythm
+            }
         }
         var velocity = velocity
         if ch.velocityDepth != 64 || ch.velocityOffset != 64 {
             velocity = min(127, max(1, velocity * ch.velocityDepth / 64 + 2 * (ch.velocityOffset - 64)))
         }
+        return (tone, sampleKey, velocity)
+    }
+
+    mutating func noteOn(_ part: Int, _ key: Int, _ velocity: Int) {
+        let ch = channels[part]
+        guard let (tone, sampleKey, velocity) = noteTarget(ch, part, key, velocity) else { return }
+        let drum = ch.drum?.pointee.keys[key]
         let mono = ch.mono && !(drum != nil && Profile.isXG(mode(part)))
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0

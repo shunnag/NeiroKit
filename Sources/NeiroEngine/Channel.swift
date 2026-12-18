@@ -31,6 +31,7 @@ enum Assignment: Int { case single, multi, instrument }
 struct ToneAddress {
     enum Source: Int { case none, midi, direct }
     var source: Source = .none
+    var percussion: PercussionMap = .native
     var request = Request()
     var previousLSB = 0
     var bank = 0, program = 0

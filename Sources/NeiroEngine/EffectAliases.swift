@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+extension Preset {
+    // Called at load time, before the first Program Change.
+    var normalizedLabel: String {
+        String(cString: name + (label.numbered ? 8 : 0)).lowercased().filter { !" .-_/".contains($0) }
+    }
+}
+
 // MU100 Sound List pp. 74 and 88, PSR-E473 Data List pp. 10–11,
 // SC-88Pro Owner's Manual instrument list (PDF pp. 162–163).
 // Program numbers in this file are zero based. Some GM/GS banks provide
@@ -32,10 +39,7 @@ enum EffectAliases {
         for xg in 0..<128 {
             guard let target = gsAddress(xg),
                   let preset = Bank.find(target.bank, target.program, in: presets) else { continue }
-            let p = preset.pointee
-            let name = String(cString: p.name + (p.label.numbered ? 8 : 0))
-            let key = name.lowercased().filter { !" .-_/".contains($0) }
-            if matches(xg, key) { accepted |= 1 << xg }
+            if matches(xg, preset.pointee.normalizedLabel) { accepted |= 1 << xg }
         }
         return accepted
     }

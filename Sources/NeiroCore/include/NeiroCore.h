@@ -110,6 +110,11 @@ typedef struct {
     uint8_t has_preset, reason;
 } NeiroSelection;
 
+typedef struct {
+    uint16_t bank, preset;
+    uint8_t key, velocity;
+} NeiroNoteTarget;
+
 /* Opens a local, uncompressed SF2. The sample pool is mapped read-only.
  * Keep the file unmodified while any bank or synth using it exists.
  * On failure, returns NULL and optionally writes a NUL-terminated message. */
@@ -165,6 +170,12 @@ int neiro_synth_configure(NeiroSynth *synth, unsigned profile, unsigned device,
 int neiro_synth_configure_ex(NeiroSynth *synth, unsigned profile, unsigned device,
                              const NeiroMappingRule *rules, size_t count, NeiroErrorInfo *error);
 int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection *out);
+/* Read-only lookup on a destination part (0..31), after MIDI routing.
+ * Returns 1 if a layer matches key 0..127 and velocity 1..127 after kit
+ * mapping and part velocity edits. Ignores gain, pedals and voice limits.
+ * The result contains SF2 lookup values before layer-specific generators. */
+int neiro_synth_note_target(const NeiroSynth *synth, unsigned part, unsigned key,
+                            unsigned velocity, NeiroNoteTarget *out);
 /* Host gain is linear, clamped to 0..16, and initially 0.5. Resets preserve
  * this value. The host should limit the final mix when converting to PCM16. */
 void neiro_synth_set_gain(NeiroSynth *synth, float gain);

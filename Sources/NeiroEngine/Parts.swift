@@ -114,7 +114,7 @@ extension Synth {
         }
         var request = Request(map: map, kind: kind, msb: msb, lsb: lsb, program: program)
         var choice = mapping.resolve(request, ch.lastLSB)
-        var address = ToneAddress(source: .midi, request: request, previousLSB: ch.lastLSB)
+        var address = ToneAddress(source: .midi, percussion: choice.percussion, request: request, previousLSB: ch.lastLSB)
         ch.selection = request.selection(choice.resolution, choice.reason)
 
         // A missing kit keeps the last playable kit, even after a melody.
@@ -127,6 +127,7 @@ extension Synth {
                 request.program = 0
                 address.request = request
                 choice = mapping.resolve(request, ch.lastLSB)
+                address.percussion = choice.percussion
                 ch.selection.resolution = choice.preset != nil ? Resolution.fallback : Resolution.silent
             }
             program = ch.kitProgram
@@ -156,7 +157,7 @@ extension Synth {
                 kit = sharedDrums + ((part / 16) * 2 + ch.rhythm - 1)
             }
             ch.drum = kit
-            if kit.pointee.preset != ch.preset {
+            if kit.pointee.preset != ch.preset || kit.pointee.tone.percussion != address.percussion {
                 // Keep edits made before the setup's first assignment.
                 if kit.pointee.preset != nil { kit.pointee.reset(gm: profile == Profile.gm) }
                 kit.pointee.preset = ch.preset

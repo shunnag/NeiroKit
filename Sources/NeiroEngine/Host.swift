@@ -66,6 +66,21 @@ public func selection(_ handle: OpaquePointer?, _ part: UInt32, _ output: Unsafe
     return 1
 }
 
+@_cdecl("neiro_synth_note_target")
+public func noteTarget(_ handle: OpaquePointer?, _ part: UInt32, _ key: UInt32, _ velocity: UInt32,
+                       _ output: UnsafeMutablePointer<NeiroNoteTarget>?) -> Int32 {
+    guard let handle, part < 32, key < 128, (1...127).contains(velocity), let output else { return 0 }
+    let synth = Instrument(handle)
+    let ch = synth.pointee.channels[Int(part)]
+    guard let (tone, k, v) = synth.pointee.noteTarget(ch, Int(part), Int(key), Int(velocity)) else { return 0 }
+    var found = false
+    tone.pointee.play(key: k, velocity: v) { _ in found = true; return false }
+    guard found else { return 0 }
+    output.pointee = NeiroNoteTarget(bank: UInt16(tone.pointee.bank), preset: UInt16(tone.pointee.program),
+                                     key: UInt8(k), velocity: UInt8(v))
+    return 1
+}
+
 @_cdecl("neiro_synth_select")
 public func selectPreset(_ handle: OpaquePointer?, _ part: UInt32, _ bank: UInt32, _ program: UInt32) -> Int32 {
     guard let handle, part < 32,

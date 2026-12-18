@@ -52,8 +52,11 @@ struct Choice {
     let resolution: UInt8
     let variation: Int
     let reason: UInt8
+    let percussion: PercussionMap
 
-    init(_ preset: Tone?, _ resolution: UInt8, _ variation: Int = 0, _ reason: UInt8 = 0) {
+    init(_ preset: Tone?, _ resolution: UInt8, _ variation: Int = 0, _ reason: UInt8 = 0,
+         percussion: PercussionMap = .native) {
+        self.percussion = percussion
         self.preset = preset
         self.resolution = resolution
         self.variation = variation
@@ -87,7 +90,7 @@ struct LabelHints {
 // A prepared subset may not include the patches that identify a bank's
 // layout. Keep only the original routing hints, never pointers into the file.
 struct ToneLayout {
-    let mixed, honky2, effectAtBass: Bool
+    let mixed, honky2, effectAtBass, gsKit: Bool
     let melodicBanks, gsEffects: UInt128
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
@@ -105,6 +108,7 @@ struct ToneLayout {
         }
         melodicBanks = mask
         gsEffects = EffectAliases.matches(presets)
+        gsKit = PercussionMap.hasEffectsKit(presets)
     }
 }
 
@@ -292,9 +296,13 @@ struct ToneMap {
         if r.kind == Kind.drum { return xgKit(pc, lite) }
         if r.kind == Kind.sfxKit {
             if let kit = bank.find(126 << 7, pc) { return Choice(kit, Resolution.exact) }
-            guard let p = bank.find(126, pc) else { return .silent(Reason.missing) }
-            if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
-            return .silent(Reason.conflict)
+            if let p = bank.find(126, pc) {
+                if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
+                return .silent(Reason.conflict)
+            }
+            guard pc < 2, bank.layout.gsKit, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
+            let route: PercussionMap = pc == 0 ? .effects1 : (lite ? .liteEffects2 : .effects2)
+            return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: route)
         }
         if r.kind == Kind.sfx {
             if let p = bank.find((64 << 7) | b, pc) { return Choice(p, Resolution.exact, b) }

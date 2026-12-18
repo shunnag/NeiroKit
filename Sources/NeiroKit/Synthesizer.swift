@@ -40,6 +40,18 @@ public final class Synthesizer {
         return MIDIToneSelection(raw)
     }
 
+    /// Checks a destination part after channel routing, without sending MIDI.
+    /// Returns nil if no region matches. A match does not imply audible output
+    /// because gain, sample data, pedals and available voices also matter.
+    public func noteTarget(key: UInt8, velocity: UInt8, channel: UInt8 = 0,
+                           port: MIDIPort = .a) -> MIDINoteTarget? {
+        guard channel < 16 else { return nil }
+        let part = UInt32(port.rawValue * 16 + channel)
+        var raw = NeiroNoteTarget()
+        guard neiro_synth_note_target(handle, part, UInt32(key), UInt32(velocity), &raw) != 0 else { return nil }
+        return MIDINoteTarget(preset: .init(bank: raw.bank, program: raw.preset), key: raw.key, velocity: raw.velocity)
+    }
+
     deinit { neiro_synth_free(handle) }
 
     public var activeVoices: Int { neiro_synth_active_voices(handle) }

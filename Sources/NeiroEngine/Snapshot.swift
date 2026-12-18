@@ -142,7 +142,8 @@ private struct Snapshot {
         for i in 0..<32 { local[i].copy(from: s.localDrums[i]) }
     }
 
-    private func resolve(_ s: Synth, _ address: ToneAddress) -> Choice {
+    private func resolve(_ s: Synth, _ address: inout ToneAddress) -> Choice {
+        address.percussion = .native
         switch address.source {
         case .direct:
             guard let p = s.bank.find(address.bank, address.program) else { return .silent(Reason.missing) }
@@ -150,20 +151,21 @@ private struct Snapshot {
         case .midi:
             let choice = s.mapping.resolve(address.request, address.previousLSB)
             if choice.resolution == Resolution.retained { return .silent(choice.reason) }
+            address.percussion = choice.percussion
             return choice
         case .none: return .silent(0)
         }
     }
 
     func bind(_ s: Synth) {
-        for i in 0..<4 { shared[i].preset = resolve(s, shared[i].tone).preset }
-        for i in 0..<32 { local[i].preset = resolve(s, local[i].tone).preset }
+        for i in 0..<4 { shared[i].preset = resolve(s, &shared[i].tone).preset }
+        for i in 0..<32 { local[i].preset = resolve(s, &local[i].tone).preset }
         for i in 0..<32 {
             let m = modules[dual ? i / 16 : 0]
             let ch = channels + i
             ch.pointee.masterCents = m.tuning.plusProduct(Float(m.transpose), 100)
-            ch.pointee.lastKit = resolve(s, ch.pointee.kitTone).preset
-            let choice = resolve(s, ch.pointee.tone)
+            ch.pointee.lastKit = resolve(s, &ch.pointee.kitTone).preset
+            let choice = resolve(s, &ch.pointee.tone)
             ch.pointee.preset = choice.preset
             // Keep ignored requests visible after restoring the sounding tone.
             if ch.pointee.selection.resolution == Resolution.retained || ch.pointee.tone.source == .none { continue }

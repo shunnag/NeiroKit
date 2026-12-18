@@ -148,6 +148,8 @@ int main(void) {
     if (neiro_synth_snapshot(NULL, NULL, 0) || neiro_synth_restore(NULL, NULL, 0)) return 1;
     if (neiro_synth_configure(NULL, NEIRO_SC55, 0, NULL, 0)) return 1;
     if (neiro_synth_selection(NULL, 16, &out)) return 1;
+    NeiroNoteTarget note;
+    if (neiro_synth_note_target(NULL, 16, 60, 100, &note)) return 1;
     neiro_synth_write_port(NULL, 1, 0xff);
     neiro_synth_render_planar(NULL, NULL, NULL, 0);
     neiro_synth_mix_planar(NULL, NULL, NULL, 0);

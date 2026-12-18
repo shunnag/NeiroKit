@@ -10,7 +10,7 @@ private let roots = [
     "neiro_live_send", "neiro_live_send_sysex", "neiro_live_retain", "neiro_live_panic",
     "neiro_live_render", "neiro_live_render_planar", "neiro_live_last_frames", "neiro_live_overruns",
     "neiro_synth_write", "neiro_synth_write_port", "neiro_synth_send", "neiro_synth_send_port",
-    "neiro_synth_select", "neiro_synth_selection", "neiro_synth_set_gain", "neiro_synth_active_voices",
+    "neiro_synth_select", "neiro_synth_selection", "neiro_synth_note_target", "neiro_synth_set_gain", "neiro_synth_active_voices",
     "neiro_synth_render", "neiro_synth_render_planar", "neiro_synth_mix_f32", "neiro_synth_mix_i32",
     "neiro_synth_mix_planar", "neiro_synth_advance", "neiro_synth_reset", "neiro_synth_release_notes",
 ]
