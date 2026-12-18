@@ -164,6 +164,13 @@ struct XGMotion {
         case 0x58:
             center = xgOffsetMS(p[1]) * rate / 1000
             reversed = p[2] == 1
+        case 0x56:
+            // Two radii (roughly 19 and 15 cm), counter-rotating at
+            // the selected speed. Aim the mics at the same two azimuths.
+            base = SIMD2(0.00055, 0.00044) * rate
+            offset = Phase.offset(p[12] * 3)
+            lPan = SIMD2(min(1, Double(127 - p[4]) / 63), min(1, Double(p[4] - 1) / 63))
+            rPan = SIMD2(depth, amount) * 5
         case 0x45:
             width = 0.00085 * rate * depth
         case 0x46:
@@ -276,6 +283,29 @@ struct XGMotion {
         move(source != .zero, center + width)
         if feedback != 0 { loop = out }
         return out
+    }
+
+    // First-order complementary crossover. The shelves and independent
+    // drive stages follow the split, as in the MU100 diagram on p. 15.
+    mutating func split(_ x: SIMD2<Double>, _ k: Double) -> SIMD2<Double> {
+        let sample = (x.x + x.y) * 0.5
+        let v = (sample - s1.x) * k
+        let bass = s1.x + v
+        s1.x = bass + v
+        return SIMD2(bass, sample - bass)
+    }
+
+    mutating func rotor(_ pair: SIMD2<Double>) -> SIMD2<Double> {
+        let drive = pair * rPan
+        let level = pair * lPan / SIMD2(sqrt(1 + drive.x * drive.x), sqrt(1 + drive.y * drive.y))
+        push(level)
+        let turn = phase.pair(offset)
+        let across = SIMD2(phase.sine(1 << 62), phase.sine((1 << 62) &- offset))
+        let bass = SIMD2(tap(base.x * (1 - turn.x), 0), tap(base.x * (1 - turn.y), 0))
+        let horn = SIMD2(tap(base.y * (1 - across.x), 1), tap(base.y * (1 - across.y), 1))
+        move(level != .zero, 2 * base.x)
+        advance(1)
+        return bass * (1 + 0.28 * turn) + horn * (1 + 0.6 * across)
     }
 
     private mutating func vibrato(_ pair: SIMD2<Double>, _ l: Double, _ r: Double) -> SIMD2<Double> {

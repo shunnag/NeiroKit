@@ -110,12 +110,16 @@ struct XGProcessor {
         switch p.msb {
         case 5...8:
             shelves(p[13], p[14] - 64, p[15], p[16] - 64)
-        case 0x41...0x48, 0x4e, 0x50, 0x52, 0x57, 0x58:
+        case 0x41...0x48, 0x4e, 0x50, 0x52, 0x56...0x58:
             moving = true
             if p.touch {
                 touch.configure(p[1], p[2], p[3], p.driveEQ ? p[16] - 52 : 9, motion.curves)
             } else {
                 motion.configure(p, variation: variationBlock)
+            }
+            if p.msb == 0x56 {
+                let k = corners[p[11]]
+                amount = k / (1 + k)
             }
             if p.msb == 0x57 { shelves(p[11], p[12] - 64, p[13], p[14] - 64) }
             else if p.msb != 0x50 { shelves(p[6], p[7] - 64, p[8], p[9] - 64) }
@@ -185,7 +189,7 @@ struct XGProcessor {
         let p = program
         let v = max(0, min(127, p[1] + shift))
         switch p.msb {
-        case 0x45...0x47: motion.speed(v)
+        case 0x45...0x47, 0x56: motion.speed(v)
         case 0x49...0x4b:
             amount = trim * exp2(Double(v) * 6 / 127)
             level = Double(p[p.msb == 0x4b ? 4 : 5]) / 64 / sqrt(amount)
@@ -248,6 +252,14 @@ struct XGProcessor {
         let guitar = (0x49...0x4b).contains(program.msb)
         var out = pair
         switch program.msb {
+        case 0x56:
+            let bands = motion.split(pair, amount)
+            let bass = useLow ? low.step(bands).x : bands.x
+            let horn = useHigh ? high.step(bands).y : bands.y
+            tail -= 1
+            let y = motion.rotor(SIMD2(bass, horn))
+            if tail == 0 { clear(restart: false) }
+            return .init(Float(y.x), Float(y.y))
         case 0x5e:
             out = lofi.process(pair)
             if !system { out = out * wet + pair * dry }

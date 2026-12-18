@@ -21,7 +21,7 @@ struct XGProgram: Equatable {
         switch (msb, lsb) {
         case (1, 0...1), (2, 0...2), (3, 0...1), (4, 0), (9, 0...1), (10...11, 0),
              (0x10...0x13, 0), (0x14, 0...2): true
-        case (0x5e, 0): true
+        case (0x56, 0), (0x5e, 0): true
         case (0x4e, 1...2), (0x50, 0...1), (0x52, 0...2), (0x52, 8): true
         case (0x41...0x42, 0...2), (0x41...0x43, 8), (0x43, 0...1), (0x44, 0), (0x57...0x58, 0): true
         case (5...8, 0), (0x45...0x4e, 0), (0x48, 8), (0x49, 1), (0x51, 0), (0x53...0x55, 0): true
@@ -31,7 +31,7 @@ struct XGProgram: Equatable {
     var dedicated: Bool {
         if space { return (msb <= 4 || msb == 0x14) && active }
         if touch { return lsb == 0 || lsb == 8 }
-        if msb >= 0x5d { return false }
+        if msb == 0x56 || msb >= 0x5d { return false }
         if (0x41...0x43).contains(msb) { return active }
         return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
     }
@@ -91,6 +91,7 @@ struct XGProgram: Equatable {
                             highGain[index], mix, chorus ? 46 : 40, celeste ? 68 : 64, 10,
                             flange ? 4 : 0, index == 3 && !flange ? 1 : 0, 0)
         case 0x44: values = SIMD16(12, 25, 16, 0, 0, 28, 64, 46, 64, 127, 46, 64, 10, 0, 0, 0)
+        case 0x56: values = SIMD16(16, 26, 35, 70, 0, 24, 60, 45, 54, 127, 31, 45, 0, 0, 0, 0)
         case 0x57: values = SIMD16(54, 0, 0, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0)
         case 0x58: values = SIMD16(114, 0, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0)
         case 0x45: values = SIMD16(81, 35, 0, 0, 0, 24, 60, 45, 54, 127, 33, 52, 30, 0, 0, 0)
@@ -134,12 +135,16 @@ struct XGProgram: Equatable {
         case (0x41...0x43, 3), (0x41...0x44, 10), (0x57...0x58, 10): return (1...127).contains(value)
         case (0x41...0x42, 15), (0x58, 2): return value <= 1
         case (0x43, 14): return (4...124).contains(value)
+        case (0x56, 1...3): return value <= 127
+        case (0x56, 4): return (1...127).contains(value)
+        case (0x56, 11): return (14...54).contains(value)
+        case (0x56, 12): return value <= 60
         case (0x57, 1): return (14...114).contains(value)
         case (0x45...0x48, 1...2), (0x46...0x48, 3): return value <= 127
-        case (0x41...0x48, 6), (0x57, 11), (0x58, 6): return (4...40).contains(value)
+        case (0x41...0x48, 6), (0x57, 11), (0x56, 6), (0x58, 6): return (4...40).contains(value)
         case (0x41...0x48, 7), (0x41...0x48, 9), (0x41...0x47, 12),
-             (0x57, 12), (0x57, 14), (0x58, 7), (0x58, 9): return (52...76).contains(value)
-        case (0x41...0x48, 8), (0x57, 13), (0x58, 8): return (28...58).contains(value)
+             (0x56, 7), (0x56, 9), (0x57, 12), (0x57, 14), (0x58, 7), (0x58, 9): return (52...76).contains(value)
+        case (0x41...0x48, 8), (0x57, 13), (0x56, 8), (0x58, 8): return (28...58).contains(value)
         case (0x45, 10), (0x48, 4), (0x48, 10): return (1...127).contains(value)
         case (0x41...0x47, 11): return (14...54).contains(value)
         case (0x41...0x47, 13): return (10...120).contains(value)
