@@ -62,8 +62,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>15</string>
-    <key>CFBundleShortVersionString</key><string>0.11.0</string>
+    <key>CFBundleVersion</key><string>16</string>
+    <key>CFBundleShortVersionString</key><string>0.12.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>
@@ -114,7 +114,11 @@ let saved = try JSONEncoder().encode(options)
 let restored = try JSONDecoder().decode(MIDIConfiguration.self, from: saved)
 precondition(restored == options)
 func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) throws {
-    let renderer = try MIDIRenderer(file: song, soundFont: reference.open(storage: .copy))
+    let font = try reference.open(storage: .copy)
+    _ = try font.requiredPresets(for: song, configuration: options)
+    let ready = try font.preparing(for: song, configuration: options)
+    let renderer = try MIDIRenderer(file: song, soundFont: ready, configuration: options)
+    _ = renderer.synthesizer.noteTarget(key: 60, velocity: 100, port: .b)
     _ = renderer.advance(frames: 10)
     renderer.synthesizer.advance(frames: 100)
     let saved = try renderer.synthesizer.snapshot()

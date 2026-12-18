@@ -6,7 +6,9 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.11.0.** The [SC-88Pro insert](MIDI.md#gs-の挿入エフェクト) now covers all 64 program numbers. GS and XG pitch effects use waveform alignment. Some missing XG effects can use GS patches. The SF2 modulation envelope has a curved attack. These changes can affect timbre, level and previously silent notes.
+**New in 0.12.0.** The [first callback after a key press](Live.md#打鍵時の処理時間を測る) takes less work at the same onset frame. XG drums and effects can use matching keys from some GS SoundFonts. One-shot tails and rolls can change the sound and mix peaks. Inspect individual notes with `Synthesizer.noteTarget` and prepare a file with `SoundFont.preparing(for:configuration:maximumSampleBytes:)`. Explicit XG drum Note Off enables need 0.12 or later to restore.
+
+**Added in 0.11.0.** The [SC-88Pro insert](MIDI.md#gs-の挿入エフェクト) now covers all 64 program numbers. GS and XG pitch effects use waveform alignment. Some missing XG effects can use GS patches. The SF2 modulation envelope has a curved attack. These changes can affect timbre, level and previously silent notes.
 
 **Added in 0.10.0.** Two XG insertions, Variation, system reverb and chorus, live controller routing, and faster interpolation near short SF2 loops. Songs that select these effects may sound different and their peak levels may change.
 
@@ -60,7 +62,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.11.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.12.0")
 ```
 
 Choose a product in your target's dependencies.
