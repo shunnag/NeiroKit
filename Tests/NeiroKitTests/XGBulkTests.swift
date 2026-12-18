@@ -31,7 +31,7 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     #expect(peak(s.render(frames: 512)) == 0)
 }
 
-@Test func xgBulkAgreesWithIndividualEditsForEightBlockTypes() throws {
+@Test func xgBulkAgreesWithIndividualEditsForTenBlockTypes() throws {
     let bulk = try synth(), reference = try synth()
     var second = [UInt8](repeating: 64, count: 0x3f)
     for i in 0...16 { second[i] = i == 2 ? 0 : 1 }
@@ -45,7 +45,9 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     let blocks: [([UInt8], [UInt8], [Int])] = [
         ([0, 0, 0], [0, 4, 2, 0, 118, 13, 66], [4]),
         ([2, 1, 0], [2, 0, 28, 6, 10, 5, 0, 0, 0, 0, 0, 0, 88, 27], [2]),
+        ([2, 1, 16], [38, 0, 53, 9, 104, 0], []),
         ([2, 1, 32], [66, 0, 20, 12, 46, 0, 0, 0, 0, 0, 0, 0, 71, 40, 32], [2]),
+        ([2, 1, 48], [35, 69, 23, 0, 1, 0], []),
         ([2, 1, 64], variation, Array(repeating: 2, count: 11)),
         ([2, 64, 0], equalizer, []),
         ([8, 0, 0], multiPart, Array(repeating: 1, count: 9) + [2]),

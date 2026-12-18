@@ -109,6 +109,7 @@ struct Effects {
     private var phase = 0.0
     private var chorusStarted = false
     var xg: XGRack
+    var system: XGSystem
     var insertion: GSInsertion
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var settings = EffectSettings()
@@ -121,15 +122,18 @@ struct Effects {
         chorusLine = try Line(Int(rate * 0.06), storage)
         // GS side taps allow up to five times the center delay.
         delayLine = try Line(Int(rate * 5) + 2, storage)
-        xg = try XGRack(rate: rate, corners: eq.corners, primary: primary, storage: storage)
+        let curves = try XGCurves(rate, storage)
+        xg = try XGRack(rate: rate, corners: eq.corners, curves: curves, primary: primary, storage: storage)
+        system = try XGSystem(rate, eq.corners, curves, primary: primary, storage: storage)
         insertion = try GSInsertion(rate: rate, history: xg.history, storage: storage)
         clearShared()
     }
 
-    var hasTail: Bool { tail > 0 || xg.hasTail || insertion.hasTail || eq.hasTail }
+    var hasTail: Bool { tail > 0 || xg.hasTail || system.hasTail || insertion.hasTail || eq.hasTail }
 
     mutating func clear() {
         xg.clear()
+        system.clear()
         insertion.clear()
         eq.clear()
         clearShared()
@@ -147,6 +151,7 @@ struct Effects {
 
     mutating func reset(_ profile: Int, _ dual: Bool) {
         clearShared()
+        system.restore(XGSystemPrograms(), enabled: profile == Profile.xg)
         xg.restore(XGPrograms(), VariationSettings())
         if profile == Profile.xg { xg.parameter(0x40, 5 << 7) }
         insertion.restore(GSInsertionSettings())
@@ -179,6 +184,10 @@ struct Effects {
     }
 
     mutating func apply(_ mix: Mix, _ frames: Int) {
+        if system.active {
+            system.apply(mix, frames, settings)
+            return
+        }
         let processSends = mix.sends != 0 || tail > 0 || insertion.hasTail
         let gsEQ = eq.active && !eq.master
         if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ) }

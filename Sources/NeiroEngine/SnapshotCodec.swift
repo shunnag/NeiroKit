@@ -21,13 +21,15 @@ struct SnapshotCodec {
     static let longSysEx: UInt32 = 2
     static let xgEffects: UInt32 = 4
     static let controls: UInt32 = 8
-    static let supported = equalizer | longSysEx | xgEffects | controls
+    static let systemEffects: UInt32 = 16
+    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
-                         _ channels: UnsafeMutablePointer<Channel>) -> UInt32 {
+                         _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
+        if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
         return mask
     }
@@ -39,6 +41,7 @@ struct SnapshotCodec {
         if mask & longSysEx != 0 { n += 2 * (MIDIStream.capacity - streamPrefix) }
         if mask & xgEffects != 0 { n += 3 * (3 + 5 + 16 * 2) }
         if mask & controls != 0 { n += 32 * (XGControls.size - 1) }
+        if mask & systemEffects != 0 { n += 2 * (2 + 16) }
         return n
     }
 
@@ -227,6 +230,13 @@ struct SnapshotCodec {
         try number(&v.feedback.y, -0.95, 0.95)
     }
 
+    mutating func systemEffect(_ p: inout XGProgram, room: Bool) throws {
+        try byte(&p.msb)
+        try byte(&p.lsb)
+        for i in 0..<16 { try byte(&p.values[i]) }
+        try require(XGSystemPrograms.supports(p, room: room) && p.valid)
+    }
+
     mutating func xgControls(_ paths: inout XGControls) throws {
         for i in 0..<XGControls.size where i != 6 {
             var value = Int(paths.data[i])
@@ -249,6 +259,8 @@ struct SnapshotCodec {
         try xgProgram(&image.first)
         try xgProgram(&image.second)
         try xgProgram(&image.variation)
+        try require(!image.first.room || image.first[12] <= 2)
+        try require(!image.second.room || image.second[12] <= 2)
         // The original module record carries the Variation connection and
         // delay taps. Never accept a second conflicting copy of those fields.
         let p = image.variation

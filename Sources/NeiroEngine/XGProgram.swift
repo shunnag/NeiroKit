@@ -19,6 +19,8 @@ struct XGProgram: Equatable {
     var delay: Bool { (5...8).contains(msb) && lsb == 0 }
     var active: Bool {
         switch (msb, lsb) {
+        case (1, 0...1), (2, 0...2), (3, 0...1), (4, 0), (9, 0...1), (10...11, 0),
+             (0x10...0x13, 0), (0x14, 0...2): true
         case (0x50, 0...1): true
         case (0x41...0x42, 0...2), (0x41...0x43, 8), (0x43, 0...1), (0x44, 0), (0x57...0x58, 0): true
         case (5...8, 0), (0x45...0x4e, 0), (0x48, 8), (0x49, 1), (0x51, 0), (0x53...0x55, 0): true
@@ -26,6 +28,7 @@ struct XGProgram: Equatable {
         }
     }
     var dedicated: Bool {
+        if space { return (msb <= 4 || msb == 0x14) && active }
         if (0x41...0x43).contains(msb) { return active }
         return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
     }
@@ -51,6 +54,7 @@ struct XGProgram: Equatable {
         lsb = low
         values = .zero
         if !active { return }
+        if space { selectSpace(); return }
         // XG 1.26, pp. 27–28. Use the device defaults when a file omits
         // individual parameters. Ignore reserved bytes in older profiles.
         switch high {
@@ -113,6 +117,7 @@ struct XGProgram: Equatable {
 
     func accepts(_ id: Int, _ value: Int) -> Bool {
         guard active, value >= 0, (1...16).contains(id) else { return false }
+        if space { return acceptsSpace(id, value) }
         if msb == 0x49 && lsb == 1 && (12...15).contains(id) {
             return XGProgram.compressor(id - 11, value)
         }

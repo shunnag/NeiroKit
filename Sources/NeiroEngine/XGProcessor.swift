@@ -37,6 +37,8 @@ struct XGProcessor {
     private var drive = XGDrive()
     private var dynamics = XGDynamics()
     private var motion: XGMotion
+    private var space: XGSpace
+    private var spatial = false
     private let variationBlock: Bool
     private var moving = false
     private var shift = 0, trim = 1.0
@@ -47,15 +49,16 @@ struct XGProcessor {
     private let release: Double
     private let lifetime: Int
 
-    init(_ rate: Double, _ corners: FilterCorners, _ motion: XGMotion, variation: Bool) {
+    init(_ rate: Double, _ corners: FilterCorners, _ motion: XGMotion, _ space: XGSpace, variation: Bool) {
         self.motion = motion
+        self.space = space
         self.variationBlock = variation
         self.corners = corners
         lifetime = Int(rate * 6)
         release = motion.curves.peakDecay
     }
 
-    var hasTail: Bool { tail != 0 }
+    var hasTail: Bool { tail != 0 || space.hasTail }
 
     mutating func skip(_ frames: Int) {
         if moving { motion.advance(frames) }
@@ -63,6 +66,7 @@ struct XGProcessor {
 
     mutating func clear(restart: Bool = true) {
         motion.clear(restart: restart)
+        space.clear()
         drive = XGDrive()
         dynamics.clear()
         envelope = 0
@@ -73,16 +77,26 @@ struct XGProcessor {
         cabinet.clear()
     }
 
-    mutating func configure(_ patch: XGProgram) {
-        clear()
+    mutating func configure(_ patch: XGProgram, preserving: Bool = false) {
+        let old = program
+        let keep = preserving && patch.msb == old.msb && patch.lsb == old.lsb && patch.part == old.part
         program = patch
+        if keep && patch.values == old.values { return }
+        if !keep || !(spatial || moving) || (patch.msb == 0x48 && old[11] != patch[11]) { clear() }
         shift = 0
         useLow = false
         useMid = false
         useHigh = false
         useCabinet = false
         moving = false
+        spatial = patch.active && patch.space
         if !patch.active { return }
+        if spatial {
+            space.configure(patch, corners, dedicated: !variationBlock, previous: keep ? old : nil)
+            dry = min(1, Double(127 - patch[10]) / 63)
+            wet = min(1, Double(patch[10] - 1) / 63)
+            return
+        }
         let p = patch
         switch p.msb {
         case 5...8:
@@ -151,7 +165,7 @@ struct XGProcessor {
             level = Double(p[p.msb == 0x4b ? 4 : 5]) / 64 / sqrt(amount)
         case 0x4e: motion.cutoff(max(0, min(127, p[3] + shift)))
         case 0x51: high = StereoSection(.highPass, corner: corners[min(58, max(28, v))])
-        case 0x41...0x44, 0x48, 0x50, 0x57...0x58:
+        case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58:
             let u = max(1, min(127, p[10] + shift))
             dry = min(1, Double(127 - u) / 63)
             wet = min(1, Double(u - 1) / 63)
@@ -172,6 +186,10 @@ struct XGProcessor {
     }
 
     mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool) -> SIMD2<Float> {
+        if spatial {
+            let y = space.process(input)
+            return system ? y : y * Float(wet) + input * Float(dry)
+        }
         if input != .zero {
             tail = lifetime
         } else if tail == 0 {

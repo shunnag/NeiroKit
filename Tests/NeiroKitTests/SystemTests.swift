@@ -115,7 +115,9 @@ import Testing
         #expect(peak(s.render(frames: 512)) > 0.01)
         s.send(gs ? Wire.gs([0x40, 0, 4, 0]) : Wire.xg([0, 0, 4, 0]))
         #expect(peak(s.render(frames: 2500)) == 0)
-        s.send(reset + part(0x1c, 0x0e, 127) + part(0x16, 8, 76) + [0x90, 69, 127])
+        // Isolate the part pan. Its default room send can reach the
+        // opposite speaker as early as 12.7ms on XG.
+        s.send(reset + part(0x1c, 0x0e, 127) + part(0x16, 8, 76) + [0xb0, 91, 0, 0x90, 69, 127])
         let panned = s.render(frames: 1000)
         #expect(peak(panned) < 0.0001)
         #expect(peak(panned, channel: 1) > 0.1)
@@ -133,7 +135,8 @@ import Testing
 
 @Test func filteringAndNRPNDoNotLeakIntoRPN() throws {
     let s = try Fixture.synth()
-    let note: [UInt8] = [0x90, 69, 127]
+    // Compare the same dry signal across GS and XG rooms.
+    let note: [UInt8] = [0xb0, 91, 0, 0x90, 69, 127]
     func sound(_ command: [UInt8]) -> [Float] {
         s.send(Wire.xgOn + command + note)
         return s.render(frames: 1000)

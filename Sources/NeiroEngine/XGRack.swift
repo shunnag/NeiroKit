@@ -12,17 +12,17 @@ struct XGRack {
     private(set) var mask: UInt32 = 0
     private(set) var hasTail = false
 
-    init(rate: Double, corners: FilterCorners, primary: Bool, storage: Storage) throws {
+    init(rate: Double, corners: FilterCorners, curves: XGCurves, primary: Bool, storage: Storage) throws {
         dsp = try storage.allocate(XGProcessor.self, count: 3)
         // Only the main module accepts XG. A second GS module still
         // borrows its own independent reflection buffer from slot 2.
         lines = try storage.allocate(Variation.self, count: 3)
-        let curves = try XGCurves(rate, storage)
         for i in 0..<3 {
             let duration = primary ? (i == 2 ? 1.486 : 0.7429) : (i == 2 ? 0.715 : 0)
             (lines + i).initialize(to: try Variation(rate: rate, storage: storage, maximum: duration))
             let motion = try XGMotion(rate, curves, lines[i].history, storage)
-            (dsp + i).initialize(to: XGProcessor(rate, corners, motion, variation: i == 2))
+            let space = try XGSpace(rate, lines[i].history, storage)
+            (dsp + i).initialize(to: XGProcessor(rate, corners, motion, space, variation: i == 2))
         }
         parts = try storage.buffer(repeating: Float(0), count: 6 * Mix.blockSize).baseAddress!
         restore(XGPrograms(), VariationSettings())
@@ -54,7 +54,7 @@ struct XGRack {
 
     private func configure(_ index: Int, _ p: XGProgram, replace: Bool) {
         let previous = dsp[index].program
-        dsp[index].configure(p)
+        dsp[index].configure(p, preserving: !replace)
         if replace || p.part != previous.part { lines[index].clear() }
         if p.delay {
             if replace { lines[index].set(0x40, p.msb << 7) }
@@ -112,6 +112,9 @@ struct XGRack {
             default: return
             }
         }
+        if p.room && p[12] > 2 {
+            p.edit(12, replace ? 2 : dsp[index].program[12])
+        }
         if replace || p != dsp[index].program {
             configure(index, p, replace: replace)
             route()
@@ -154,7 +157,7 @@ struct XGRack {
             return
         }
         if address == 0x40 || p != dsp[2].program {
-            dsp[2].configure(p)
+            dsp[2].configure(p, preserving: address != 0x40)
             route()
         }
     }

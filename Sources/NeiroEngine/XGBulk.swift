@@ -27,7 +27,8 @@ extension Synth {
             modules[0].attenuation = Float(127 - data[5]) / 127
             modules[0].transpose = data[6] - 64
             tune(port)
-        case (2, 1, 0, 14), (2, 1, 0x20, 15), (2, 1, 0x40, 33), (2, 1, 0x70, 6):
+        case (2, 1, 0, 14), (2, 1, 0x10, 6), (2, 1, 0x20, 15), (2, 1, 0x30, 6),
+             (2, 1, 0x40, 33), (2, 1, 0x70, 6):
             if low == 0x40 && (data[0x1a] > 1 || (data[0x1b] >= 32 && data[0x1b] != 127)) { return }
             var i = 0
             while i < count {

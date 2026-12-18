@@ -455,3 +455,57 @@ private func replaceChecksum(_ data: inout Data) {
     try b.restore(valid)
     #expect(try b.snapshot() == valid)
 }
+
+@Test func snapshotValidatesBothXGSystemBlocksEvenWithCorrectCRC() throws {
+    let source = try makeStateSynth(.xg)
+    source.send(Wire.xg([2, 1, 0, 2, 2]) + Wire.xg([2, 1, 32, 65, 8]))
+    let saved = try source.snapshot()
+    let target = try makeStateSynth(.gm)
+    try target.restore(saved)
+    #expect(try target.snapshot() == saved)
+    target.send([0x90, 69, 120])
+    let before = try target.snapshot()
+    let p = saved.count - 36
+    let bad: [(Int, UInt8)] = [
+        (p, 65), (p + 1, 3), (p + 2, 70), (p + 3, 11), (p + 6, 61), (p + 13, 5),
+        (p + 18, 2), (p + 19, 5), (p + 20, 128), (p + 22, 0), (p + 34, 2)
+    ]
+    for (position, byte) in bad {
+        var copy = saved
+        copy[position] = byte
+        replaceChecksum(&copy)
+        #expect(throws: Synthesizer.SnapshotError.self) { try target.restore(copy) }
+        #expect(try target.snapshot() == before)
+        #expect(target.activeVoices == 1)
+    }
+}
+
+@Test func snapshotUsesTheLegacySystemEffectFieldsWhenNoExtensionIsPresent() throws {
+    let old = try makeStateSynth(.xg)
+    var data = try old.snapshot()
+    #expect(data[0] == 1)
+    // Header, flags/serial, first module up to EffectSettings.
+    let start = 16 + 5 + 1 + 4 * 4 + 1 + 3
+    func set(_ index: Int, _ value: Float) {
+        let pos = start + index * 4
+        data.replaceSubrange(pos..<(pos + 4), with: (0..<4).map {
+            UInt8(truncatingIfNeeded: value.bitPattern >> ($0 * 8))
+        })
+    }
+    set(2, 0.75 + 0.5 * 32 / 127)
+    set(6, 50 * 0.06)
+    set(7, 60 * 0.0001)
+    set(9, -30 * 0.9 / 63)
+    // Twenty Float32 fields followed by the delay flag.
+    data[start + 81] = 2
+    data[start + 82] = 66
+    replaceChecksum(&data)
+    try old.restore(data)
+    let expected = try makeStateSynth(.xg)
+    expected.send(Wire.xg([2, 1, 0, 2, 0]) + Wire.xg([2, 1, 2, 32]))
+    expected.send(Wire.xg([2, 1, 32, 66, 0]) + Wire.xg([2, 1, 34, 50]))
+    expected.send(Wire.xg([2, 1, 35, 60]) + Wire.xg([2, 1, 36, 34]))
+    #expect(try old.snapshot().elementsEqual(expected.snapshot()))
+    for s in [old, expected] { s.send([0xb0, 91, 127, 93, 127, 0x90, 69, 120]) }
+    #expect(old.render(frames: 8000).elementsEqual(expected.render(frames: 8000)))
+}

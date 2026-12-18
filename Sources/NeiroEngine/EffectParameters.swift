@@ -68,16 +68,11 @@ extension Effects {
     mutating func xgParameter(_ address: Int, _ value: Int) {
         let x = Float(value)
         switch address {
-        case 0x00: settings.reverbType = value >> 7
-        case 0x02: settings.feedback = 0.75 + 0.5 * x / 127
+        case 0x00...0x0b, 0x10...0x15, 0x20...0x2b, 0x30...0x35: system.parameter(address, value)
         case 0x0c: settings.roomLevel = x / 64
-        case 0x0d: settings.returnPan = ((x - 64) / 63).clamped(-1, 1)
-        case 0x20: settings.chorusType = value >> 7
-        case 0x22: settings.chorusRate = x * 0.06
-        case 0x23: settings.chorusDepth = x * 0.0001
-        case 0x24: settings.chorusFeedback = ((x - 64) / 63).clamped(-1, 1) * 0.9
+        case 0x0d where value != 0: settings.returnPan = (x - 64) / 63
         case 0x2c: settings.chorusLevel = x / 64
-        case 0x2d: settings.chorusPan = ((x - 64) / 63).clamped(-1, 1)
+        case 0x2d where value != 0: settings.chorusPan = (x - 64) / 63
         case 0x2e: settings.chorusToRoom = x / 64
         default: xg.parameter(address, value)
         }

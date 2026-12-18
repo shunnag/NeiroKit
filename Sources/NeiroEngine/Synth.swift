@@ -124,6 +124,7 @@ struct Synth: BitwiseCopyable {
             let outL = left + offset * stride, outR = right + offset * stride
             if silent {
                 if applyXG { modules[0].effects.xg.skip(frames - offset) }
+                modules[0].effects.system.skip(frames - offset)
                 if !add {
                     outL.update(repeating: 0, count: (frames - offset) * stride)
                     if stride == 1 { outR.update(repeating: 0, count: frames - offset) }
@@ -160,6 +161,7 @@ struct Synth: BitwiseCopyable {
                         modules[b].effects.eq.apply(mix, count)
                     }
                 }
+                else { modules[b].effects.system.skip(count) }
                 if add || b > 0 {
                     for i in 0..<count {
                         outL[stride * i] = outL[stride * i].plusProduct(mix.left[i], l)
