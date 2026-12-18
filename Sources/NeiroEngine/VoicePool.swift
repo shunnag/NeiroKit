@@ -29,11 +29,29 @@ struct VoicePool {
         while limit > 0 && slots[limit - 1].region == nil { limit -= 1 }
     }
 
+    // A non-exclusive layer with no holes has no group side effects.
+    // Keep the best note and stage in registers throughout the scan.
+    @inline(never)
+    private func oldestSlot() -> Int {
+        var choice = 0, fading = slots[0].releasing, oldest = slots[0].note
+        for i in 1..<slots.count {
+            let released = slots[i].releasing
+            let note = slots[i].note
+            if released != fading ? released : note < oldest {
+                choice = i
+                fading = released
+                oldest = note
+            }
+        }
+        return choice
+    }
+
     private mutating func allocate(_ part: Int, _ tone: Tone, _ layer: Layer, _ serial: UInt64, _ rate: Double) -> Int {
         let group = layer.pointee.gen[.exclusiveClass]
         if group == 0 {
             while occupiedPrefix < limit && slots[occupiedPrefix].region != nil { occupiedPrefix += 1 }
             if occupiedPrefix < slots.count { return occupiedPrefix }
+            return oldestSlot()
         }
         var candidate = -1
         for i in slots.indices {

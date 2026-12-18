@@ -2,6 +2,43 @@
 // A one-frame render request can use the fast path. Use the actual scalar
 // tick as the oracle, including full generator updates on every message.
 enum VoiceChecks {
+    // Fill the pool with layers of the same age, then compare every
+    // replacement against the original ordering, including holes.
+    private static func allocation(_ tone: Tone, _ storage: Storage) {
+        var checked = 0
+        for capacity in [1, 2, 3, 7, 16, 65, 256, 1024] {
+            var pool = try! VoicePool(capacity, storage: storage)
+            let slots = pool.slots
+            let ch = Channel()
+            for phase in 0..<5 {
+                for i in slots.indices {
+                    slots[i].region = tone.pointee.regions.baseAddress!
+                    slots[i].note = UInt64((i * 79 + phase) % capacity / 3)
+                    slots[i].volume.stage = switch phase {
+                    case 1: .release
+                    case 2 where i % 7 == 2: .release
+                    case 3 where i % 3 != 0: .done
+                    default: .sustain
+                    }
+                    if phase == 4 && i % 3 == 0 { slots[i].region = nil }
+                }
+                pool.limit = capacity
+                pool.trim()
+                for j in 0..<min(48, 2 * capacity + 1) {
+                    let next = slots.indices.first { slots[$0].region == nil } ?? slots.indices.min {
+                        let a = slots[$0], b = slots[$1]
+                        return (a.releasing ? 0 : 1, a.note, $0) < (b.releasing ? 0 : 1, b.note, $1)
+                    }!
+                    let serial = UInt64(capacity + j + 1)
+                    pool.trigger(ch, tone, 0, 69, 69, 115, serial, 48_000)
+                    precondition(slots[next].region != nil && slots[next].note == serial)
+                    checked += 1
+                }
+            }
+        }
+        print("Verified \(checked) layer allocations with sparse, full and releasing pools")
+    }
+
     static func run() {
         let handle = openBank(CommandLine.arguments[1], nil, 0)!
         defer { freeBank(handle) }
@@ -11,6 +48,7 @@ enum VoiceChecks {
         let tables = Tables.shared!
         let storage = Storage()
         defer { withExtendedLifetime(storage) {} }
+        allocation(tone, storage)
         let output = try! storage.allocate(Float.self, count: 64)
         let scratch = try! storage.allocate(Float.self, count: 96)
         let layer = try! storage.make(1) { first }
