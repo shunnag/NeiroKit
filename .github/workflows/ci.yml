@@ -20,7 +20,7 @@ jobs:
           fetch-depth: 0  # Compare generated audio with the published tags.
       - name: Check for bundled banks or test recordings
         run: |
-          if git ls-files | grep -Ei '\.(sf2|sf3|dls|7z|mid|midi|wav|aiff|caf|zip)$'; then
+          if git ls-files | grep -Ei '\.(sf2|sf3|sfz|dls|7z|mid|midi|syx|wav|aif|aiff|aifc|caf|flac|f32|raw|ogg|m4a|mp3|zip)$'; then
             echo 'Keep external sound banks, songs and renders outside the repository.'
             exit 1
           fi
