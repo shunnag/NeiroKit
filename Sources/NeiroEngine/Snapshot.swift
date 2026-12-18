@@ -37,6 +37,7 @@ private struct Snapshot {
     var serial: UInt32 = 0
     var insertion = GSInsertionSettings()
     var eq = EQSettings()
+    var programs = XGPrograms()
     let modules: UnsafeMutablePointer<ModuleState>
     let streams: UnsafeMutablePointer<MIDIStream>
     let channels: UnsafeMutablePointer<Channel>
@@ -72,7 +73,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams)
+            var mask = SnapshotCodec.sections(eq, streams, programs)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -83,7 +84,11 @@ private struct Snapshot {
             if mask & SnapshotCodec.longSysEx != 0 {
                 for i in 0..<2 { try codec.streamTail(&streams[i]) }
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams))
+            if mask & SnapshotCodec.xgEffects != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                try codec.xgPrograms(&programs, modules[0].variation.type)
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -93,7 +98,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams) == 0)
+            try codec.require(SnapshotCodec.sections(eq, streams, programs) == 0)
         }
         try codec.require(codec.position == codec.size)
     }
@@ -102,13 +107,14 @@ private struct Snapshot {
         dual = s.dual
         insertion = s.modules[0].effects.insertion.settings
         eq = s.modules[0].effects.eq.settings
+        programs = s.modules[0].effects.xg.programs
         serial = UInt32(truncatingIfNeeded: s.noteSerial)
         for i in 0..<(dual ? 2 : 1) {
             let m = s.modules[i]
             modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
                                      pan: m.pan, tuning: m.tuning, transpose: m.transpose,
                                      mtReverb: m.effects.mtReverb, fx: m.effects.settings,
-                                     variation: m.effects.variation.settings)
+                                     variation: m.effects.xg.variation)
         }
         for i in 0..<2 { streams[i].copy(from: s.streams[i]) }
         channels.update(from: s.channels, count: 32)
@@ -179,7 +185,7 @@ private struct Snapshot {
             s.modules[i].effects.clear()
             s.modules[i].effects.mtReverb = m.mtReverb
             s.modules[i].effects.settings = m.fx
-            s.modules[i].effects.variation.restore(m.variation)
+            s.modules[i].effects.xg.restore(i == 0 ? programs : XGPrograms(), m.variation)
             s.modules[i].effects.insertion.restore(i == 0 ? insertion : GSInsertionSettings())
             s.modules[i].effects.eq.restore(i == 0 ? eq : EQSettings())
             s.streams[i].copy(from: streams[i])
@@ -199,7 +205,8 @@ private struct Snapshot {
 public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let module = Instrument(handle).pointee.modules
-    let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams)
+    let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams,
+                                      module[0].effects.xg.programs)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

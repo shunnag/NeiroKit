@@ -406,3 +406,32 @@ private func replaceChecksum(_ data: inout Data) {
     #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(missing) }
     #expect(try b.snapshot() == equalized)
 }
+
+@Test func snapshotRejectsMalformedXGEffectsWithAValidChecksum() throws {
+    let source = try makeStateSynth(.xg)
+    source.send(Wire.xg([3, 0, 0, 0x4b, 0]) + Wire.xg([3, 0, 12, 3]))
+    source.send(Wire.xg([3, 1, 0, 8, 0]) + Wire.xg([3, 1, 12, 31]))
+    source.send(Wire.xg([2, 1, 0x40, 6, 0]) + Wire.xg([2, 1, 0x73, 65]))
+    source.send(Wire.xg([2, 0x40, 1, 66]))
+    source.send([0xf0, 0x7d] + Array(repeating: 1, count: 1700), port: .b)
+    let valid = try source.snapshot()
+    let target = try makeStateSynth(.gm)
+    try target.restore(valid)
+    #expect(try target.snapshot() == valid)
+    target.send([0x90, 69, 120])
+    let before = try target.snapshot()
+    let p = valid.count - 120
+    let bad: [(Int, UInt8)] = [
+        (p + 2, 33), (p + 3, 128), (p + 10, 4), (p + 12, 33),
+        (p + 41, 1), (p + 49, 32), (p + 54, 3), (p + 80, 7),
+        (p + 82, 0), (p + 88, 1), (p + 114, 30), (p + 119, 64)
+    ]
+    for (position, byte) in bad {
+        var damaged = valid
+        damaged[position] = byte
+        replaceChecksum(&damaged)
+        #expect(throws: Synthesizer.SnapshotError.self) { try target.restore(damaged) }
+        #expect(try target.snapshot() == before)
+        #expect(target.activeVoices == 1)
+    }
+}

@@ -19,11 +19,13 @@ struct SnapshotCodec {
     // bits, unsupported combinations and inconsistent lengths on restore.
     static let equalizer: UInt32 = 1
     static let longSysEx: UInt32 = 2
-    static let supported = equalizer | longSysEx
+    static let xgEffects: UInt32 = 4
+    static let supported = equalizer | longSysEx | xgEffects
 
-    static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>) -> UInt32 {
+    static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
+        if programs != XGPrograms() { mask |= xgEffects }
         return mask
     }
 
@@ -32,6 +34,7 @@ struct SnapshotCodec {
         var n = extendedSize + 4
         if mask & equalizer != 0 { n += 4 + 4 + 21 }
         if mask & longSysEx != 0 { n += 2 * (MIDIStream.capacity - streamPrefix) }
+        if mask & xgEffects != 0 { n += 3 * (3 + 5 + 16 * 2) }
         return n
     }
 
@@ -213,11 +216,35 @@ struct SnapshotCodec {
         try number(&v.damping)
         try number(&v.extra)
         for i in 0..<4 {
-            try word(&v.times[i], v.type >= 7 ? 3550 : 7150)
+            try word(&v.times[i], v.type >= 7 ? 7430 : 14860)
             try require(v.times[i] > 0)
         }
         try number(&v.feedback.x, -0.95, 0.95)
         try number(&v.feedback.y, -0.95, 0.95)
+    }
+
+    private mutating func xgProgram(_ p: inout XGProgram) throws {
+        try byte(&p.msb)
+        try byte(&p.lsb)
+        try byte(&p.part)
+        for i in 0..<5 { try byte(&p.controls[i]) }
+        for i in 0..<16 { try word(&p.values[i], 16383) }
+        try require(p.valid)
+    }
+
+    mutating func xgPrograms(_ image: inout XGPrograms, _ type: Int) throws {
+        try xgProgram(&image.first)
+        try xgProgram(&image.second)
+        try xgProgram(&image.variation)
+        // The original module record carries the Variation connection and
+        // delay taps. Never accept a second conflicting copy of those fields.
+        let p = image.variation
+        try require(p.part == 127 && p.lsb == 0 && (p.msb == 0 || (p.active && p.msb == type)))
+        if p.delay {
+            var initial = XGProgram()
+            initial.select(p.msb, 0)
+            for id in 1...10 { try require(p[id] == initial[id]) }
+        }
     }
 
     mutating func stream(_ s: inout MIDIStream) throws {

@@ -148,3 +148,33 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
     packet(start + end, live)
     #expect(peak(pcm(live)) == 0)
 }
+
+@Test func liveXGInsertsAndParametersMatchFileEventsAtExactFrames() throws {
+    let bank = try Fixture.bank()
+    let live = try configured(bank)
+    let ref = try Synthesizer(soundFont: bank)
+    let commands: [(Int, [UInt8])] = [
+        (0, Wire.xgOn), (0, Wire.xg([3, 0, 0, 0x4a, 0])), (0, Wire.xg([3, 0, 12, 0])),
+        (13, Wire.xg([3, 0, 2, 91])), (17, Wire.xg([3, 1, 0, 0x4b, 0])),
+        (17, Wire.xg([3, 1, 12, 0])), (66, Wire.xg([2, 1, 0x40, 0x4c, 0])),
+        (75, Wire.xg([2, 1, 0x5b, 0])), (99, Wire.xg([2, 1, 0x46, 0, 75])),
+        (132, Wire.xg([3, 0, 12, 127])), (241, Wire.xg([3, 1, 12, 127]))
+    ]
+    var expected = [Float](), cursor = 0
+    for (frame, bytes) in commands {
+        if frame > cursor {
+            if cursor == 0 {
+                ref.send([0x90, 69, 121])
+                #expect(live.send(0x90, 69, 121, at: clock(0)))
+            }
+            expected += ref.render(frames: frame - cursor)
+            cursor = frame
+        }
+        ref.send(bytes)
+        #expect(live.sendSystemExclusive(bytes, at: clock(frame)))
+    }
+    expected += ref.render(frames: 512 - cursor)
+    let actual = pcm(live, 23, at: clock(0)) + pcm(live, 107, at: clock(23)) + pcm(live, 382, at: clock(130))
+    #expect(peak(actual) > 0.01 && actual.elementsEqual(expected))
+    #expect(live.overruns == 0)
+}

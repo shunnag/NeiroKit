@@ -35,6 +35,24 @@ struct Mix {
         sends = 0
     }
 
+    @inline(__always)
+    static func addPart(_ samples: UnsafePointer<Float>, _ count: Int, _ l: UnsafeMutablePointer<Float>,
+                        _ r: UnsafeMutablePointer<Float>, _ left: Float, _ right: Float) {
+        var i = 0
+        typealias V = SIMD4<Float>
+        while i + 4 <= count {
+            let x = V.read(samples + i)
+            V.read(l + i).plusProduct(x, .init(repeating: left)).write(l + i)
+            V.read(r + i).plusProduct(x, .init(repeating: right)).write(r + i)
+            i += 4
+        }
+        while i < count {
+            l[i] = l[i].plusProduct(samples[i], left)
+            r[i] = r[i].plusProduct(samples[i], right)
+            i += 1
+        }
+    }
+
     // Keep just the mix coefficients in registers. Passing the whole voice
     // would copy its envelopes, filter and playback state for every block.
     private struct Send {
@@ -43,15 +61,15 @@ struct Mix {
 
     @inline(__always)
     mutating func add(_ source: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int,
-                      insert: Bool, gs: Bool, equalize: Bool) {
+                      gs: Bool, equalize: Bool) {
         let v = Send(left: source.pointee.left, right: source.pointee.right, dry: source.pointee.dry,
                      reverbSend: source.pointee.reverbSend, chorusSend: source.pointee.chorusSend,
                      delaySend: source.pointee.delaySend)
         // Choose the last send once so dry voices avoid unused buses.
         // GS applies the system effect sends to the combined insertion return.
-        let l = insert || gs ? insertL : (equalize ? eqL : left)
-        let r = insert || gs ? insertR : (equalize ? eqR : right)
-        if insert || gs { sends = 3 }
+        let l = gs ? insertL : (equalize ? eqL : left)
+        let r = gs ? insertR : (equalize ? eqR : right)
+        if gs { sends = 3 }
         if gs { add(v, samples, count, l, r, last: 0) }
         else if v.delaySend != 0 { add(v, samples, count, l, r, last: 3) }
         else if v.chorusSend != 0 { add(v, samples, count, l, r, last: 2) }

@@ -79,7 +79,7 @@ extension Effects {
         case 0x2c: settings.chorusLevel = x / 64
         case 0x2d: settings.chorusPan = ((x - 64) / 63).clamped(-1, 1)
         case 0x2e: settings.chorusToRoom = x / 64
-        default: variation.set(address, value)
+        default: xg.parameter(address, value)
         }
     }
 

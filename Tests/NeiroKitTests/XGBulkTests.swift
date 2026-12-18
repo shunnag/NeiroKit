@@ -107,3 +107,34 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
         #expect(try before.elementsEqual(other.snapshot()))
     }
 }
+
+@Test func xgBulkInsertionBlocksUseTheApplicableParameterWidth() throws {
+    let a = try synth(), b = try synth()
+    let short: [UInt8] = [0x49, 0, 90, 32, 54, 50, 71, 0, 24, 65, 26, 80, 0, 62, 54, 90, 32, 120]
+    var delay = short
+    delay[0] = 6
+    let wide: [UInt8] = [1, 24, 2, 3, 12, 60, 17, 5, 0, 69, 0, 7, 0, 0, 0, 0, 0, 0, 0, 68]
+    let extended: [UInt8] = [0, 0, 22, 68, 45, 52]
+    for (slot, settings): (UInt8, [UInt8]) in [(0, short), (1, delay)] {
+        a.send(dump([3, slot, 0], settings))
+        b.send(Wire.xg([3, slot, 0, settings[0], settings[1]]))
+        for i in (slot == 0 ? 2 : 12)...17 { b.send(Wire.xg([3, slot, UInt8(i), settings[i]])) }
+        #expect(try a.snapshot() == b.snapshot())
+        a.send(dump([3, slot, 0x30], wide))
+        if slot == 1 {
+            for i in stride(from: 0, to: 20, by: 2) {
+                b.send(Wire.xg([3, slot, 0x30 + UInt8(i), wide[i], wide[i + 1]]))
+            }
+        }
+        #expect(try a.snapshot() == b.snapshot())
+    }
+    for prefix: [UInt8] in [[3, 1, 0x20], [2, 1, 0x70]] {
+        a.send(dump(prefix, extended))
+        for i in extended.indices { b.send(Wire.xg([prefix[0], prefix[1], prefix[2] + UInt8(i), extended[i]])) }
+        #expect(try a.snapshot() == b.snapshot())
+    }
+    let before = try a.snapshot()
+    delay[12] = 63
+    a.send(dump([3, 0, 0], delay) + dump([3, 1, 0], Array(short.dropLast())))
+    #expect(try a.snapshot() == before)
+}

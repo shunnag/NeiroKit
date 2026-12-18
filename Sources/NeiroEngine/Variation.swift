@@ -23,16 +23,14 @@ struct Variation {
     private var low = SIMD2<Float>.zero
     private(set) var settings = VariationSettings()
 
-    init(rate: Double, storage: Storage) throws {
+    init(rate: Double, storage: Storage, maximum: Double = 1.486) throws {
         self.rate = rate
-        history = try storage.buffer(repeating: .zero, count: Int(rate * 0.715) + 2)
+        history = try storage.buffer(repeating: .zero, count: Int(rate * maximum) + 2)
         setTimes()
     }
 
     var enabled: Bool { (5...8).contains(settings.type) }
     var hasTail: Bool { tail != 0 }
-    var connected: Bool { enabled && (settings.system || settings.part != 127) }
-    func inserts(_ channel: Int) -> Bool { !settings.system && settings.part == channel && enabled }
 
     mutating func clear() {
         // Invalidate old taps without traversing the delay memory.
@@ -41,8 +39,6 @@ struct Variation {
         tail = 0
         low = .zero
     }
-
-    mutating func reset() { restore(VariationSettings()) }
 
     mutating func restore(_ settings: VariationSettings) {
         clear()
@@ -76,7 +72,7 @@ struct Variation {
         let time = id == 1 || (type == 7 ? (id == 3 || id == 6 || id == 7) :
                               (id == 2 || (type <= 6 && (id == 3 || id == 4))))
         if time {
-            guard value > 0 && value <= (type >= 7 ? 3550 : 7150) else { return }
+            guard value > 0 && value <= (type >= 7 ? 7430 : 14860) else { return }
             let tap = type == 7 ? (id == 1 ? 0 : id == 3 ? 1 : id - 4) : id - 1
             settings.times[tap] = UInt16(value)
             setTimes()
@@ -169,25 +165,17 @@ struct Variation {
         return output
     }
 
-    mutating func apply(_ send: Float, _ insertL: Float, _ insertR: Float,
-                        _ room: inout Float, _ chorus: inout Float, _ l: inout Float, _ r: inout Float) {
-        let input = settings.system ? SIMD2(repeating: send) : SIMD2(insertL, insertR)
+    mutating func wet(_ input: SIMD2<Float>) -> SIMD2<Float> {
         if input.x != 0 || input.y != 0 { tail = Int(rate * 10) }
-        if tail == 0 { return }
-        var out = delay(input)
-        if settings.system {
-            out.x *= 0.5 * settings.level * min(1, 1 - settings.pan)
-            out.y *= 0.5 * settings.level * min(1, 1 + settings.pan)
-            let sum = (out.x + out.y) * 0.5
-            room = room.plusProduct(sum, settings.toRoom)
-            chorus = chorus.plusProduct(sum, settings.toChorus)
-            l += out.x
-            r += out.y
-        } else {
-            l += (out.x * settings.wet * 0.5).plusProduct(input.x, settings.dry)
-            r += (out.y * settings.wet * 0.5).plusProduct(input.y, settings.dry)
-        }
+        if tail == 0 { return .zero }
+        let result = delay(input)
         tail -= 1
         if tail == 0 { clear() }
+        return 0.5 * result
+    }
+
+    func mixed(_ input: SIMD2<Float>, _ out: SIMD2<Float>) -> SIMD2<Float> {
+        .init((out.x * settings.wet).plusProduct(input.x, settings.dry),
+              (out.y * settings.wet).plusProduct(input.y, settings.dry))
     }
 }

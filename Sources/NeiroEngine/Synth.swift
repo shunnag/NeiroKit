@@ -62,8 +62,10 @@ struct Synth: BitwiseCopyable {
         self.rate = rate
         channels = try storage.make(32) { Channel() }
         receivers = try storage.buffer(repeating: UInt32(0), count: 32).baseAddress!
-        modules = try storage.make(2) {
-            try Module(effects: Effects(rate: rate, storage: storage), mix: Mix(storage: storage))
+        modules = try storage.allocate(Module.self, count: 2)
+        for i in 0..<2 {
+            let effects = try Effects(rate: rate, primary: i == 0, storage: storage)
+            (modules + i).initialize(to: try Module(effects: effects, mix: Mix(storage: storage)))
         }
         streams = try storage.streams()
         sharedDrums = try storage.drums(4)
@@ -114,6 +116,7 @@ struct Synth: BitwiseCopyable {
         if frames <= 0 { return }
         skipping = false
         let assigned = modules[0].effects.insertion.mask
+        let xg = modules[0].effects.xg.mask, applyXG = modules[0].effects.xg.active
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
         var offset = 0
@@ -129,17 +132,22 @@ struct Synth: BitwiseCopyable {
             let count = min(Mix.blockSize, frames - offset)
             modules[0].mix.clear(equalize: eqActive && !modules[0].effects.eq.master)
             if dual { modules[1].mix.clear() }
+            if xg != 0 { modules[0].effects.xg.clearMix() }
             for i in 0..<voices.limit where voices.slots[i].region != nil {
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
-                let insert = modules[b].effects.variation.inserts(channel)
                 let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
+                if xg != 0 && xg & (1 << channel) != 0 {
+                    modules[0].effects.xg.add(v, samples, active, bit: 1 << channel)
+                    continue
+                }
                 let gs = assigned != 0 && assigned & (1 << channel) != 0 &&
                     (!dual || channels[channel].input < 16)
                 let equalize = eqParts != 0 && eqParts & (1 << channel) != 0
-                modules[b].mix.add(v, samples, active, insert: insert, gs: gs, equalize: equalize)
+                modules[b].mix.add(v, samples, active, gs: gs, equalize: equalize)
             }
             voices.trim()
+            if applyXG { modules[0].effects.xg.process(&modules[0].mix, count, channels) }
             for b in 0..<(dual ? 2 : 1) {
                 let mix = modules[b].mix
                 let scale = gain * modules[b].master * modules[b].attenuation

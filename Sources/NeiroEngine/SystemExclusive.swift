@@ -254,6 +254,10 @@ extension Synth {
             }
             return
         }
+        if high == 3 && mid <= 1 {
+            modules[0].effects.xg.insert(mid, low, data, bulk: false)
+            return
+        }
         if high == 2 && mid == 0x40 && length == 1 {
             modules[0].effects.eq.xgParameter(low, value)
             return

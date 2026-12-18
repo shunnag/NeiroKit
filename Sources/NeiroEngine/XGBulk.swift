@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Yamaha MU100 Sound List, MIDI data format §2.2.1 and tables 1-2,
-// 1-4, 1-5, 1-8 and 1-10. Addresses refer to payload bytes. A bulk
+// 1-4 through 1-6, 1-8 and 1-10. Addresses refer to payload bytes. A bulk
 // message starts at the beginning of one block and carries its exact size.
 func xgEffectPair(_ low: Int) -> Bool {
     low == 0 || low == 0x20 || ((0x40...0x54).contains(low) && low & 1 == 0)
@@ -27,7 +27,7 @@ extension Synth {
             modules[0].attenuation = Float(127 - data[5]) / 127
             modules[0].transpose = data[6] - 64
             tune(port)
-        case (2, 1, 0, 14), (2, 1, 0x20, 15), (2, 1, 0x40, 33):
+        case (2, 1, 0, 14), (2, 1, 0x20, 15), (2, 1, 0x40, 33), (2, 1, 0x70, 6):
             if low == 0x40 && (data[0x1a] > 1 || (data[0x1b] >= 32 && data[0x1b] != 127)) { return }
             var i = 0
             while i < count {
@@ -36,6 +36,8 @@ extension Synth {
                 modules[0].effects.xgParameter(low + i, value)
                 i += pair ? 2 : 1
             }
+        case (3, 0...1, 0, 18), (3, 0...1, 0x20, 6), (3, 0...1, 0x30, 20):
+            modules[0].effects.xg.insert(mid, low, data, bulk: true)
         case (2, 0x40, 0, 21):
             var next = EQSettings()
             for i in 0..<21 where i != 8 && i != 12 && i != 16 {

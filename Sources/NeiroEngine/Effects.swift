@@ -108,28 +108,28 @@ struct Effects {
     private var delayFilled = 0, tail = 0
     private var phase = 0.0
     private var chorusStarted = false
-    var variation: Variation
+    var xg: XGRack
     var insertion: GSInsertion
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var settings = EffectSettings()
     var eq: Equalizer
 
-    init(rate: Double, storage: Storage) throws {
+    init(rate: Double, primary: Bool, storage: Storage) throws {
         self.rate = rate
         room = try Room(rate, storage)
         eq = try Equalizer(rate: rate, storage: storage)
         chorusLine = try Line(Int(rate * 0.06), storage)
         // GS side taps allow up to five times the center delay.
         delayLine = try Line(Int(rate * 5) + 2, storage)
-        variation = try Variation(rate: rate, storage: storage)
-        insertion = try GSInsertion(rate: rate, history: variation.history, storage: storage)
+        xg = try XGRack(rate: rate, corners: eq.corners, primary: primary, storage: storage)
+        insertion = try GSInsertion(rate: rate, history: xg.history, storage: storage)
         clearShared()
     }
 
-    var hasTail: Bool { tail > 0 || variation.hasTail || insertion.hasTail || eq.hasTail }
+    var hasTail: Bool { tail > 0 || xg.hasTail || insertion.hasTail || eq.hasTail }
 
     mutating func clear() {
-        variation.clear()
+        xg.clear()
         insertion.clear()
         eq.clear()
         clearShared()
@@ -147,7 +147,7 @@ struct Effects {
 
     mutating func reset(_ profile: Int, _ dual: Bool) {
         clearShared()
-        variation.reset()
+        xg.restore(XGPrograms(), VariationSettings())
         insertion.restore(GSInsertionSettings())
         eq.restore(EQSettings())
         settings = EffectSettings()
@@ -178,7 +178,7 @@ struct Effects {
     }
 
     mutating func apply(_ mix: Mix, _ frames: Int) {
-        let processSends = mix.sends != 0 || tail > 0 || variation.hasTail || insertion.hasTail
+        let processSends = mix.sends != 0 || tail > 0 || insertion.hasTail
         let gsEQ = eq.active && !eq.master
         if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ) }
         if gsEQ { eq.apply(mix, frames) }
@@ -187,11 +187,10 @@ struct Effects {
         let tau = 2 * Double.pi
         let step = tau * Double(s.chorusRate) / rate
         let lifetime = Int(rate * (s.delayEnabled ? 10 : 4))
-        let connected = variation.connected
         // For reverb alone, run to the nearest wrap. Keep the chorus clock
         // advancing in sample order for a later CC93.
         if mix.sends <= 1 && tail > frames && !chorusStarted && delayFilled == 0 &&
-            !connected && mtReverb[0] != 3 {
+            mtReverb[0] != 3 {
             var offset = 0
             while offset < frames {
                 let count = min(frames - offset, room.contiguous)
@@ -212,9 +211,6 @@ struct Effects {
         for i in 0..<frames {
             var l = mix.left[i], r = mix.right[i]
             var reverb = mix.room[i], chorus = mix.chorus[i], delay = mix.delay[i]
-            if connected {
-                variation.apply(delay, mix.insertL[i], mix.insertR[i], &reverb, &chorus, &l, &r)
-            }
             if mtReverb[0] == 3 {
                 delay = reverb
                 reverb = 0

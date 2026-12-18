@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MIT
+import Darwin
+
+// First-order antiderivative antialiasing. Integrate each curve between
+// adjacent input samples, including crossings of either clipping corner.
+// A soft saturator x/sqrt(1+x*x) has primitive sqrt(1+x*x). Rationalizing
+// the difference gives the same expression even for equal input samples.
+struct XGDrive {
+    private var last = 0.0, root = 1.0
+
+    private func primitive(_ x: Double) -> Double {
+        abs(x) <= 1 ? 0.5 * x * x : abs(x) - 0.5
+    }
+
+    mutating func sample(_ x: Double, edge: Double) -> Double {
+        let next = sqrt(1 + x * x)
+        let soft = (last + x) / (root + next)
+        let hard: Double
+        if abs(x - last) < 1e-8 { hard = ((x + last) * 0.5).clamped(-1, 1) }
+        else { hard = (primitive(x) - primitive(last)) / (x - last) }
+        last = x
+        root = next
+        return soft.addingProduct(edge, hard - soft)
+    }
+
+    var drained: Bool { last == 0 }
+}
+
+// Inline state, constructed off the audio thread. Reconfigure coefficients
+// only on program/parameter edits. The cabinet, gain and gate curves are
+// approximations, independent of any hardware samples or impulse responses.
+struct XGProcessor {
+    private(set) var program = XGProgram()
+    private var low = StereoSection(), mid = StereoSection(), high = StereoSection()
+    private var useLow = false, useMid = false, useHigh = false
+    private var cabinet = StereoSection(), useCabinet = false
+    private var drive = XGDrive()
+    private var amount = 1.0, edge = 0.0, level = 1.0, envelope = 0.0
+    private var wet = 1.0, dry = 0.0
+    private var tail = 0
+    private let corners: FilterCorners
+    private let release: Double
+    private let lifetime: Int
+
+    init(_ rate: Double, _ corners: FilterCorners) {
+        self.corners = corners
+        lifetime = Int(rate * 6)
+        release = exp(-1 / (0.012 * rate))
+    }
+
+    var hasTail: Bool { tail != 0 }
+
+    mutating func clear() {
+        drive = XGDrive()
+        envelope = 0
+        tail = 0
+        low.clear()
+        mid.clear()
+        high.clear()
+        cabinet.clear()
+    }
+
+    mutating func configure(_ patch: XGProgram) {
+        clear()
+        program = patch
+        useLow = false
+        useMid = false
+        useHigh = false
+        useCabinet = false
+        if !patch.active { return }
+        let p = patch
+        switch p.msb {
+        case 5...8:
+            shelves(p[13], p[14] - 64, p[15], p[16] - 64)
+        case 0x4c:
+            shelves(p[6], p[1] - 64, p[7], p[5] - 64)
+            peak(p[2], p[3] - 64, p[4])
+        case 0x4d:
+            shelves(p[1], p[2] - 64, p[3], p[4] - 64)
+        default:
+            let amp = p.msb == 0x4b
+            let trim: Double
+            if amp {
+                switch p[2] {
+                case 1: shelves(26, 4, 45, -6); peak(30, -3, 10); trim = 1
+                case 2: shelves(25, -3, 45, -2); peak(37, 4, 10); trim = 0.8
+                case 3: shelves(24, 2, 44, -5); peak(33, 2, 10); trim = 0.6
+                default: trim = 1
+                }
+            } else {
+                shelves(p[2], p[3] - 64, 0, 0)
+                peak(p[7], p[8] - 64, p[9])
+                trim = p.msb == 0x49 ? 1.4 : 0.85
+            }
+            let cutoff = p[amp ? 3 : 4]
+            if cutoff < 60 {
+                useCabinet = true
+                cabinet = StereoSection(.lowPass, corner: corners[cutoff])
+            }
+            amount = trim * exp2(Double(p[1]) * 6 / 127)
+            edge = Double(p[11]) / 127
+            level = Double(p[amp ? 4 : 5]) / 64 / sqrt(amount)
+            dry = min(1, Double(127 - p[10]) / 63)
+            wet = min(1, Double(p[10] - 1) / 63)
+        }
+    }
+
+    private mutating func shelves(_ lf: Int, _ lg: Int, _ hf: Int, _ hg: Int) {
+        useLow = lg != 0
+        if useLow { low = StereoSection(.lowShelf, corner: corners[lf], gain: lg) }
+        useHigh = hg != 0
+        if useHigh { high = StereoSection(.highShelf, corner: corners[hf], gain: hg) }
+    }
+
+    private mutating func peak(_ frequency: Int, _ gain: Int, _ width: Int) {
+        useMid = gain != 0
+        if useMid { mid = StereoSection(.peak, corner: corners[frequency], gain: gain, q: Double(width) * 0.1) }
+    }
+
+    mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool) -> SIMD2<Float> {
+        if input != .zero {
+            tail = lifetime
+        } else if tail == 0 {
+            return .zero
+        } else if tail & 127 == 0 && drive.drained && low.drained && mid.drained && high.drained && cabinet.drained {
+            clear()
+            return .zero
+        }
+        let pair = SIMD2(Double(input.x), Double(input.y))
+        let guitar = (0x49...0x4b).contains(program.msb)
+        var out = pair
+        if guitar || (program.msb == 0x4c && program[15] == 0) {
+            var mono = (pair.x + pair.y) * 0.5
+            if guitar {
+                if variation {
+                    envelope = max(abs(mono), envelope * release)
+                    let gate = ((envelope - 0.00001) * 10_000).clamped(0, 1)
+                    mono *= gate * gate * (3 - 2 * gate)
+                }
+                mono = drive.sample(mono * amount, edge: edge) * level
+            }
+            out = .init(repeating: mono)
+        }
+        if useLow { out = low.step(out) }
+        if useMid { out = mid.step(out) }
+        if useHigh { out = high.step(out) }
+        if useCabinet { out = cabinet.step(out) }
+        if guitar && !system { out = out * wet + pair * dry }
+        tail -= 1
+        if tail == 0 { clear() }
+        return .init(Float(out.x), Float(out.y))
+    }
+}
