@@ -13,6 +13,8 @@ struct Mix {
     static let blockSize = 64
     let left, right, insertL, insertR, room, chorus, delay: UnsafeMutablePointer<Float>
     let eqL, eqR: UnsafeMutablePointer<Float>
+    let attack: UnsafeMutablePointer<SIMD2<Float>>
+    var firstChord: UInt64 = 0
     var sends = 0
 
     init(storage: Storage) throws {
@@ -26,6 +28,7 @@ struct Mix {
         delay = chorus + block
         eqL = delay + block
         eqR = eqL + block
+        attack = try storage.buffer(repeating: .zero, count: block).baseAddress!
         left.initialize(repeating: 0, count: block * 9)
     }
 
@@ -33,6 +36,28 @@ struct Mix {
         left.update(repeating: 0, count: Self.blockSize * 7)
         if equalize { eqL.update(repeating: 0, count: Self.blockSize * 2) }
         sends = 0
+    }
+
+    // Separate just the start of a new voice before a direct pitch insert.
+    // The aligned heads continue to read the sustain of the previous notes.
+    func addAttack(_ voice: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int,
+                   age: UInt64, rate: Double, send: Float) {
+        // On an empty line the original heads already deliver the first
+        // attack on time. Delayed layers can enter an active line later.
+        if voice.pointee.note <= firstChord && Int(voice.pointee.onsetFrame) < Int(rate * 0.012) { return }
+        let hold = Int(rate * 0.036)
+        let ramp = Int(rate * 0.064)
+        let begin = Int(clamping: age) - Int(voice.pointee.onsetFrame) - hold
+        if begin >= ramp { return }
+        let inverse = 1 / Float(ramp)
+        for i in 0..<min(count, ramp - begin) {
+            let t = Float(max(0, i + begin)) * inverse
+            // The shifted sustain arrives later. Overlap two parabolic
+            // fades to avoid a hole between them. x feeds the nominal
+            // heads and y is removed from the input to the aligned heads.
+            let amount = SIMD2(1 - t * t, (1 - t) * (1 - t))
+            attack[i].addProduct(.init(repeating: send * samples[i]), amount)
+        }
     }
 
     @inline(__always)

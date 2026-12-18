@@ -126,6 +126,13 @@ struct Synth: BitwiseCopyable {
         skipping = false
         let assigned = modules[0].effects.insertion.mask
         let mono = modules[0].effects.insertion.mono
+        let gsPitch = modules[0].effects.insertion.pitchMask
+        let xgPitch = modules[0].effects.xg.pitchMask
+        let sendPitch = modules[0].effects.xg.pitchSend
+        let split = (gsPitch | xgPitch) != 0 || sendPitch
+        if split && !(gsPitch != 0 ? modules[0].effects.insertion.hasTail : modules[0].effects.xg.hasTail) {
+            modules[0].mix.firstChord = noteSerial
+        }
         let xg = modules[0].effects.xg.mask, applyXG = modules[0].effects.xg.active
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
@@ -143,17 +150,29 @@ struct Synth: BitwiseCopyable {
             let count = min(Mix.blockSize, frames - offset)
             modules[0].mix.clear(equalize: eqActive && !modules[0].effects.eq.master)
             if dual { modules[1].mix.clear() }
+            if split { modules[0].mix.attack.update(repeating: .zero, count: count) }
             if xg != 0 { modules[0].effects.xg.clearMix() }
             for i in 0..<voices.limit where voices.slots[i].region != nil {
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
+                let age = v.pointee.age
                 let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
                 if xg != 0 && xg & (1 << channel) != 0 {
+                    if xgPitch & (1 << channel) != 0 {
+                        let level = (v.pointee.left + v.pointee.right) * 0.5
+                        modules[0].mix.addAttack(v, samples, active, age: age, rate: rate, send: level)
+                    }
                     modules[0].effects.xg.add(v, samples, active, bit: 1 << channel)
                     continue
                 }
                 let gs = assigned != 0 && assigned & (1 << channel) != 0 &&
                     (!dual || channels[channel].input < 16)
+                if gs && gsPitch != 0 {
+                    let level = (v.pointee.left + v.pointee.right) * 0.5 * v.pointee.dry
+                    modules[b].mix.addAttack(v, samples, active, age: age, rate: rate, send: level)
+                } else if sendPitch && v.pointee.delaySend != 0 {
+                    modules[0].mix.addAttack(v, samples, active, age: age, rate: rate, send: v.pointee.delaySend)
+                }
                 if gs && mono {
                     let mix = modules[b].mix
                     let level = v.pointee.dry * 0.70710677

@@ -11,7 +11,8 @@ struct XGRack {
     private let ends: UnsafeMutablePointer<SIMD4<Double>>
     private var assigned = SIMD4<UInt8>(repeating: 127)
     private var system = false
-    private(set) var mask: UInt32 = 0
+    private(set) var pitchSend = false
+    private(set) var mask: UInt32 = 0, pitchMask: UInt32 = 0
     private(set) var hasTail = false
 
     init(rate: Double, corners: FilterCorners, curves: XGCurves, primary: Bool, storage: Storage) throws {
@@ -84,6 +85,10 @@ struct XGRack {
             if assigned[i] < 32 { mask |= 1 << part }
             if dsp[i].hasTail || lines[i].hasTail { hasTail = true }
         }
+        let part = assigned[2]
+        pitchMask = part < 32 && part != assigned[0] && part != assigned[1] && dsp[2].program.msb == 0x50
+            ? 1 << part : 0
+        pitchSend = system && mask == 0 && dsp[2].program.msb == 0x50
         var newParts = mask & ~previous
         while newParts != 0 {
             sends[newParts.trailingZeroBitCount] = XGPartSends()
@@ -204,14 +209,14 @@ struct XGRack {
     }
 
     @inline(__always)
-    private func step(_ i: Int, _ x: SIMD2<Float>, system: Bool) -> SIMD2<Float> {
+    private func step(_ i: Int, _ x: SIMD2<Float>, system: Bool, attack: SIMD2<Float>? = nil) -> SIMD2<Float> {
         if i == 2 ? lines[i].enabled : dsp[i].program.delay {
             let filtered = dsp[i].program.delay ? dsp[i].step(x, variation: i == 2, system: system) : x
             let wet = lines[i].wet(filtered)
             return system ? wet : lines[i].mixed(filtered, wet)
         }
         if system && lines[i].settings.type == 0x40 { return x * 0.5 }
-        let out = dsp[i].step(x, variation: i == 2, system: system)
+        let out = dsp[i].step(x, variation: i == 2, system: system, attack: attack)
         if i == 2 && dsp[i].program.compound {
             let echo = lines[i].echo(out.x)
             return system ? echo * 0.5 : dsp[i].mixed(x, echo)
@@ -249,7 +254,7 @@ struct XGRack {
             var out = SIMD2(left[n], right[n])
             if a { out = step(0, out, system: false) }
             if b { out = step(1, out, system: false) }
-            if v { out = step(2, out, system: false) }
+            if v { out = step(2, out, system: false, attack: pitchMask != 0 ? mix.attack[n] : nil) }
             mix.left[n] = mix.left[n].plusProduct(out.x, dry)
             mix.right[n] = mix.right[n].plusProduct(out.y, dry)
             // Part sends follow the whole chain. A center-panned mono
@@ -276,7 +281,8 @@ struct XGRack {
             if s.toChorus != 0 { mix.sends = max(mix.sends, 2) }
             else if s.toRoom != 0 { mix.sends = max(mix.sends, 1) }
             for n in 0..<count {
-                let out = step(2, .init(repeating: mix.delay[n]), system: true) * gain
+                let out = step(2, .init(repeating: mix.delay[n]), system: true,
+                               attack: pitchSend ? mix.attack[n] : nil) * gain
                 let sum = (out.x + out.y) * 0.5
                 mix.room[n] = mix.room[n].plusProduct(sum, s.toRoom)
                 mix.chorus[n] = mix.chorus[n].plusProduct(sum, s.toChorus)

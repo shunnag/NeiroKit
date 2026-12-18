@@ -102,6 +102,12 @@ struct GSInsertion {
     }
 
     var mask: UInt32 { settings.program == 0 ? 0 : settings.parts }
+    var pitchMask: UInt32 {
+        switch settings.program {
+        case 0x0160, 0x0161, 0x0500: return settings.parts
+        default: return 0
+        }
+    }
     private var generatesNoise: Bool {
         settings.program == 0x0173 && settings.parts != 0 && dsp.pointee.generatesNoise
     }
@@ -255,6 +261,7 @@ extension GSInsertion {
 
     private mutating func processPatch(_ mix: Mix, _ frames: Int, _ useEQ: Bool, _ bands: SIMD4<UInt8>) {
         let generate = generatesNoise
+        let pitch = pitchMask != 0
         let mono = self.mono
         dsp.pointee.postEQ(mono && useEQ ? bands : .init(0, 64, 0, 64))
         let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
@@ -265,7 +272,7 @@ extension GSInsertion {
                 dsp.pointee.advance(1)
                 continue
             }
-            let output = dsp.pointee.process(pair, generate: generate)
+            let output = dsp.pointee.process(pair, generate: generate, attack: pitch ? mix.attack[i] : .zero)
             let send = sends * ((output.x + output.y) * 0.70710677)
             mix.room[i] += send.x
             mix.chorus[i] += send.y

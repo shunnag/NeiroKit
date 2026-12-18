@@ -45,7 +45,9 @@ struct XGMotion {
     let curves: XGCurves
     private let rate: Double
     private let stages: UnsafeMutablePointer<SIMD2<Double>>
-    private let history: UnsafeMutableBufferPointer<SIMD2<Float>>
+    private let buffer: UnsafeMutableBufferPointer<SIMD2<Float>>
+    private var history: UnsafeMutableBufferPointer<SIMD2<Float>>
+    private var attacks: GSLine
     private var pos = 0, filled = 0, tail = 0, count = 0
     private var depth = 0.0, amount = 0.0, width = 0.0, center = 0.0
     private var resonance = 0.0, feedback = 0.0
@@ -56,7 +58,9 @@ struct XGMotion {
     init(_ rate: Double, _ curves: XGCurves, _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
         self.rate = rate
         self.curves = curves
+        self.buffer = history
         self.history = history
+        attacks = GSLine(.init(rebasing: history[(history.count / 2)...]))
         stages = try storage.buffer(repeating: .zero, count: 12).baseAddress!
     }
 
@@ -75,6 +79,7 @@ struct XGMotion {
         sharedPitch = !stereo && phase.increment == second.increment && phase.position == second.position
         pos = 0
         filled = 0
+        attacks.clear()
         tail = 0
         loop = .zero
         s1 = .zero
@@ -83,6 +88,7 @@ struct XGMotion {
     }
 
     mutating func configure(_ p: XGProgram, variation: Bool) {
+        history = buffer
         phase.set(xgLFOFrequency(p[1]), rate)
         depth = Double(p[2]) / 127
         amount = Double(p[3]) / 127
@@ -109,6 +115,12 @@ struct XGMotion {
                 rPan = Self.pan(p[13]) * (Double(p[14]) / 127)
             }
             width = max(8, (rate * 0.04).rounded())
+            if !detune {
+                // Only Variation can select Pitch Change. Each half of
+                // its 1.486 s line covers 400 ms plus both pitch windows.
+                history = .init(rebasing: buffer[..<(buffer.count / 2)])
+                attacks.setSpan(base.x + width)
+            }
             let coarse = Double(p[1] - 64) * (detune ? 1 : 100)
             let cents = detune ? SIMD2(coarse, -coarse)
                                : SIMD2(coarse + Double(p[3] - 64), coarse + Double(p[4] - 64))
@@ -200,19 +212,30 @@ struct XGMotion {
     // speed follows the requested pitch ratio, including negative shifts.
     @inline(__always)
     private func shift(_ head: Phase, _ ch: Int, _ align: PitchAlignment) -> Double {
-        if head.increment == 0 { return tap(base[ch], ch) }
+        if head.increment == 0 { return tap(base[ch], ch) + (attacks.drained ? 0 : attacks.tap(base[ch], 0)) }
         let t = Double(head.position) / Phase.cycle
         let weight = 0.5 - 0.5 * head.sine(1 << 62)
-        let a = tap(base[ch] + width * t + align.first, ch)
-        let b = tap(base[ch] + width * (t < 0.5 ? t + 0.5 : t - 0.5) + align.second, ch)
+        let first = base[ch] + width * t, last = base[ch] + width * (t < 0.5 ? t + 0.5 : t - 0.5)
+        var a = tap(first + align.first, ch)
+        var b = tap(last + align.second, ch)
+        if !attacks.drained {
+            a += attacks.tap(first, 0)
+            b += attacks.tap(last, 0)
+        }
         return b.addingProduct(weight, a - b)
     }
 
-    private mutating func detune(_ pair: SIMD2<Double>, ensemble: Bool) -> SIMD2<Double> {
-        let source = pair + loop * feedback
+    private mutating func detune(_ pair: SIMD2<Double>, ensemble: Bool, layer: SIMD2<Float>?) -> SIMD2<Double> {
+        let attack = SIMD2<Double>(layer ?? .zero)
+        let source = (pair - attack.y) + loop * feedback
+        let unison = phase.increment == 0 || second.increment == 0
+        if attack.x != 0 || !attacks.drained {
+            attacks.push(SIMD2(unison ? attack.y : attack.x, 0))
+            if attacks.drained { attacks.clear() }
+        }
         push(source)
         let left = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 0)
-        offsetL.update(phase, width, base.x, rate, left)
+        offsetL.update(phase, width, base.x, rate, left, enabled: layer != nil)
         let a = shift(phase, 0, offsetL)
         let out: SIMD2<Double>
         if sharedPitch {
@@ -220,10 +243,12 @@ struct XGMotion {
             out = .init(repeating: a)
         } else {
             let right = PitchHistory(samples: history, position: pos, available: filled - 1, channel: 1)
-            offsetR.update(second, width, base.y, rate, right)
+            offsetR.update(second, width, base.y, rate, right, enabled: layer != nil)
             out = SIMD2(a, shift(second, 1, offsetR))
         }
-        move(source != .zero, max(base.x, base.y) + width + PitchAlignment.tail(rate))
+        if !attacks.drained { attacks.step() }
+        let extra = ensemble ? 0 : PitchAlignment.tail(rate)
+        move(source != .zero || attack.x != 0, max(base.x, base.y) + width + extra)
         advance(1)
         if ensemble { return out }
         loop = reversed ? SIMD2(out.y, out.x) : out
@@ -326,10 +351,10 @@ struct XGMotion {
         return SIMD2(Float(y.x), Float(y.y))
     }
 
-    mutating func process(_ pair: SIMD2<Double>, type: Int) -> SIMD2<Double> {
+    mutating func process(_ pair: SIMD2<Double>, type: Int, attack: SIMD2<Float>?) -> SIMD2<Double> {
         let mono = SIMD2<Double>(repeating: 0.5 * (pair.x + pair.y))
         let x = stereo ? pair : mono
-        if type == 0x50 || type == 0x57 { return detune(x, ensemble: type == 0x57) }
+        if type == 0x50 || type == 0x57 { return detune(x, ensemble: type == 0x57, layer: attack) }
         if type == 0x58 {
             push(mono)
             let y = tap(center, 0)

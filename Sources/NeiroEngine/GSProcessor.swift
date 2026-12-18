@@ -62,6 +62,7 @@ struct GSProcessor {
     mutating func clear() {
         active = false
         for i in 0..<count { bands[i].clear() }
+        if code == 0x0500 { for i in 0..<count { bands[i + 4].clear() } }
         postLow.clear()
         postHigh.clear()
         amp.clear()
@@ -113,6 +114,9 @@ struct GSProcessor {
 
     var drained: Bool {
         for i in 0..<count where !bands[i].drained { return false }
+        if code == 0x0500 {
+            for i in 0..<count where !bands[i + 4].drained { return false }
+        }
         return postLow.drained && postHigh.drained && amp.drained && ampB.drained &&
             enhancer.drained && vocal.drained && dynamics.settled &&
             sweep.drained && sweepB.drained && rotor.drained && chorus.drained && chorusB.drained &&
@@ -174,7 +178,12 @@ struct GSProcessor {
         case 0x0101:
             let bandIndex = SIMD8<UInt8>(0, 3, 6, 7, 9, 11, 12, 15)
             for i in 0..<8 { band(.peak, gs.cutoff(bandIndex[i] * 8), i + 3, q(p[11])) }
-        case 0x020c, 0x0300, 0x0500: middleEQ(5)
+        case 0x020c, 0x0300: middleEQ(5)
+        case 0x0500:
+            // Three of the eight EQ sections capture the attack layers
+            // with fresh state but exactly the same coefficients.
+            middleEQ(5)
+            for i in 0..<count { bands[i + 4] = bands[i] }
         case 0x0400, 0x0402:
             if p[13] != 0 {
                 band(.lowShelf, corners[14], 11)
@@ -271,7 +280,7 @@ struct GSProcessor {
         }
     }
 
-    mutating func process(_ input: SIMD2<Float>, generate: Bool) -> SIMD2<Float> {
+    mutating func process(_ input: SIMD2<Float>, generate: Bool, attack: SIMD2<Float>) -> SIMD2<Float> {
         active = true
         var x = Pair(input)
         switch code {
@@ -295,7 +304,7 @@ struct GSProcessor {
             for i in 0..<count { x = bands[i].step(x) }
             return SIMD2<Float>(rotor.process(x) * gain)
         case 0x0400...0x0405: return SIMD2<Float>(guitar(x) * gain)
-        case 0x0500: return SIMD2<Float>(keyboard(x) * gain)
+        case 0x0500: return SIMD2<Float>(keyboard(x, Pair(attack)) * gain)
         case 0x1100...0x1108:
             x = parallel(x)
         case 0x0120: x = sweep.phaser(x)
@@ -304,7 +313,7 @@ struct GSProcessor {
         case 0x0123, 0x0124, 0x0140...0x0144: x = chorus.process(x)
         case 0x0150...0x0154, 0x0157: x = delay.process(x)
         case 0x0155: x = room.process(x)
-        case 0x0160, 0x0161: x = pitch.process(x)
+        case 0x0160, 0x0161: x = pitch.process(x, attack: Pair(attack))
         case 0x0170, 0x0171: x = location.process(x)
         case 0x0172, 0x0173: x = loFi.process(x, generate: generate)
         case 0x0125, 0x0126: x = sweep.level(x, pan: code == 0x0126)
@@ -485,11 +494,15 @@ extension GSProcessor {
         delay.stage(time: p[19], fb: p[20], hf: 127, mix: p[21], gs, additive: true)
     }
 
-    private mutating func keyboard(_ input: Pair) -> Pair {
-        var x = input * (1 - ringMix + ringMix * ring.sine())
+    private mutating func keyboard(_ input: Pair, _ attack: Pair) -> Pair {
+        let scale = 1 - ringMix + ringMix * ring.sine()
+        var x = input * scale, onset = attack * scale
         ring.advance(1)
-        for i in 0..<count { x = bands[i].step(x) }
-        x = pitch.process(x)
+        for i in 0..<count {
+            x = bands[i].step(x)
+            onset = bands[i + 4].step(onset)
+        }
+        x = pitch.process(x, attack: onset)
         x = sweep.phaser(x, summed: true)
         return delay.process(x)
     }

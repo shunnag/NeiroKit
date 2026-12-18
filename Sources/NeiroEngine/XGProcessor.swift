@@ -235,7 +235,7 @@ struct XGProcessor {
         return mono * (k * k * (3 - 2 * k))
     }
 
-    mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool) -> SIMD2<Float> {
+    mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool, attack: SIMD2<Float>? = nil) -> SIMD2<Float> {
         if spatial {
             let y = space.process(input)
             return system ? y : y * Float(wet) + input * Float(dry)
@@ -309,7 +309,7 @@ struct XGProcessor {
         if useCabinet { out = cabinet.step(out) }
         if moving {
             let filtered = out
-            out = program.touch ? touch.process(filtered, motion.curves) : motion.process(filtered, type: program.msb)
+            out = program.touch ? touch.process(filtered, motion.curves) : motion.process(filtered, type: program.msb, attack: attack)
             if drivenWah { out = wahDrive.process(out) }
             if !system { out = out * wet + filtered * dry }
         }

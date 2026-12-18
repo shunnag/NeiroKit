@@ -5,6 +5,18 @@ import Testing
 
 private func shifter(_ semitones: Int, mode: Int, feedback: UInt8 = 64) -> [UInt8] {
     let coarse = UInt8(64 + semitones)
+    if mode == 7 {
+        return shifter(semitones, mode: 6, feedback: feedback)
+            + Wire.xg([2, 1, 0x5a, 1]) + Wire.xg([8, 0, 0x11, 0]) + [0xb0, 94, 127]
+    }
+    if mode == 8 {
+        var messages = Wire.gs([0x40, 0x41, 0x22, 1]) + Wire.gs([0x40, 3, 0, 5, 0])
+        for (field, value): (UInt8, UInt8) in [(4, 0), (5, 64), (8, 64), (9, 64), (10, coarse),
+                                                (13, 127), (18, 0), (21, 0), (0x17, 0)] {
+            messages += Wire.gs([0x40, 3, field, value])
+        }
+        return messages
+    }
     if mode == 6 {
         var messages = Wire.xgOn + Wire.xg([2, 1, 0x40, 0x50, 0]) + Wire.xg([2, 1, 0x5b, 0])
         for (field, value): (UInt8, UInt8) in [(0x42, coarse), (0x46, 64), (0x48, 64),
@@ -29,7 +41,7 @@ private let dry: [UInt8] = [0xb0, 91, 0, 93, 0]
     let bank = try Fixture.bank()
     for rate in [44100, 48000, 88200] {
         let s = try Synthesizer(soundFont: bank, sampleRate: rate)
-        for mode in 1...6 {
+        for mode in 1...8 {
             for shift in [-12, -7, 7, 12] {
                 s.reset()
                 s.send(shifter(shift, mode: mode) + dry + [0x90, 69, 100])
@@ -156,4 +168,30 @@ private func amplitude(_ stereo: [Float], hz: Double, rate: Int) -> Double {
     let z = s.render(frames: 24000)
     #expect(abs(frequency(z, rate: 48000) - 659.255) < 0.2)
     #expect(abs(frequency(Array(z.dropFirst()), rate: 48000) - 678.572) < 0.2)
+}
+
+@Test func pitchShiftersKeepNewAttacksOnTimeDuringHeldChords() throws {
+    let bank = try Fixture.bank()
+    let s = try Synthesizer(soundFont: bank, sampleRate: 48000)
+    for mode in [1, 3, 5, 6, 7, 8] {
+        for shift in [-12, -7, 7, 12] {
+            let patch = shifter(shift, mode: mode) + dry
+            for start in [17416, 20582, 27232] {
+                func play(_ chord: Bool, _ extra: Bool) -> [Float] {
+                    s.reset()
+                    s.send(patch)
+                    if chord { s.send([0x90, 48, 100, 55, 100]) }
+                    _ = s.render(frames: start)
+                    if extra { s.send([0x90, 72, 100]) }
+                    return s.render(frames: 4800)
+                }
+                let held = play(true, false)
+                let both = play(true, true)
+                let solo = play(false, true)
+                let isolated = try #require(solo.firstIndex { abs($0) > 1e-5 })
+                let added = try #require(both.indices.first { abs(both[$0] - held[$0]) > 1e-5 })
+                #expect(abs(added / 2 - isolated / 2) <= 1, "Mode \(mode), shift \(shift) at \(start)")
+            }
+        }
+    }
 }

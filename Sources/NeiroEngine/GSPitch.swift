@@ -11,6 +11,7 @@ struct GSPitch {
     private var panA = Pair.zero, panB = Pair.zero, delay = Pair.zero
     private var width = 1.0, wet = 0.0, feedback = 0.0, last = 0.0
     private var dual = false
+    private var attackTail = 0, attackSpan = 0
     private var offsetA = PitchAlignment(), offsetB = PitchAlignment()
 
     init(_ rate: Double, _ history: UnsafeMutableBufferPointer<SIMD2<Float>>) {
@@ -20,6 +21,7 @@ struct GSPitch {
 
     mutating func clear() {
         line.clear()
+        attackTail = 0
         offsetA = PitchAlignment()
         offsetB = PitchAlignment()
         last = 0
@@ -57,6 +59,7 @@ struct GSPitch {
             feedback = gsFeedback(p[5])
         }
         line.setSpan(max(delay.x, delay.y) + width + PitchAlignment.tail(rate))
+        attackSpan = Int(max(delay.x, delay.y) + width) + 3
     }
 
     mutating func advance(_ frames: Int) {
@@ -66,19 +69,29 @@ struct GSPitch {
 
     @inline(__always)
     private func read(_ head: Phase, _ pre: Double, _ offset: PitchAlignment) -> Double {
-        if head.increment == 0 { return line.tap(pre, 0) }
+        if head.increment == 0 { return line.tap(pre, 0) + line.tap(pre, 1) }
         let x = Double(head.position) / Phase.cycle
         let weight = 0.5 - 0.5 * head.sine(1 << 62)
         let y = x < 0.5 ? x + 0.5 : x - 0.5
-        let u = line.tap(pre + width * x + offset.first, 0)
-        let v = line.tap(pre + width * y + offset.second, 0)
+        let first = pre + width * x, second = pre + width * y
+        var u = line.tap(first + offset.first, 0)
+        var v = line.tap(second + offset.second, 0)
+        if attackTail > 0 {
+            u += line.tap(first, 1)
+            v += line.tap(second, 1)
+        }
         return v.addingProduct(weight, u - v)
     }
 
-    mutating func process(_ pair: Pair) -> Pair {
+    mutating func process(_ pair: Pair, attack: Pair) -> Pair {
         let mono = (pair.x + pair.y) * 0.5
-        let sample = mono + last * feedback
-        line.push(Pair(sample, 0))
+        let unison = a.increment == 0 || (dual && b.increment == 0)
+        let sample = mono - attack.y + last * feedback
+        // Reuse the free side of the mono delay for the attack.
+        // The return enters the feedback loop just once.
+        line.push(Pair(sample, unison ? attack.y : attack.x))
+        if attack.x != 0 { attackTail = attackSpan }
+        else if attackTail > 0 { attackTail -= 1 }
         offsetA.update(a, width, delay.x, rate, line.pitchHistory)
         last = read(a, delay.x, offsetA)
         var shifted = panA * last

@@ -11,7 +11,7 @@ struct PitchAlignment {
 
     @inline(__always)
     mutating func update(_ head: Phase, _ width: Double, _ pre: Double,
-                         _ rate: Double, _ history: PitchHistory) {
+                         _ rate: Double, _ history: PitchHistory, enabled: Bool = true) {
         let high: UInt64 = 1 << 63
         let current = head.position
         if ((current &- head.increment) ^ current) & high == 0 { return }
@@ -19,7 +19,7 @@ struct PitchAlignment {
         let a = (current & high != 0) == rising
         let ref = pre + width * 0.5 + (a ? second : first)
         let start = rising ? pre + width : pre
-        let extra = history.match(ref, start, rate)
+        let extra = enabled ? history.match(ref, start, rate) : 0
         if a { first = extra } else { second = extra }
     }
 }

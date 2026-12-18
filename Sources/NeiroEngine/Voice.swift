@@ -16,6 +16,7 @@ struct Voice {
     var glideFrames: UInt64 = 0
     var drumKey = DrumKey()
     var percussion = false
+    private(set) var onsetFrame: UInt32 = 0
     var cutoff: Float = 0, q: Float = 0, filterLFO: Float = 0, filterEnv: Float = 0
     var controlCutoff: Float = 0, controlMod: Float = 0
     var pitchEnv: Float = 0, pitchVibrato: Float = 0, pitchLFO: Float = 0, volumeLFO: Float = 0
@@ -220,6 +221,7 @@ struct Voice {
         vibrato.setup(rate, g[.vibLFODelay], g[.vibLFOFrequency])
         if initial {
             volume.start(rate, g, pitchKey, volume: true)
+            onsetFrame = UInt32(clamping: volume.remaining)
             modulation.start(rate, g, pitchKey, volume: false)
         } else if !releasing {
             volume.releaseFrames = timeFrames(rate, g[.volRelease])
