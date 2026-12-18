@@ -1,31 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Darwin
 
-// First-order antiderivative antialiasing. Integrate each curve between
-// adjacent input samples, including crossings of either clipping corner.
-// A soft saturator x/sqrt(1+x*x) has primitive sqrt(1+x*x). Rationalizing
-// the difference gives the same expression even for equal input samples.
-struct XGDrive {
-    private var last = 0.0, root = 1.0
-
-    private func primitive(_ x: Double) -> Double {
-        abs(x) <= 1 ? 0.5 * x * x : abs(x) - 0.5
-    }
-
-    mutating func sample(_ x: Double, edge: Double) -> Double {
-        let next = sqrt(1 + x * x)
-        let soft = (last + x) / (root + next)
-        let hard: Double
-        if abs(x - last) < 1e-8 { hard = ((x + last) * 0.5).clamped(-1, 1) }
-        else { hard = (primitive(x) - primitive(last)) / (x - last) }
-        last = x
-        root = next
-        return soft.addingProduct(edge, hard - soft)
-    }
-
-    var drained: Bool { last == 0 }
-}
-
 // Inline state, constructed off the audio thread. Reconfigure coefficients
 // only on program/parameter edits. The cabinet, gain and gate curves are
 // approximations, independent of any hardware samples or impulse responses.
@@ -34,9 +9,9 @@ struct XGProcessor {
     private var low = StereoSection(), mid = StereoSection(), high = StereoSection()
     private var useLow = false, useMid = false, useHigh = false
     private var cabinet = StereoSection(), useCabinet = false
-    private var drive = XGDrive()
+    private var drive = DriveCurve()
     private var dynamics = XGDynamics()
-    private var talking: XGTalking
+    private var talking: VowelFilter
     private var lofi: XGLoFi
     private var touch = XGTouch(), wahDrive = XGDriveStage()
     private var drivenWah = false
@@ -56,7 +31,7 @@ struct XGProcessor {
     init(_ rate: Double, _ corners: FilterCorners, _ motion: XGMotion, _ space: XGSpace, variation: Bool) {
         self.motion = motion
         self.space = space
-        talking = XGTalking(rate)
+        talking = VowelFilter(rate)
         lofi = XGLoFi(rate)
         self.variationBlock = variation
         self.corners = corners
@@ -73,7 +48,7 @@ struct XGProcessor {
     mutating func clear(restart: Bool = true) {
         motion.clear(restart: restart)
         space.clear()
-        drive = XGDrive()
+        drive = DriveCurve()
         dynamics.clear()
         touch.clear()
         talking.clear()

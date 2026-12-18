@@ -141,14 +141,15 @@ struct SnapshotCodec {
     mutating func insertion(_ settings: inout GSInsertionSettings) throws {
         try uint32(&settings.parts)
         try word(&settings.program)
-        try require(settings.program == 0 || settings.program == GSInsertionSettings.gate)
-        for i in 0..<32 {
-            try byte(&settings.parameters[i])
+        let spec = GSProgram(settings.program)
+        try require(spec.supported)
+        for i in 0..<32 { try byte(&settings.parameters[i]) }
+        for slot in 0..<2 where settings.parameters[0x1b + 2 * slot] == 0 {
+            try require(settings.parameters[slot] == 0)
+        }
+        for i in 2..<32 {
             let value = Int(settings.parameters[i])
-            try require(value == 0 || settings.valid(i, value))
-            if settings.program == GSInsertionSettings.gate && (i == 0x13 || i == 0x14) {
-                try require((52...76).contains(value))
-            }
+            try require(spec.acceptsStored(i, value))
         }
     }
 

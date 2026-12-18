@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+
+// SC-88Pro, Effect list (printed pp.176–182) and DT1 at 40 03 xx.
+// Store field bounds beside our initial patch so a controller, a direct
+// edit and a restored snapshot use the same valid parameter domain.
+struct GSProgram {
+    private(set) var initial = SIMD32<UInt8>()
+    private var minimum = SIMD32<UInt8>()
+    private var maximum = SIMD32<UInt8>()
+    private(set) var first = 0, second = 0
+    private(set) var mono = false
+    private(set) var supported = true
+
+    private mutating func set(_ address: Int, _ value: Int, _ high: Int = 127, low: Int = 0) {
+        initial[address] = UInt8(value)
+        minimum[address] = UInt8(low)
+        maximum[address] = UInt8(high)
+    }
+
+    private mutating func gain(_ address: Int, _ decibels: Int = 0) {
+        set(address, decibels + 64, 76, low: 52)
+    }
+
+    private mutating func tone(_ low: Int = 0, _ high: Int = 0) {
+        gain(0x13, low)
+        gain(0x14, high)
+    }
+
+    private mutating func pan(_ value: Int = 64) {
+        set(0x15, value)
+        mono = true
+    }
+
+    init(_ code: UInt16) {
+        switch code {
+        case 0: return
+        case 0x0100: // Stereo EQ
+            first = 0x16
+            set(3, 0, 1)
+            gain(4, 5)
+            set(5, 0, 1)
+            gain(6)
+            set(7, 72)
+            set(8, 1, 4)
+            gain(9, 8)
+            set(10, 56)
+            set(11, 1, 4)
+            gain(12, -8)
+            set(0x16, 127)
+        case 0x0101: // Spectrum
+            first = 0x15
+            second = 0x16
+            let levels = SIMD8<Int8>(-4, 1, 3, 6, 2, -1, -4, -5)
+            for i in 0..<8 { gain(i + 3, Int(levels[i])) }
+            set(11, 1, 4)
+            pan()
+            set(0x16, 127)
+        case 0x0102: // Enhancer
+            first = 3
+            second = 4
+            set(3, 64)
+            set(4, 64)
+            tone(3)
+            set(0x16, 127)
+        case 0x0103: // Humanizer
+            first = 5
+            second = 0x16
+            set(3, 48)
+            set(4, 0, 1)
+            set(5, 0, 4)
+            set(6, 64)
+            tone()
+            pan()
+            set(0x16, 127)
+        case 0x0110, 0x0111: // Overdrive, Distortion
+            let hard = code == 0x0111
+            first = 3
+            second = 0x15
+            set(3, hard ? 76 : 48)
+            set(4, hard ? 3 : 1, 3)
+            set(5, 1, 1)
+            tone(0, hard ? -8 : 0)
+            pan()
+            set(0x16, hard ? 84 : 96)
+        case 0x0156: // Gate Reverb
+            first = 0x12
+            second = 0x16
+            set(3, 0, 3)
+            set(4, 5)
+            set(5, 12, 99)
+            set(0x12, 41)
+            tone(0, -3)
+            set(0x16, 112)
+        default: supported = false
+        }
+    }
+
+    func valid(_ address: Int, _ value: Int) -> Bool {
+        guard (0...127).contains(value) else { return false }
+        switch address {
+        case 3...0x16:
+            return maximum[address] != 0 && (Int(minimum[address])...Int(maximum[address])).contains(value)
+        case 0x17...0x19, 0x1c, 0x1e: return true
+        case 0x1b, 0x1d: return value <= 0x61
+        case 0x1f: return value <= 1
+        default: return false
+        }
+    }
+
+    func acceptsStored(_ address: Int, _ value: Int) -> Bool {
+        // Unused fields must remain zero. A nonzero minimum, e.g. 52
+        // for a bipolar gain, must still be enforced on a zero byte.
+        if value == 0 { return minimum[address] == 0 }
+        return valid(address, value)
+    }
+
+    // Apply a percentage of the whole range of the destination relative
+    // to the patch value. Parameter edits never accumulate modulation.
+    func apply(_ p: inout SIMD32<UInt8>, _ target: Int, slot: Int) {
+        if target == 0 { return }
+        let source = p[0x1b + slot * 2]
+        if source == 0 { return }
+        let depth = Int(p[0x1c + slot * 2] ^ 64) - 64
+        if depth == 0 { return }
+        let bend = source == 0x61
+        let raw = bend ? Int(p[slot] ^ 64) - 64 : Int(p[slot])
+        if raw == 0 { return }
+        let denominator = (depth < 0 ? 64 : 63) * (bend ? (raw < 0 ? 64 : 63) : 127)
+        let lo = Int(minimum[target]), hi = Int(maximum[target])
+        let scaled = raw * depth * (hi - lo)
+        let delta = (scaled + (scaled < 0 ? -denominator : denominator) / 2) / denominator
+        p[target] = UInt8(min(hi, max(lo, Int(p[target]) + delta)))
+    }
+}

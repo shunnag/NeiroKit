@@ -116,6 +116,7 @@ struct Synth: BitwiseCopyable {
         if frames <= 0 { return }
         skipping = false
         let assigned = modules[0].effects.insertion.mask
+        let mono = modules[0].effects.insertion.mono
         let xg = modules[0].effects.xg.mask, applyXG = modules[0].effects.xg.active
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
@@ -145,6 +146,13 @@ struct Synth: BitwiseCopyable {
                 }
                 let gs = assigned != 0 && assigned & (1 << channel) != 0 &&
                     (!dual || channels[channel].input < 16)
+                if gs && mono {
+                    let mix = modules[b].mix
+                    let level = v.pointee.dry * 0.70710677
+                    Mix.addPart(samples, active, mix.insertL, mix.insertR, level, level)
+                    modules[b].mix.sends = 3
+                    continue
+                }
                 let equalize = eqParts != 0 && eqParts & (1 << channel) != 0
                 modules[b].mix.add(v, samples, active, gs: gs, equalize: equalize)
             }
@@ -174,6 +182,12 @@ struct Synth: BitwiseCopyable {
                     for i in 0..<count {
                         outL[stride * i] = Float.zero.plusProduct(mix.left[i], l)
                         outR[stride * i] = Float.zero.plusProduct(mix.right[i], r)
+                    }
+                }
+                if mono && b == 0 {
+                    for i in 0..<count {
+                        outL[stride * i] = outL[stride * i].plusProduct(mix.insertL[i], scale)
+                        outR[stride * i] = outR[stride * i].plusProduct(mix.insertR[i], scale)
                     }
                 }
             }

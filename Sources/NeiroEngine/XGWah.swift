@@ -84,7 +84,7 @@ struct XGTouch {
 // The guitar stage shared by compound programs. Its EQ applies to the
 // distorted branch and is independent of the shelves before a wah.
 struct XGDriveStage {
-    private var drive = XGDrive()
+    private var drive = DriveCurve()
     private var low = StereoSection(), mid = StereoSection(), cabinet = StereoSection()
     private var useLow = false, useMid = false, cut = false
     private var amount = 1.0, edge = 0.0, level = 1.0
@@ -105,7 +105,7 @@ struct XGDriveStage {
     var drained: Bool { drive.drained && low.drained && mid.drained && cabinet.drained }
 
     mutating func clear() {
-        drive = XGDrive()
+        drive = DriveCurve()
         low.clear()
         mid.clear()
         cabinet.clear()

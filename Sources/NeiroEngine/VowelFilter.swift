@@ -5,12 +5,12 @@ import Darwin
 // centers below are our own coarse voicing on the XG frequency grid,
 // informed by Japanese vowel measurements (J. Radio Res. Labs 16, table 2).
 // The last resonator adds a common high band. No speech samples are used.
-struct XGTalking {
+struct VowelFilter {
     private typealias V = SIMD4<Double>
     private let rate: Double
     private var g = V.zero, target = V.zero, delta = V.zero
     private var s1 = V.zero, s2 = V.zero
-    private var drive = XGDrive(), amount = 1.0, volume = 1.0, decay = 0.0
+    private var drive = DriveCurve(), amount = 1.0, volume = 1.0, decay = 0.0
     private var envelope = 0.0, remaining = 0, speed = 0
 
     init(_ rate: Double) { self.rate = rate }
@@ -21,7 +21,7 @@ struct XGTalking {
         s1 = .zero
         s2 = .zero
         envelope = 0
-        drive = XGDrive()
+        drive = DriveCurve()
     }
 
     var drained: Bool {
@@ -29,8 +29,13 @@ struct XGTalking {
     }
 
     mutating func configure(_ p: XGProgram, _ corners: FilterCorners, _ curves: XGCurves, sounding: Bool) {
+        configure(vowel: p[1], speed: p[2], drive: p[3], level: p[4], corners, curves, sounding: sounding)
+    }
+
+    mutating func configure(vowel: Int, speed newSpeed: Int, drive: Int, level: Int,
+                            _ corners: FilterCorners, _ curves: XGCurves, sounding: Bool) {
         let indices: SIMD4<Int>
-        switch p[1] {
+        switch vowel {
         case 1: indices = SIMD4(24, 41, 44, 45) // i
         case 2: indices = SIMD4(25, 36, 42, 45) // u
         case 3: indices = SIMD4(28, 40, 43, 45) // e
@@ -41,14 +46,14 @@ struct XGTalking {
         if !sounding {
             g = next
             remaining = 0
-        } else if next != target || (remaining > 0 && speed != p[2]) {
-            remaining = max(1, Int((rate * 0.3 / Double(p[2])).rounded()))
+        } else if next != target || (remaining > 0 && speed != newSpeed) {
+            remaining = max(1, Int((rate * 0.3 / Double(newSpeed)).rounded()))
             delta = (next - g) / Double(remaining)
         }
-        speed = p[2]
+        speed = newSpeed
         target = next
-        amount = exp2(Double(p[3]) * (6.0 / 127)) - 1
-        volume = Double(p[4]) / 64
+        amount = exp2(Double(drive) * (6.0 / 127)) - 1
+        volume = Double(level) / 64
         decay = curves.peakDecay
     }
 

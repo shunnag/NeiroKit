@@ -125,7 +125,8 @@ struct Effects {
         let curves = try XGCurves(rate, storage)
         xg = try XGRack(rate: rate, corners: eq.corners, curves: curves, primary: primary, storage: storage)
         system = try XGSystem(rate, eq.corners, curves, primary: primary, storage: storage)
-        insertion = try GSInsertion(rate: rate, history: xg.history, storage: storage)
+        insertion = try GSInsertion(rate: rate, history: xg.history, corners: eq.corners,
+                                    curves: curves, storage: storage)
         clearShared()
     }
 
@@ -190,7 +191,7 @@ struct Effects {
         }
         let processSends = mix.sends != 0 || tail > 0 || insertion.hasTail
         let gsEQ = eq.active && !eq.master
-        if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ) }
+        if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ, bands: eq.settings.gs) }
         if gsEQ { eq.apply(mix, frames) }
         if !processSends { return }
         let s = settings

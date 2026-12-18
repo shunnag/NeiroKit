@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 import Darwin
 
-// Roland SC-88Pro, pp. 70, 180, 184 and 198. DT1 fields are kept as
-// received so restoring a patch at a different sample rate is lossless.
+// Roland SC-88Pro, pp. 70, 180, 184 and 198. The stored patch uses
+// rate-independent parameter units, including delay and gate times.
 struct GSInsertionSettings: Equatable {
     static let gate: UInt16 = 0x0156
     var parts: UInt32 = 0
@@ -14,34 +14,29 @@ struct GSInsertionSettings: Equatable {
         parameters[0x1f] = 1
     }
 
-    mutating func select(_ code: UInt16) {
-        // Keep the post-effect sends and part assignments across programs.
-        for i in 3...0x16 { parameters[i] = 0 }
-        program = code == Self.gate ? code : 0
-        if program == Self.gate {
-            parameters[4] = 5
-            parameters[5] = 12
-            parameters[0x12] = 41
-            parameters[0x13] = 64
-            parameters[0x14] = 61
-            parameters[0x16] = 112
-        }
+    mutating func select(_ code: UInt16, _ spec: GSProgram) {
+        // Keep controller routing, sends and part assignments across types.
+        for i in 3...0x16 { parameters[i] = spec.initial[i] }
+        program = spec.supported ? code : 0
     }
 
-    func valid(_ address: Int, _ value: Int) -> Bool {
-        switch address {
-        case 0x17...0x19: return value <= 127
-        case 0x1f: return value <= 1
-        default: break
-        }
-        guard program == Self.gate else { return false }
-        switch address {
-        case 3: return value <= 3
-        case 4, 0x12, 0x16: return value <= 127
-        case 5: return value <= 99
-        case 0x13, 0x14: return (52...76).contains(value)
-        default: return false
-        }
+    // Two reserved bytes hold the latest received controller samples.
+    // Encode bipolar center as zero so the original snapshot slots stay
+    // zero in patches with no controller assignments.
+    mutating func set(_ address: Int, _ raw: Int) -> Bool {
+        let depth = address == 0x1c || address == 0x1e
+        let value = UInt8(depth ? raw ^ 64 : raw)
+        if parameters[address] == value { return false }
+        parameters[address] = value
+        if address == 0x1b || address == 0x1d { parameters[(address - 0x1b) / 2] = 0 }
+        return true
+    }
+
+    func active(_ spec: GSProgram) -> SIMD32<UInt8> {
+        var result = parameters
+        spec.apply(&result, spec.first, slot: 0)
+        spec.apply(&result, spec.second, slot: 1)
+        return result
     }
 
     // Pre Delay Time table, in tenths of a millisecond.
@@ -99,9 +94,13 @@ struct GSInsertion {
     private var position = 0, filled = 0, tail = 0, lifetime = 0
     private var dry: Float = 1, wet: Float = 0, level: Float = 1
     private var sends = SIMD3<Float>.zero
+    private var spec = GSProgram(0)
+    private let dsp: UnsafeMutablePointer<GSProcessor>
     private(set) var settings = GSInsertionSettings()
 
-    init(rate: Double, history: UnsafeMutableBufferPointer<SIMD2<Float>>, storage: Storage) throws {
+    init(rate: Double, history: UnsafeMutableBufferPointer<SIMD2<Float>>, corners: FilterCorners,
+         curves: XGCurves, storage: Storage) throws {
+        dsp = try storage.make(1) { try GSProcessor(rate, corners, curves, history, storage) }
         self.rate = rate
         self.history = history
         taps = try storage.buffer(repeating: Reflection(), count: 32)
@@ -112,6 +111,8 @@ struct GSInsertion {
 
     var mask: UInt32 { settings.program == 0 ? 0 : settings.parts }
     var hasTail: Bool { tail > 0 }
+    var mono: Bool { spec.mono }
+    var controlled: Bool { settings.parameters[0x1b] != 0 || settings.parameters[0x1d] != 0 }
 
     mutating func clear() {
         // No need to zero delay memory in a MIDI callback.
@@ -120,15 +121,15 @@ struct GSInsertion {
         tail = 0
         low.clear()
         high.clear()
+        dsp.pointee.clear()
     }
 
     mutating func restore(_ image: GSInsertionSettings) {
         clear()
         settings = image
-        if image.program == GSInsertionSettings.gate {
-            configureReflections()
-            configureLevels()
-        }
+        spec = GSProgram(image.program)
+        if image.program == GSInsertionSettings.gate { configureReflections() }
+        configure(reset: true)
     }
 
     mutating func assign(_ part: Int, _ value: Int) {
@@ -138,29 +139,55 @@ struct GSInsertion {
 
     mutating func receive(_ address: Int, _ data: Payload, dual: Bool) {
         if address == 0 && data.count == 2 {
-            settings.select(UInt16(data[0] << 8 | data[1]))
+            let code = UInt16(data[0] << 8 | data[1])
+            settings.select(code, GSProgram(code))
             restore(settings)
             return
         }
-        if data.count != 1 || !settings.valid(address, data[0]) { return }
+        if data.count != 1 || !spec.valid(address, data[0]) { return }
         if dual && (address == 0x19 || address == 0x1f) { return }
-        if settings.parameters[address] == data[0] { return }
-        settings.parameters[address] = UInt8(data[0])
-        if settings.program == GSInsertionSettings.gate {
-            if address <= 5 { configureReflections() }
-            else { configureLevels() }
+        if !settings.set(address, data[0]) { return }
+        if settings.program == GSInsertionSettings.gate && address <= 5 { configureReflections() }
+        configure(reset: false)
+    }
+
+    mutating func control(_ part: Int, _ source: Int, _ raw: Int) {
+        guard mask & (1 << part) != 0 && source != 0 else { return }
+        var changed = false
+        for slot in 0..<2 where settings.parameters[0x1b + 2 * slot] == source {
+            let value = UInt8(source == 0x61 ? (raw >> 7) ^ 64 : raw)
+            if settings.parameters[slot] != value {
+                settings.parameters[slot] = value
+                changed = true
+            }
+        }
+        if changed { configure(reset: false) }
+    }
+
+    mutating func resetControls(_ part: Int, _ ch: UnsafePointer<Channel>) {
+        for slot in 0..<2 {
+            let source = Int(settings.parameters[0x1b + slot * 2])
+            if source == 0 { continue }
+            let value = source == 0x60 ? ch.pointee.aftertouch :
+                source == 0x61 ? ch.pointee.bend : ch.pointee.cc[source]
+            control(part, source, value)
         }
     }
 
-    private mutating func configureLevels() {
-        let p = settings.parameters
+    private mutating func configure(reset: Bool) {
+        if settings.program == 0 { return }
+        let p = settings.active(spec)
+        sends = SIMD3(Float(p[0x17]), Float(p[0x18]), Float(p[0x19])) / 127
+        if settings.program != GSInsertionSettings.gate {
+            dsp.pointee.configure(settings.program, p, reset: reset)
+            return
+        }
         let balance = Float(p[0x12]) / 127
         dry = 1 - balance
         wet = balance * 0.5
         low.set(Int(p[0x13]) - 64, corner: lowCorner, high: false)
         high.set(Int(p[0x14]) - 64, corner: highCorner, high: true)
         level = Float(p[0x16]) / 127
-        sends = SIMD3(Float(p[0x17]), Float(p[0x18]), Float(p[0x19])) / 127
     }
 
     private mutating func configureReflections() {
@@ -187,8 +214,12 @@ struct GSInsertion {
         }
     }
 
-    mutating func process(_ mix: Mix, _ frames: Int, equalize: Bool) {
+    mutating func process(_ mix: Mix, _ frames: Int, equalize: Bool, bands: SIMD4<UInt8>) {
         let useEQ = equalize && settings.parameters[0x1f] == 1
+        if settings.program != GSInsertionSettings.gate {
+            processPatch(mix, frames, useEQ, bands)
+            return
+        }
         let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
         let size = history.count
         for i in 0..<frames {
@@ -216,6 +247,40 @@ struct GSInsertion {
             if position == size { position = 0 }
             tail -= 1
             if tail == 0 { clear() }
+        }
+    }
+}
+
+extension GSInsertion {
+    private mutating func processPatch(_ mix: Mix, _ frames: Int, _ useEQ: Bool, _ bands: SIMD4<UInt8>) {
+        let mono = spec.mono
+        if mono { dsp.pointee.postEQ(useEQ ? bands : .init(0, 64, 0, 64)) }
+        let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
+        for i in 0..<frames {
+            let pair = SIMD2(mix.insertL[i], mix.insertR[i])
+            if pair != .zero { tail = 128 }
+            if tail == 0 { continue }
+            let output = dsp.pointee.process(pair)
+            let send = sends * ((output.x + output.y) * 0.70710677)
+            mix.room[i] += send.x
+            mix.chorus[i] += send.y
+            mix.delay[i] += send.z
+            if mono {
+                // The original part pan is ignored for mono programs.
+                // Reuse the consumed insert planes for an independent return
+                // so master pan still acts on all other sounding parts.
+                let y = dsp.pointee.returnEQ(output)
+                mix.insertL[i] = y.x
+                mix.insertR[i] = y.y
+            } else {
+                left[i] += output.x
+                right[i] += output.y
+            }
+            tail -= 1
+            if tail == 0 {
+                if dsp.pointee.drained { dsp.pointee.clear() }
+                else { tail = 128 }
+            }
         }
     }
 }

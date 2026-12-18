@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+import Darwin
+
+// State for the shared SC-88Pro insertion bus. The audio thread owns the
+// filters, no class references are retained by an individual program.
+struct GSProcessor {
+    typealias Pair = SIMD2<Double>
+    private let rate: Double
+    private let corners: FilterCorners
+    private let curves: XGCurves
+    private let gs: GSCurves
+    private let bands: UnsafeMutableBufferPointer<StereoSection>
+    private var count = 0
+    private var post = SIMD4<UInt8>(0, 64, 0, 64)
+    private var postLow = StereoSection(), postHigh = StereoSection()
+    private var code: UInt16 = 0
+    private var p = SIMD32<UInt8>()
+    private var gain = Pair(repeating: 1)
+    private var vocal: VowelFilter
+    private var clip = DriveCurve()
+    private var drive = 1.0, amount = 0.0
+    private var enhancer = StereoSection()
+    private var cabinet = StereoSection(), speaker = StereoSection()
+    private var active = false
+
+    init(_ rate: Double, _ corners: FilterCorners, _ curves: XGCurves,
+         _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
+        self.rate = rate
+        self.corners = corners
+        self.curves = curves
+        gs = try GSCurves(rate, storage)
+        bands = try storage.buffer(repeating: StereoSection(), count: 8)
+        vocal = VowelFilter(rate)
+    }
+
+    mutating func clear() {
+        active = false
+        for i in 0..<count { bands[i].clear() }
+        postLow.clear()
+        postHigh.clear()
+        clip = DriveCurve()
+        speaker.clear()
+        cabinet.clear()
+        enhancer.clear()
+        vocal.clear()
+    }
+
+    var drained: Bool {
+        for i in 0..<count where !bands[i].drained { return false }
+        return postLow.drained && postHigh.drained && clip.drained && speaker.drained &&
+            cabinet.drained && enhancer.drained && vocal.drained
+    }
+
+    // Mono insertion returns bypass master pan. They need their own delays
+    // for the same two GS shelves used on the other parts, before summing.
+    mutating func postEQ(_ settings: SIMD4<UInt8>) {
+        if settings == post { return }
+        post = settings
+        postLow = StereoSection(.lowShelf, corner: corners[post[0] == 0 ? 20 : 26],
+                                gain: Int(post[1]) - 64)
+        postHigh = StereoSection(.highShelf, corner: corners[post[2] == 0 ? 61 : 62],
+                                 gain: Int(post[3]) - 64)
+    }
+
+    mutating func returnEQ(_ input: SIMD2<Float>) -> SIMD2<Float> {
+        if post[1] == 64 && post[3] == 64 { return input }
+        var x = Pair(input)
+        if post[1] != 64 { x = postLow.step(x) }
+        if post[3] != 64 { x = postHigh.step(x) }
+        return SIMD2<Float>(x)
+    }
+
+    private func q(_ value: UInt8) -> Double {
+        switch value {
+        case 0: return 0.5
+        case 1: return 1
+        case 2: return 2
+        case 3: return 4
+        default: return 9
+        }
+    }
+
+    private mutating func band(_ shape: StereoSection.Shape, _ frequency: Double,
+                               _ address: Int, _ width: Double = 0.7071067811865476) {
+        let gain = Int(p[address]) - 64
+        if gain == 0 { return }
+        bands[count] = StereoSection(shape, corner: frequency, gain: gain, q: width)
+        count += 1
+    }
+
+    private mutating func equalizer() {
+        count = 0
+        switch code {
+        case 0x0100:
+            band(.lowShelf, corners[p[3] == 0 ? 20 : 26], 4)
+            band(.peak, gs.eq(p[7]), 9, q(p[8]))
+            band(.peak, gs.eq(p[10]), 12, q(p[11]))
+            band(.highShelf, corners[p[5] == 0 ? 46 : 52], 6)
+        case 0x0101:
+            let bandIndex = SIMD8<UInt8>(0, 3, 6, 7, 9, 11, 12, 15)
+            for i in 0..<8 { band(.peak, gs.cutoff(bandIndex[i] * 8), i + 3, q(p[11])) }
+        default:
+            band(.lowShelf, corners[14], 0x13)
+            band(.highShelf, corners[52], 0x14)
+        }
+    }
+
+    // Equal-power mono pan normalized to unity per lane at center.
+    private func pan(_ v: UInt8) -> Pair {
+        if v == 64 { return Pair(repeating: 1) }
+        if v <= 1 { return Pair(1.4142135623730951, 0) }
+        if v == 127 { return Pair(0, 1.4142135623730951) }
+        let x = Double(Int(v) - 64) / 63
+        return Pair(sqrt(1 - x), sqrt(1 + x))
+    }
+
+    mutating func configure(_ code: UInt16, _ parameters: SIMD32<UInt8>, reset: Bool) {
+        let old = p
+        self.code = code
+        p = parameters
+        let mono = code == 0x0101 || code == 0x0103 || code == 0x0110 || code == 0x0111
+        gain = (mono ? pan(p[0x15]) : .init(repeating: 1)) * (Double(p[0x16]) / 127)
+        var updateTone = reset
+        if code == 0x0100 || code == 0x0101 {
+            for i in 3...12 where p[i] != old[i] { updateTone = true }
+        } else {
+            updateTone = reset || old[0x13] != p[0x13] || old[0x14] != p[0x14]
+        }
+        if updateTone { equalizer() }
+        switch code {
+        case 0x0102:
+            drive = exp2(Double(p[3]) * (5.0 / 127))
+            amount = Double(p[4]) / 127
+            if reset { enhancer = StereoSection(.highPass, corner: corners[39]) }
+        case 0x0103:
+            vocal.configure(vowel: Int(p[5]), speed: 1 + Int(p[6] >> 3),
+                            drive: p[4] == 1 ? Int(p[3]) : 0, level: 64, corners, curves,
+                            sounding: !reset && active)
+        case 0x0110, 0x0111:
+            drive = exp2(Double(p[3]) * (code == 0x0111 ? 7 : 6) / 127)
+            if reset || p[4] != old[4] || p[5] != old[5] {
+                cabinet = StereoSection(.highPass, corner: gs.amp(p[4], high: false), q: 0.88)
+                speaker = StereoSection(.lowPass, corner: gs.amp(p[4], high: true), q: 0.8)
+            }
+        default: break
+        }
+    }
+
+    mutating func process(_ input: SIMD2<Float>) -> SIMD2<Float> {
+        active = true
+        var x = Pair(input)
+        switch code {
+        case 0x0102:
+            // Add the high band's nonlinear residual to its dry stereo path.
+            let high = enhancer.step(x) * drive
+            let harmonic = high - high / (1 + high * high).squareRoot()
+            x += harmonic * (amount / drive)
+        case 0x0103:
+            x = vocal.process(x)
+        case 0x0110, 0x0111:
+            let y = clip.sample(x.x * drive, edge: code == 0x0111 ? 1 : 0.1)
+            x = Pair(repeating: y / sqrt(drive))
+            if p[5] != 0 { x = speaker.step(cabinet.step(x)) }
+        default: break
+        }
+        for i in 0..<count { x = bands[i].step(x) }
+        return SIMD2<Float>(x * gain)
+    }
+}

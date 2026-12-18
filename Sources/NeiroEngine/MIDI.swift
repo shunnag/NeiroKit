@@ -103,6 +103,9 @@ extension Synth {
             return
         case 121:
             ch.pointee.resetControllers()
+            if modules[0].effects.insertion.controlled && (!dual || ch.pointee.input < 16) {
+                modules[0].effects.insertion.resetControls(part, ch)
+            }
             for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
                 slots[i].sostenuto = false
                 if !slots[i].pressed { slots[i].off() }
@@ -146,6 +149,9 @@ extension Synth {
                     }
                     continue
                 }
+                if a < 96 && modules[0].effects.insertion.controlled && (!dual || input < 16) {
+                    modules[0].effects.insertion.control(part, a, b)
+                }
                 // These controls are common to all profiles. Use fixed
                 // indices so a continuous stream only touches one byte,
                 // and keep AC1/2 and custom SF2 routes in Voice.update.
@@ -185,11 +191,17 @@ extension Synth {
             case 0xd0:
                 if ch.pointee.receive[.channelPressure] {
                     ch.pointee.aftertouch = a
+                    if modules[0].effects.insertion.controlled && (!dual || input < 16) {
+                        modules[0].effects.insertion.control(part, 0x60, a)
+                    }
                     update(part, changes, ControlChanges.vibrato)
                 }
             case 0xe0:
                 if ch.pointee.receive[.pitch] {
                     ch.pointee.bend = a | (b << 7)
+                    if modules[0].effects.insertion.controlled && (!dual || input < 16) {
+                        modules[0].effects.insertion.control(part, 0x61, ch.pointee.bend)
+                    }
                     update(part, changes, ControlChanges.pitch)
                 }
             default: break
