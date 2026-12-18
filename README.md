@@ -17,6 +17,8 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
+**0.7.0 で音色間の音量バランスが変わります。** Sound Blaster の実機録音に合わせ、SF2 に記録された初期減衰を 50 あたり 2 dB に統一しました。ベロシティや音量操作のカーブは従来通りです。[測定結果とミックス時の注意](Docs/Host.md#sf2-の初期減衰)
+
 ## iPhone・iPad で試す
 
 Xcode の iOS アプリに下記の `NeiroKit` プロダクトを追加し、[SoundFontPlayerView.swift](Examples/iOS/SoundFontPlayerView.swift) をターゲットに入れます。`WindowGroup { SoundFontPlayerView() }` で「ファイル」から音源と曲を選んで再生できます。[ライブ演奏の追加手順](Examples/iOS/#ライブ演奏を追加する) に従うと、マルチタッチ鍵盤や外部 MIDI 入力も使えます。
@@ -64,7 +66,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.2")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.7.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。

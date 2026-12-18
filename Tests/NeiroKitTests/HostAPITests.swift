@@ -5,8 +5,7 @@ import NeiroKit
 import Testing
 
 @Test func cProfileNumbersAndEmptyHandles() {
-    #expect(NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR > 6 ||
-            (NEIRO_VERSION_MINOR == 6 && NEIRO_VERSION_PATCH >= 2))
+    #expect(NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 7)
     let codes = [NEIRO_AUTO, NEIRO_GM, NEIRO_SC55, NEIRO_SC55_MAP, NEIRO_SC88, NEIRO_SC88_PRO,
                  NEIRO_XG, NEIRO_MT32]
     #expect(codes.map(\.rawValue) == Array(0...7))

@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). Velocity, CC7, CC11 and custom modulators retain their original curves. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
+
 ## Try the iOS example
 
 Link the Swift library below, add [SoundFontPlayerView.swift](../Examples/iOS/SoundFontPlayerView.swift) to an iPhone or iPad SwiftUI app, and use `WindowGroup { SoundFontPlayerView() }`. Select a bank and a song in Files. The view saves the bank reference in local app storage. It reads both files off the main actor.
@@ -46,7 +48,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.6.2")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.7.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -121,7 +123,7 @@ Activate the host's audio session before checking the output rate. Use the actua
 
 ### Benchmarks
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two versions on a Mac. The comparison requires the local Git tag `0.6.0`. Omit `--compare` to test the current version alone. Omit `--bank` to generate a test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. With `--bank`, the comparison uses the local Git tag `0.7.0`, the first release with the current SF2 attenuation scale. Omit `--compare` to test the current build alone. Omit `--bank` to compare against `0.6.0` with the generated sine bank, which has no stored attenuation.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -129,7 +131,7 @@ Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/
 
 The test covers idle, a single key, chords with sustain, continuous controllers, effects and a 64-key chord at 48 and 96 kHz. Both builds use the same preset, voice limit, buffer size and delay trimming. A change to the first audible frame or the stereo PCM hash fails the comparison. The first pass records elapsed block times and the second measures the rendering thread's CPU time. `cpu_us` is mean CPU time per block, and `core_pct` is the corresponding percentage of one core at the chosen sample rate. These include MIDI submission and synthesis. They exclude audio drivers, the source node and its limiter. The library adds no lookahead or extra buffer for these optimizations.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.5.2` tag to compare PCM hashes under the same compiler. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.7.0` tag to compare PCM hashes under the same compiler. For offline comparisons with the generated bank, the baseline remains `0.5.2`. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 

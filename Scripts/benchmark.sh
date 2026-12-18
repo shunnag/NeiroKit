@@ -14,7 +14,8 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
---compare builds the local 0.5.2 tag (0.6.0 for --live-cpu) and verifies matching PCM.
+--compare verifies matching PCM against a local tag. User banks use 0.7.0.
+The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --trim skips eligible SF2 default delays. --compare-trim measures both policies.
@@ -72,6 +73,9 @@ fi
 if [[ $compare == yes ]]; then
     tag=0.5.2
     if [[ $live == yes ]]; then tag=0.6.0; fi
+    # Older releases use a different level for SF2 generator 48. The
+    # generated bank has none, so its historical CPU comparison still works.
+    if [[ -n $bank ]]; then tag=0.7.0; fi
     git archive "refs/tags/$tag" Sources/NeiroCore | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
@@ -101,10 +105,10 @@ if [[ $live == yes ]]; then
     }
     if [[ $compare == yes ]]; then
         compile "$work/Sources/NeiroCore" "$work/baseline"
-        run_live v0.6.0 -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+        run_live "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
     fi
     run_live instrument "${current[@]}"
-    if [[ $compare == yes ]]; then diff -u "$work/v0.6.0.hashes" "$work/instrument.hashes"; fi
+    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/instrument.hashes"; fi
     exit
 fi
 "$cxx" "${flags[@]}" -fobjc-arc "${current[@]}" -ISources/NeiroAudio/include \
@@ -133,12 +137,12 @@ run_render() {
 }
 if [[ $compare == yes ]]; then
     compile "$work/Sources/NeiroCore" "$work/baseline"
-    run_render v0.5.2 -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+    run_render "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
 fi
 run_render mapped "${current[@]}"
 run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
 diff -u "$work/mapped.hashes" "$work/prepared.hashes"
-if [[ $compare == yes ]]; then diff -u "$work/v0.5.2.hashes" "$work/mapped.hashes"; fi
+if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/mapped.hashes"; fi
 echo "# controllers, 96000 Hz, 64 frames"
 "$cxx" "${flags[@]}" "${current[@]}" Benchmarks/Controllers.cpp -o "$work/controllers"
 "$work/controllers" "$bank"

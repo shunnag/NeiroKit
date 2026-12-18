@@ -136,6 +136,22 @@ int load_settings(NeiroSynth *s, const void *bytes, size_t size) {
 
 `neiro_synth_mix_i32` は各チャンネルのサンプルに 32,768 を掛けて四捨五入し、既存の値に加算します。NaN はそのチャンネルに 0 を加え、正負の無限大や範囲外の値は Int32 の上下限で飽和します。PCM16 への最終的な制限は全音源の加算後にホストで行います。
 
+### SF2 の初期減衰
+
+0.7.0 から、SF2 のプリセットと楽器に記録された `initialAttenuation`（ジェネレーター48）は、合計50ごとに 2 dB 下がります。[仕様書の単位](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=36) をそのまま適用していた 0.6.2 以前では 5 dB 下がりました。実機で作られた音色のバランスに近づけるため、すべての MIDI プロファイル、ライブ演奏、ファイル再生で同じ換算を使います。
+
+音源に記録された符号付きの合計だけを 0.4 倍してセンチベルに換算します。ベロシティ、CC7、CC11、独自モジュレーターの寄与は従来通りです。負の値はこれらの減衰を相殺できます。合算後に減衰量の下限を 0 に制限します。以前より大きく鳴る音色があるため、ホストでミックスした後のピークを再確認してください。
+
+[SoundFont Spec Test #11](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount) の[公開録音](https://github.com/mrbumpy409/SoundFont-Spec-Test/tree/07e9de77db6f4c9fdfeacdf69b9c576e1f5f481b/recordings)と比較しました。値 0〜300 を 50 刻みで設定した 7 音について、最初の音を基準にした相対レベルの誤差です。
+
+| 録音 | 値300での実測減衰 | 0.6.2 の RMSE | 0.7.0 の RMSE |
+| --- | ---: | ---: | ---: |
+| Sound Blaster Live! | 12.04 dB | 10.88 dB | 0.13 dB |
+| AWE64 Gold | 12.80 dB | 10.72 dB | 0.33 dB |
+| Audigy 2 ZS | 11.67 dB | 11.02 dB | 0.23 dB |
+
+各録音の試験開始位置を合わせ、各音の開始後 100〜300 ms の左右を合わせた RMS から求めました。Live!、AWE64 Gold は試験 v3.0、Audigy 2 ZS は v3.1 です。これは SF2 の初期減衰についての比較です。GS・XG 専用音源の波形やエフェクトは評価していません。[自動テスト](../Tests/NeiroKitTests/AttenuationTests.swift) は生成した正弦波だけで音量とコントローラーの動作を検証します。
+
 ## テスト音源を生成する
 
 ```sh

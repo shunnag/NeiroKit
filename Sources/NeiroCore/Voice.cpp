@@ -70,6 +70,10 @@ void applyDefaults(uint16_t mask, float *g, const Channel &ch, const Voice &v, s
 void Voice::update(const Channel &ch, double rate, bool initial, uint8_t fields) {
     float g[generatorCount];
     std::copy(region->gen.begin(), region->gen.end(), g);
+    // Sound Blaster hardware drops about 2 dB per 50 stored units. Convert
+    // the signed preset + instrument sum to centibels before modulators,
+    // which already use true centibels. Clamp only the final attenuation.
+    g[attenuation] *= 0.4f;
     applyDefaults(region->defaultMask, g, ch, *this, std::make_index_sequence<std::size(defaultModulators)>{});
     for (const auto &m : region->modulators) {
         if (m.transform != 0 && m.transform != 2) continue;
