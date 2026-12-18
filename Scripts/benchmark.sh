@@ -8,6 +8,7 @@ usage() {
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
+       Scripts/benchmark.sh --note-on [--bank FILE] [--frames N] [--notes N] [--compare]
        Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
@@ -16,12 +17,16 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
+--note-on times just the callback receiving one or more piano notes, with
+and without older voices. --notes is the number of trials (default 500).
+--compare checks each onset and PCM hash against 0.11.0 for this benchmark.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference. It requires no previous tag.
 --xg-cpu measures XG dry, system returns and a chain of five effects. With --compare
 it compares onset, event counts and dry PCM against 0.9.0. Pressure mapping and
 wet signals changed. The chain also has a different attack envelope.
---compare verifies matching PCM against a local tag. User banks use 0.9.0.
+For the offline and live tests --compare verifies matching PCM against a local tag.
+User banks use 0.9.0 in those tests.
 The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
 --compare-timing requires --live-cpu or --xg-cpu. Check the workload and every
 onset against 0.10.0. Show both PCM hashes, allowing differences such as
@@ -37,13 +42,14 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no
+offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no trialCount=no duration=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
-        --seconds) offline=yes; seconds=${2:?Missing duration}; shift ;;
+        --note-on) offline=yes; attack=yes ;;
+        --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
         --live-cpu) offline=yes; live=yes ;;
         --xg-cpu) offline=yes; live=yes; xg=yes ;;
         --gs-cpu) offline=yes; gs=yes ;;
@@ -53,7 +59,7 @@ while (($#)); do
         --device) device=yes ;;
         --built-in) hardware=yes; builtin=yes ;;
         --quantum) hardware=yes; quantum=${2:?Missing I/O quantum}; shift ;;
-        --notes) hardware=yes; notes=${2:?Missing note count}; shift ;;
+        --notes) trialCount=yes; notes=${2:?Missing note count}; shift ;;
         --trim|--compare-trim)
             if [[ $trim != no ]]; then usage >&2; exit 2; fi
             hardware=yes; trim=$1 ;;
@@ -63,6 +69,8 @@ while (($#)); do
     shift
 done
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
+      $trialCount == yes && $device == no && $attack == no ||
+      $attack == yes && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
       $live == yes && $sweep == yes ||
       $timing == yes && ( $live != yes || $compare == yes ) ||
       $gs == yes && ( $live == yes || $compare == yes || $sweep == yes ) ||
@@ -88,12 +96,13 @@ if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
     bankTag=0.9.0
     if [[ $timing == yes ]]; then bankTag=0.10.0; fi
+    if [[ $attack == yes ]]; then bankTag=0.11.0; fi
     tag=0.5.2
     if [[ $live == yes ]]; then tag=0.6.0; fi
     # Older releases use a different level for SF2 generator 48. The
     # generated bank has none, so its historical CPU comparison still works.
     sources=(Sources/NeiroCore)
-    if [[ -n $bank || $xg == yes || $timing == yes ]]; then
+    if [[ -n $bank || $xg == yes || $timing == yes || $attack == yes ]]; then
         tag=$bankTag
         sources+=(Sources/NeiroEngine Scripts/compile-engine.sh)
     fi
@@ -119,6 +128,24 @@ compile_baseline() {
 }
 Scripts/compile-engine.sh "$work/Engine.o"
 current=(-ISources/NeiroCore/include "$work/Engine.o")
+if [[ $attack == yes ]]; then
+    run_attacks() {
+        local name=$1
+        shift
+        xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
+            "$@" Benchmarks/Attacks.swift -o "$work/$name"
+        echo "# $name, piano Note On callback (SF2 default delay trimmed when eligible)"
+        "$work/$name" "$bank" "$frames" "$notes" | tee "$work/$name.csv"
+        cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+    }
+    if [[ $compare == yes ]]; then
+        compile_baseline
+        run_attacks "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+    fi
+    run_attacks attacks "${current[@]}"
+    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/attacks.hashes"; fi
+    exit
+fi
 if [[ $gs == yes ]]; then
     xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
         "${current[@]}" Benchmarks/GS.swift -o "$work/gs"
