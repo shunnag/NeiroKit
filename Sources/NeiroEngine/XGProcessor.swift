@@ -36,6 +36,7 @@ struct XGProcessor {
     private var cabinet = StereoSection(), useCabinet = false
     private var drive = XGDrive()
     private var dynamics = XGDynamics()
+    private var lofi: XGLoFi
     private var touch = XGTouch(), wahDrive = XGDriveStage()
     private var drivenWah = false
     private var motion: XGMotion
@@ -54,6 +55,7 @@ struct XGProcessor {
     init(_ rate: Double, _ corners: FilterCorners, _ motion: XGMotion, _ space: XGSpace, variation: Bool) {
         self.motion = motion
         self.space = space
+        lofi = XGLoFi(rate)
         self.variationBlock = variation
         self.corners = corners
         lifetime = Int(rate * 6)
@@ -72,6 +74,7 @@ struct XGProcessor {
         drive = XGDrive()
         dynamics.clear()
         touch.clear()
+        lofi.clear()
         wahDrive.clear()
         envelope = 0
         tail = 0
@@ -86,7 +89,7 @@ struct XGProcessor {
         let keep = preserving && patch.msb == old.msb && patch.lsb == old.lsb && patch.part == old.part
         program = patch
         if keep && patch.values == old.values { return }
-        if !keep || !(spatial || moving) || (patch.msb == 0x48 && old[11] != patch[11]) { clear() }
+        if !keep || !(spatial || moving || patch.msb == 0x5e) || (patch.msb == 0x48 && old[11] != patch[11]) { clear() }
         shift = 0
         useLow = false
         useMid = false
@@ -130,6 +133,10 @@ struct XGProcessor {
                     wahDrive.configure(corners, drive: p[11], soft: p.lsb == 0)
                 }
             }
+        case 0x5e:
+            lofi.configure(p, corners)
+            dry = min(1, Double(127 - p[10]) / 63)
+            wet = min(1, Double(p[10] - 1) / 63)
         case 0x51:
             high = StereoSection(.highPass, corner: corners[p[1]])
             amount = exp2(Double(p[2]) * 5 / 127)
@@ -185,7 +192,7 @@ struct XGProcessor {
         case 0x4e: motion.cutoff(max(0, min(127, p[3] + shift)))
         case 0x52: touch.offset = max(0, min(127, p[2] + shift))
         case 0x51: high = StereoSection(.highPass, corner: corners[min(58, max(28, v))])
-        case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58:
+        case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58, 0x5e:
             let u = max(1, min(127, p[10] + shift))
             dry = min(1, Double(127 - u) / 63)
             wet = min(1, Double(u - 1) / 63)
@@ -232,7 +239,7 @@ struct XGProcessor {
             return .zero
         } else if tail & 127 == 0 && drive.drained && dynamics.settled &&
             low.drained && mid.drained && high.drained && cabinet.drained && (!moving || motion.drained) &&
-            touch.drained && wahDrive.drained {
+            touch.drained && wahDrive.drained && lofi.drained {
             clear(restart: false)
             skip(1)
             return .zero
@@ -241,6 +248,9 @@ struct XGProcessor {
         let guitar = (0x49...0x4b).contains(program.msb)
         var out = pair
         switch program.msb {
+        case 0x5e:
+            out = lofi.process(pair)
+            if !system { out = out * wet + pair * dry }
         case 0x51:
             let bright = high.step(pair)
             let mono = 0.5 * (bright.x + bright.y)

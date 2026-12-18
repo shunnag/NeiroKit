@@ -21,6 +21,7 @@ struct XGProgram: Equatable {
         switch (msb, lsb) {
         case (1, 0...1), (2, 0...2), (3, 0...1), (4, 0), (9, 0...1), (10...11, 0),
              (0x10...0x13, 0), (0x14, 0...2): true
+        case (0x5e, 0): true
         case (0x4e, 1...2), (0x50, 0...1), (0x52, 0...2), (0x52, 8): true
         case (0x41...0x42, 0...2), (0x41...0x43, 8), (0x43, 0...1), (0x44, 0), (0x57...0x58, 0): true
         case (5...8, 0), (0x45...0x4e, 0), (0x48, 8), (0x49, 1), (0x51, 0), (0x53...0x55, 0): true
@@ -30,6 +31,7 @@ struct XGProgram: Equatable {
     var dedicated: Bool {
         if space { return (msb <= 4 || msb == 0x14) && active }
         if touch { return lsb == 0 || lsb == 8 }
+        if msb >= 0x5d { return false }
         if (0x41...0x43).contains(msb) { return active }
         return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
     }
@@ -113,6 +115,7 @@ struct XGProgram: Equatable {
         case 0x51: values = SIMD16(44, 30, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x53: values = SIMD16(6, 2, 100, 4, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x54: values = SIMD16(0, 11, 82, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x5e: values = SIMD16(2, 60, 6, 54, 5, 10, 1, 1, 0, 127, 0, 0, 0, 0, 1, 0)
         case 0x55: values = SIMD16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 25, 0, 0, 0, 0)
         default: break
         }
@@ -154,6 +157,14 @@ struct XGProgram: Equatable {
         case (0x51, 2...3), (0x54, 4): return value <= 127
         case (0x53, 1...5), (0x54, 1...2): return XGProgram.compressor(id, value)
         case (0x54, 3): return (55...97).contains(value)
+        case (0x5e, 1): return value <= 127
+        case (0x5e, 2), (0x5e, 10): return (1...127).contains(value)
+        case (0x5e, 3): return value <= 18
+        case (0x5e, 4): return (10...60).contains(value)
+        case (0x5e, 5): return value <= 5
+        case (0x5e, 6): return (10...120).contains(value)
+        case (0x5e, 7): return value <= 6
+        case (0x5e, 8), (0x5e, 15): return value <= 1
         case (0x55, 11...12): return value <= 26
         case (5...6, 1...4): return (1...7429).contains(value)
         case (7, 1), (7, 3), (7, 6...7), (8, 1...2): return (1...3714).contains(value)
