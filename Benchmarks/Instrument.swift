@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: MIT
+// Timestamped live input including MIDI dispatch. No device I/O.
+import Darwin
+import Foundation
+import NeiroCore
+
+private func check(_ ok: Bool, _ message: StaticString) {
+    if !ok {
+        FileHandle.standardError.write(Data("\(message)\n".utf8))
+        exit(1)
+    }
+}
+
+private func threadNS() -> UInt64 {
+    #if arch(x86_64)
+    // Also correct under translation, where the thread and host clocks
+    // can have different timebases.
+    var info = thread_basic_info()
+    var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+    let capacity = Int(count)
+    let result = withUnsafeMutablePointer(to: &info) { p in
+        p.withMemoryRebound(to: integer_t.self, capacity: capacity) {
+            thread_info(pthread_mach_thread_np(pthread_self()), thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
+        }
+    }
+    check(result == KERN_SUCCESS, "Thread CPU time unavailable")
+    let user = info.user_time, system = info.system_time
+    return (UInt64(user.seconds) + UInt64(system.seconds)) * 1_000_000_000
+        + UInt64(user.microseconds + system.microseconds) * 1_000
+    #else
+    return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    #endif
+}
+
+private struct Event {
+    let time: UInt64
+    let status, a, b: UInt8
+}
+
+private enum Mixer: String, CaseIterable {
+    case held, pan, sends, combined, spread
+    var keys: Int { self == .combined ? 8 : 32 }
+}
+
+private enum Mode: String {
+    case standard = "", xg = "--xg", motion = "--motion", gs = "--gs", mixer = "--mixer"
+
+    var cases: [Performance] {
+        switch self {
+        case .standard:
+            return [
+                .init("idle", 0), .init("single", 1), .init("pedal", 8),
+                .init("expression", 8, controls: .pressure),
+                .init("effects", 8, controls: .pressure, room: 64, chorus: 40),
+                .init("chord", 64)
+            ]
+        case .xg:
+            return [
+                .init("xg-idle", 0), .init("xg-dry", 1, room: 0, chorus: 0), .init("xg-single", 1),
+                .init("xg-single-chorus", 1, room: 0, chorus: 40),
+                .init("xg-single-both", 1, room: 64, chorus: 40),
+                .init("xg-single-chain", 1, room: 64, chorus: 40, chain: true),
+                // Keep wheel-only input separate from pressure.
+                .init("xg-pedal", 8, controls: .wheel, room: 0, chorus: 0),
+                .init("xg-pressure", 8, controls: .pressure, room: 0, chorus: 0),
+                .init("xg-room", 8, controls: .pressure, room: 64, chorus: 0),
+                .init("xg-chorus", 8, controls: .pressure, room: 0, chorus: 40),
+                .init("xg-both", 8, controls: .pressure, room: 64, chorus: 40),
+                .init("xg-chain", 8, controls: .pressure, room: 64, chorus: 40, chain: true),
+                .init("xg-chord", 64, room: 64, chorus: 40)
+            ]
+        case .motion:
+            // One program per family in the system chorus slot.
+            let types: [(String, UInt8)] = [
+                ("chorus", 0x41), ("celeste", 0x42), ("flanger", 0x43),
+                ("symphonic", 0x44), ("phaser", 0x48), ("ensemble", 0x57)
+            ]
+            return [1, 8].flatMap { keys in
+                types.map { name, type in
+                    Performance("\(name)-\(keys)", keys, controls: keys == 1 ? .none : .pressure,
+                                room: 0, chorus: 64, motion: type)
+                }
+            }
+        case .gs:
+            let groups = [0...0, 0x100...0x103, 0x110...0x111, 0x120...0x126, 0x130...0x131,
+                          0x140...0x144, 0x150...0x157, 0x160...0x161, 0x170...0x173,
+                          0x200...0x20b, 0x300...0x300, 0x400...0x406, 0x500...0x500, 0x1100...0x1108]
+            return groups.joined().map {
+                Performance(String(format: "gs-%04x", $0), 8, controls: .breath, insertion: $0)
+            }
+        case .mixer:
+            return Mixer.allCases.map {
+                Performance("mix-" + $0.rawValue, $0.keys, mixer: $0, insertion: 0)
+            }
+        }
+    }
+}
+
+private struct Performance {
+    enum Controls { case none, wheel, pressure, breath }
+    let name: String
+    let keys: Int
+    let controls: Controls
+    let room, chorus: UInt8?
+    let chain: Bool
+    let motion: UInt8?
+    let mixer: Mixer?
+    let insertion: Int?
+
+    init(_ name: String, _ keys: Int, controls: Controls = .none, room: UInt8? = nil,
+         chorus: UInt8? = nil, chain: Bool = false, motion: UInt8? = nil,
+         mixer: Mixer? = nil, insertion: Int? = nil) {
+        self.name = name
+        self.keys = keys
+        self.controls = controls
+        self.room = room
+        self.chorus = chorus
+        self.chain = chain
+        self.motion = motion
+        self.mixer = mixer
+        self.insertion = insertion
+    }
+
+    func setup(_ live: OpaquePointer) {
+        func send(_ message: [UInt8]) {
+            #if NEIRO_NO_LIVE_SYSEX
+            check(false, "This workload requires live SysEx support (0.9.0 or later)")
+            #else
+            check(neiro_live_send_sysex(live, 0, message, message.count, 0) != 0, "MIDI setup failed")
+            #endif
+        }
+        func dt1(_ data: [UInt8]) {
+            let checksum = (0 &- data.reduce(0, &+)) & 127
+            send([0xf0, 0x41, 0x10, 0x42, 0x12] + data + [checksum, 0xf7])
+        }
+        func parameter(_ body: [UInt8]) { send([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]) }
+
+        if let program = insertion {
+            // Pin the system returns before comparing insertions.
+            dt1([0x40, 1, 0x3b, 8])
+            dt1([0x40, 1, 0x3c, 80])
+            dt1([0x40, 1, 0x3d, 3])
+            dt1([0x40, 1, 0x3e, 19])
+            dt1([0x40, 1, 0x59, 80])
+            dt1([0x40, 0x41, 0x22, 1])
+            dt1([0x40, 3, 0, UInt8(program >> 8), UInt8(program & 127)])
+            dt1([0x40, 3, 0x1b, 2])
+            dt1([0x40, 3, 0x1c, 80])
+        }
+        // A zone may specify a send even when CC91 or CC93 is zero.
+        if room == 0 { parameter([2, 1, 0, 0, 0]) }
+        if chorus == 0 { parameter([2, 1, 0x20, 0, 0]) }
+        if let motion { parameter([2, 1, 0x20, motion, 0]) }
+        if chain {
+            // Compressor, drive, auto-pan, chorus and reverb.
+            parameter([3, 0, 0, 0x53, 0])
+            parameter([3, 0, 12, 0])
+            parameter([3, 1, 0, 0x4a, 0])
+            parameter([3, 1, 12, 0])
+            parameter([2, 1, 0x40, 0x47, 0])
+            parameter([2, 1, 0x5b, 0])
+            parameter([2, 1, 0x2e, 48])
+        }
+    }
+}
+
+private struct Timeline {
+    let events: [Event]
+    let blocks: [(time: UInt64, end: Int)]
+    let microsecondsPerTick: Double
+
+    init(_ part: Performance, rate: Int, frames: Int, seconds: Int) {
+        var base = mach_timebase_info_data_t()
+        check(mach_timebase_info(&base) == KERN_SUCCESS, "Clock conversion unavailable")
+        let scale = Double(base.numer) / Double(base.denom)
+        microsecondsPerTick = scale * 0.001
+        func tick(_ frame: Int) -> UInt64 {
+            1_000_000_000 + UInt64((Double(frame) * 1e9 / (Double(rate) * scale)).rounded())
+        }
+        var queue = [Event]()
+        let total = rate * seconds
+        func add(_ frame: Int, _ status: UInt8, _ a: UInt8, _ b: UInt8) {
+            if frame < total { queue.append(Event(time: tick(frame), status: status, a: a, b: b)) }
+        }
+        if let room = part.room { add(0, 0xb0, 91, room) }
+        if let chorus = part.chorus { add(0, 0xb0, 93, chorus) }
+        if let mixer = part.mixer {
+            // Repeat a playable chord. Compare simultaneous messages and
+            // the same controls at different sample offsets. The small
+            // chord at 200 Hz represents a lighter automation stream.
+            for start in stride(from: 0, to: total, by: rate) {
+                for i in 0..<mixer.keys {
+                    let key = UInt8(42 + i)
+                    add(start, 0x90, key, 115)
+                    add(start + 9 * rate / 10, 0x80, key, 0)
+                }
+            }
+            let step = rate / (mixer == .combined ? 200 : 1000)
+            for t in stride(from: 0, to: total, by: step) where mixer != .held {
+                let n = t / step
+                let offset = mixer == .spread ? step / 4 : 0
+                if mixer != .sends { add(t, 0xb0, 10, UInt8(n % 128)) }
+                if mixer != .pan {
+                    add(t + offset, 0xb0, 91, UInt8(127 - n % 128))
+                    add(t + 2 * offset, 0xb0, 93, UInt8(n % 80))
+                    add(t + 3 * offset, 0xb0, 94, UInt8(n % 64))
+                }
+            }
+        } else {
+            let beat = part.keys == 8 ? rate / 3 : rate
+            for start in stride(from: 0, to: total, by: beat) {
+                let n = start / beat
+                if part.keys == 8 { add(start, 0xb0, 64, n % 3 == 2 ? 0 : 127) }
+                for i in 0..<part.keys {
+                    let note = part.keys == 1 ? 69 : (part.keys == 8 ? 43 + n % 8 + 4 * i : 32 + i)
+                    add(start, 0x90, UInt8(note), 115)
+                    add(start + beat * 4 / 5, 0x80, UInt8(note), 0)
+                }
+            }
+            if part.controls != .none {
+                for t in stride(from: 0, to: total, by: rate / 200) {
+                    let i = t / (rate / 200)
+                    add(t, 0xe0, UInt8(i % 128), UInt8(60 + i % 8))
+                    // Avoid wheel depth changes in the GS insertion comparison.
+                    add(t, 0xb0, part.controls == .breath ? 2 : 1, UInt8(i % 80))
+                    if part.controls == .pressure { add(t, 0xd0, UInt8(i % 112), 0) }
+                    add(t + 9, 0xb0, 11, UInt8(64 + i % 64))
+                }
+            }
+        }
+        // Stable ordering keeps controllers, note-ons and pedal changes
+        // in the same order at coincident host ticks.
+        queue.sort { $0.time < $1.time }
+        events = queue
+        var end = 0
+        blocks = stride(from: 0, to: total, by: frames).map { start in
+            let limit = tick(start + frames)
+            while end < queue.count && queue[end].time < limit { end += 1 }
+            return (tick(start), end)
+        }
+    }
+}
+
+// Sample the thread clock outside the timed render. Keep only the worst
+// interval and late-block counts, regardless of the duration of the test.
+private struct CPUTrace {
+    static let header = ",worst_frame,worst_cpu_us,late_both,max_late_cpu_us"
+
+    private var longest = -1.0, worstCPU = 0.0, maxLateCPU = 0.0
+    private var worstFrame = 0, lateBoth = 0
+
+    mutating func record(frame: Int, elapsed: Double, cpu: Double, budget: Double) {
+        if elapsed > longest {
+            longest = elapsed
+            worstFrame = frame
+            worstCPU = cpu
+        }
+        if elapsed > budget {
+            maxLateCPU = max(maxLateCPU, cpu)
+            if cpu > budget { lateBoth += 1 }
+        }
+    }
+
+    var columns: String {
+        String(format: ",%d,%.4f,%d,%.4f", worstFrame, worstCPU, lateBoth, maxLateCPU)
+    }
+}
+
+private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timeline,
+                     rate: Int, frames: Int, traceCPU: Bool) {
+    let count = line.blocks.count
+    let left = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+    let right = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+    defer { left.deallocate(); right.deallocate() }
+    func reset() {
+        neiro_live_panic(live)
+        part.setup(live)
+        neiro_live_render_planar(live, left, right, frames, 0)
+    }
+    var index = 0
+    @inline(__always)
+    func render(_ i: Int) {
+        let block = line.blocks[i]
+        while index < block.end {
+            let m = line.events[index]
+            check(neiro_live_send(live, 0, m.status, m.a, m.b, m.time) != 0, "MIDI queue overflow")
+            index += 1
+        }
+        neiro_live_render_planar(live, left, right, frames, block.time)
+    }
+    let budget = Double(frames) * 1e6 / Double(rate)
+    var trace = CPUTrace()
+    var times = [Double](repeating: 0, count: count)
+    var hash: UInt64 = 14695981039346656037
+    var onset = -1
+    reset()
+    for i in 0..<count {
+        let before = traceCPU ? threadNS() : 0
+        let t = mach_absolute_time()
+        render(i)
+        times[i] = Double(mach_absolute_time() - t) * line.microsecondsPerTick
+        if traceCPU {
+            let after = threadNS()
+            check(after >= before && after != 0, "Invalid thread clock")
+            trace.record(frame: i * frames, elapsed: times[i],
+                         cpu: Double(after - before) * 0.001, budget: budget)
+        }
+        for j in 0..<frames {
+            let x = left[j], y = right[j]
+            check(x.isFinite && y.isFinite, "Non-finite output")
+            if onset < 0 && max(abs(x), abs(y)) >= 1e-6 { onset = i * frames + j }
+            hash = (hash ^ UInt64(x.bitPattern)) &* 1099511628211
+            hash = (hash ^ UInt64(y.bitPattern)) &* 1099511628211
+        }
+    }
+    check((onset >= 0) == (part.keys != 0), "Unexpected onset. Use a melodic bank 0, program 0.")
+    check(index == line.events.count && neiro_live_overruns(live) == 0, "Incomplete first pass")
+    // Measure a second, identical performance without the cost of hashing
+    // samples or taking timestamps between individual buffers.
+    reset()
+    index = 0
+    let start = threadNS()
+    for i in 0..<count { render(i) }
+    let stop = threadNS()
+    check(stop >= start && stop != 0, "Invalid thread clock")
+    check(index == line.events.count && neiro_live_overruns(live) == 0, "Incomplete second pass")
+    let cpu = Double(stop - start) * 0.001 / Double(count)
+    times.sort()
+    let late = times.count { $0 > budget }
+    func cost(_ p: Double) -> Double { times[Int(ceil(p * Double(count))) - 1] }
+    print(String(format: "%d,%d,%@,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%016llx",
+                 rate, frames, part.name, count, index, onset, cpu, 100 * cpu / budget,
+                 cost(0.5), cost(0.99), cost(1), late, hash) + (traceCPU ? trace.columns : ""))
+}
+
+@main private struct Instrument {
+    static func main() {
+        var args = CommandLine.arguments
+        let traceCPU = args.last == "--trace-cpu"
+        if traceCPU { args.removeLast() }
+        guard (4...5).contains(args.count), let mode = Mode(rawValue: args.count == 5 ? args[4] : ""),
+              let frames = Int(args[2]), (1...4096).contains(frames),
+              let seconds = Int(args[3]), (1...60).contains(seconds) else { exit(2) }
+        let source = neiro_bank_open_ex(args[1], NEIRO_BANK_MAPPED.rawValue, nil)
+        check(source != nil, "Cannot open SF2")
+        var piano = NeiroPresetAddress()
+        let bank = neiro_bank_prepare(source, &piano, 1, 256 << 20, nil)
+        neiro_bank_free(source)
+        check(bank != nil, "Cannot prepare piano at 0:0 within 256 MiB")
+        defer { neiro_bank_free(bank) }
+        print("rate,frames,case,blocks,events,onset_frame,cpu_us,core_pct,p50_us,p99_us,max_us,late,pcm_hash" +
+              (traceCPU ? CPUTrace.header : ""))
+        for rate in [48000, 96000] {
+            let synth = neiro_synth_create(bank, Double(rate), 64)
+            check(synth != nil, "Cannot initialize synthesizer")
+            let flags = NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue
+            let result: OpaquePointer?
+            if mode == .standard {
+                result = neiro_live_create_ex(synth, &piano, flags, nil)
+            } else {
+                let profile = mode == .gs || mode == .mixer ? NEIRO_SC88_PRO : NEIRO_XG
+                check(neiro_synth_configure(synth, profile.rawValue, 0, nil, 0) != 0, "Profile unavailable")
+                result = neiro_live_create_ex(synth, nil, flags, nil)
+            }
+            guard let live = result else {
+                neiro_synth_free(synth)
+                check(false, "Cannot create live instrument")
+                return
+            }
+            defer { neiro_live_free(live) }
+            for part in mode.cases {
+                let line = Timeline(part, rate: rate, frames: frames, seconds: seconds)
+                measure(live, part, line, rate: rate, frames: frames, traceCPU: traceCPU)
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing] [--all-presets]
-       Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
+       Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
@@ -20,8 +20,12 @@ Default: generated sine bank, offline, 64 frames, 4 s per case.
 Add --against COMMIT to either comparison to build a trusted local revision
 instead of the default tag. Use a hexadecimal commit ID (7 to 40 digits).
 --suite runs the offline audio cases with one engine build per version.
+Add --swiftpm to an offline run to build the engine using Swift Package Manager
+as in NeiroPlayer. By default the script uses the XCFramework compiler settings.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
+Add --trace-cpu to --live-cpu, --xg-cpu, --xg-motion, --gs-cpu or --mixer-cpu
+to sample the thread clock around each block and show the worst frame.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
 --reset times one or eight new notes immediately following a panic, GM On,
@@ -33,8 +37,9 @@ to one or more XG and SC-55 parts.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
---compare requires identical PCM with the local Git tag 0.14.0, including effects.
---compare-timing checks the workload and available onset frames against 0.14.0
+--xg-motion tests single notes and sustained chords through six XG chorus programs.
+--compare requires identical PCM with the local Git tag 0.15.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.15.0
 and counts changed PCM hashes. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -49,10 +54,12 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-against='' offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
+trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
+        --trace-cpu) trace=--trace-cpu; offline=yes ;;
+        --swiftpm) swiftpm=yes; offline=yes ;;
         --suite) offline=yes; suite=yes ;;
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
@@ -60,8 +67,11 @@ while (($#)); do
         --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
-        --live-cpu) offline=yes; live=yes ;;
-        --xg-cpu) offline=yes; live=yes; xg=yes ;;
+        --live-cpu|--xg-cpu|--xg-motion)
+            if [[ $live == yes ]]; then usage >&2; exit 2; fi
+            offline=yes; live=yes
+            if [[ $1 == --xg-cpu ]]; then xg=yes; fi
+            if [[ $1 == --xg-motion ]]; then motion=yes; fi ;;
         --gs-cpu) offline=yes; gs=yes ;;
         --mixer-cpu) offline=yes; mixer=yes ;;
         --against)
@@ -84,7 +94,8 @@ while (($#)); do
 done
 if [[ $mixer == yes && $gs == yes ]]; then usage >&2; exit 2; fi
 if [[ $mixer == yes ]]; then gs=yes; fi
-if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
+if [[ -n $trace && $live == no && $gs == no ||
+      $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $trialCount == yes && $device == no && $attack == no && $reset == no && $saturation == no && $suite == no ||
       $suite == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ) ||
       $saturation == yes && ( $suite == yes || $attack == yes || $reset == yes || $duration == yes ||
@@ -115,7 +126,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.14.0
+    tag=0.15.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -124,8 +135,9 @@ if [[ $compare == yes ]]; then
     fi
     # bsdtar may stop at the end marker while git is still writing
     # padding. With pipefail that can report SIGPIPE on a valid archive.
-    git archive --format=tar --output="$work/reference.tar" "$revision" \
-        Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh
+    sources=(Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh)
+    if [[ $swiftpm == yes ]]; then sources=(.); fi
+    git archive --format=tar --output="$work/reference.tar" "$revision" "${sources[@]}"
     tar -xf "$work/reference.tar" -C "$work"
 fi
 if [[ -z $bank ]]; then
@@ -136,13 +148,33 @@ fi
 [[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
+# Build the same target as a Swift package client. Xcode can produce
+# one linked object while native SwiftPM emits per-source objects.
+build_engine() {
+    local root=$1 output=$2 bin
+    mkdir -p "$output"
+    if [[ $swiftpm == no ]]; then
+        "$root/Scripts/compile-engine.sh" "$output/Engine.o"
+        return
+    fi
+    local -a build=(swift build -c release --package-path "$root" --scratch-path "$output/build")
+    "${build[@]}" --target NeiroEngine >&2
+    bin=$("${build[@]}" --show-bin-path)
+    if [[ -r "$bin/NeiroEngine.o" ]]; then
+        cp "$bin/NeiroEngine.o" "$output/"
+    elif [[ -d "$bin/NeiroEngine.build" ]]; then
+        cp "$bin"/NeiroEngine.build/*.o "$output/"
+    else
+        echo 'No SwiftPM engine objects found.' >&2
+        exit 1
+    fi
+}
 if [[ $compare == yes ]]; then
-    mkdir "$work/baseline"
-    "$work/Scripts/compile-engine.sh" "$work/baseline/Engine.o"
+    build_engine "$work" "$work/baseline"
     baseline=(-I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o)
 fi
-Scripts/compile-engine.sh "$work/Engine.o"
-current=(-ISources/NeiroCore/include "$work/Engine.o")
+build_engine "$PWD" "$work/current-engine"
+current=(-ISources/NeiroCore/include "$work"/current-engine/*.o)
 # Keep the full hashes for comparisons between two current builds, including
 # mapped vs prepared and the combined all-preset output. Only strip the final
 # hash field when timing different versions with intentional sound changes.
@@ -162,27 +194,32 @@ compare_versions() {
         a="$1" b="$2" "$a" "$b"
 }
 run_swift() {
-    local name=$1 benchmark=$2 workload=$3
+    local name=$1 benchmark=$2 workload=$3 flag
     shift 3
+    if [[ $benchmark == Instrument && $name == v* ]] &&
+       ! grep -q 'neiro_live_send_sysex' "$work/Sources/NeiroCore/include/NeiroCore.h"; then
+        set -- -DNEIRO_NO_LIVE_SYSEX "$@"
+    fi
     xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
         "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
     echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
-    local fields=1-6,13
-    if [[ $saturation == no && $reset == no && $mixer == no ]]; then
-        "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
+    : > "$work/$name.csv"
+    local -a modes=()
+    if [[ $benchmark == Attacks ]]; then
+        if [[ $reset == no && $saturation == no ]]; then modes+=(""); fi
+        if [[ $reset == yes || $suite == yes ]]; then modes+=(--reset); fi
+        if [[ $saturation == yes || $suite == yes ]]; then modes+=(--saturation); fi
     else
-        : > "$work/$name.csv"
+        if [[ $suite == yes || ( $live == yes && $xg == no && $motion == no ) ]]; then modes+=(""); fi
+        if [[ $suite == yes || $xg == yes ]]; then modes+=(--xg); fi
+        if [[ $suite == yes || $motion == yes ]]; then modes+=(--motion); fi
+        if [[ $suite == yes || ( $gs == yes && $mixer == no ) ]]; then modes+=(--gs); fi
+        if [[ $suite == yes || $mixer == yes ]]; then modes+=(--mixer); fi
     fi
-    if [[ $mixer == yes || ( $suite == yes && $benchmark == GS ) ]]; then
-        "$work/$name" "$bank" "$frames" "$workload" --mixer | tee -a "$work/$name.csv"
-    fi
-    if [[ $reset == yes || ( $suite == yes && $benchmark == Attacks ) ]]; then
-        "$work/$name" "$bank" "$frames" "$workload" --reset | tee -a "$work/$name.csv"
-    fi
-    if [[ $saturation == yes || ( $suite == yes && $benchmark == Attacks ) ]]; then
-        "$work/$name" "$bank" "$frames" "$workload" --saturation | tee -a "$work/$name.csv"
-    fi
-    cut -d, -f"$fields" "$work/$name.csv" > "$work/$name.hashes"
+    for flag in "${modes[@]}"; do
+        "$work/$name" "$bank" "$frames" "$workload" ${flag:+"$flag"} ${trace:+"$trace"} | tee -a "$work/$name.csv"
+    done
+    cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
 }
 swift_case() {
     if [[ $compare == yes ]]; then run_swift "v$tag" "$@" "${baseline[@]}"; fi
@@ -190,8 +227,8 @@ swift_case() {
     if [[ $compare == yes ]]; then compare_versions "v$tag" current; fi
 }
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
-if [[ $gs == yes || $suite == yes ]]; then swift_case GS "$seconds"; fi
-if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes ]]; then exit 0; fi
+if [[ $live == yes || $gs == yes || $suite == yes ]]; then swift_case Instrument "$seconds"; fi
+if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes || $live == yes ]]; then exit 0; fi
 # Compile C++ drivers with Clang and link the Swift runtime with swiftc.
 link_client() {
     local output=$1 client=$2
@@ -206,30 +243,11 @@ link_client() {
     "$cxx" "${flags[@]}" "${includes[@]}" -c "$client" -o "$output.o"
     xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$output.o" "${objects[@]}" -lc++ -o "$output"
 }
-if [[ $live == yes || $suite == yes ]]; then
-    run_live() {
-        local name=$1 fields=1-6,13
-        shift
-        link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
-        echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
-        if [[ $xg == no ]]; then
-            "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
-        fi
-        if [[ $xg == yes || $suite == yes ]]; then
-            "$work/$name" "$bank" "$frames" "$seconds" --xg | tee -a "$work/$name.csv"
-        fi
-        cut -d, -f"$fields" "$work/$name.csv" > "$work/$name.hashes"
-    }
-    if [[ $compare == yes ]]; then run_live "v$tag" "${baseline[@]}"; fi
-    run_live instrument "${current[@]}"
-    if [[ $compare == yes ]]; then compare_versions "v$tag" instrument; fi
-    if [[ $suite == no ]]; then exit 0; fi
-fi
 if [[ $device == yes ]]; then
     audio=(-fobjc-arc -ISources/NeiroCore/include -ISources/NeiroAudio/include)
     xcrun clang -O3 -mmacosx-version-min=15.0 "${audio[@]}" -c Sources/NeiroAudio/Audio.m -o "$work/Audio.o"
     "$cxx" "${flags[@]}" "${audio[@]}" -c Benchmarks/LiveLatency.mm -o "$work/Latency.o"
-    xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$work/Engine.o" "$work/Audio.o" "$work/Latency.o" -lc++ \
+    xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$work/current-engine/Engine.o" "$work/Audio.o" "$work/Latency.o" -lc++ \
         -framework CoreMIDI -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
     args=(--notes "$notes")
     if [[ $builtin == yes ]]; then args+=(--built-in); fi
