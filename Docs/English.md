@@ -166,6 +166,12 @@ Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
+### Comparing GM output with FluidSynth
+
+On a Mac, use `Scripts/compare-fluidsynth.sh --sine` to check the setup and `Scripts/compare-fluidsynth.sh /path/to/bank.sf2 > notes.csv` to compare 512 melodic notes and 47 drum keys. Install [FluidSynth](https://www.fluidsynth.org/) separately, with raw stereo Float32 file output. Set `FLUIDSYNTH` to the executable path if needed. The [Swift tool](../Benchmarks/GMReference.swift) runs it as a separate process and removes its temporary MIDI and PCM on exit. The library and apps have no dependency on it.
+
+At 48 kHz both engines render the same 800 ms notes with effect returns muted. `delta_db` is the NeiroKit RMS level minus the reference level after a sine calibration. Silence and missing presets are counted separately. The two frame offsets use the higher of 1% of peak and 0.00005 as the threshold. These describe file playback, including the sample attack and scheduling. `envelope` compares consecutive 10 ms levels by cosine similarity. [Differences in SoundFont interpretation](https://github.com/FluidSynth/fluidsynth/blob/v2.6.4/doc/wiki/SoundFont.md) such as the default velocity filter affect the results.
+
 ## MIDI profiles and mappings
 
 The default `automatic` profile follows GM, GS and XG mode messages. A GS Reset selects the preferred GS model, defaulting to `sc88Pro`. Use `sc55` for original SC-55 substitution behavior. The later `sc55Map`, `sc88` and `sc88Pro` profiles keep the previous tone for undefined requests. In later GS maps, CC32 selects the part default (0) or one of these three maps (1, 2, 3). In XG, CC0 selects a melodic voice (0), sound effect (64), effects kit (126) or drum kit (127). CC32 selects melodic variations.

@@ -59,6 +59,9 @@ xcrun swiftc -O -whole-module-optimization -target "$target" -swift-version 6 \
 # Independently link external C++ and Objective-C++ clients against the
 # production engine, without any allocation failure hooks.
 Scripts/compile-engine.sh "$work/Engine.o"
+# Keep the optional external comparator buildable without installing FluidSynth.
+xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -ISources/NeiroCore/include \
+    "$work/Engine.o" Sources/NeiroTestSupport/TestSoundFont.swift Benchmarks/GMReference.swift -o "$work/compare"
 flags=(-std=c++17 -O2 -mmacosx-version-min=15.0 -Wall -Wextra -Wpedantic -ISources/NeiroCore/include)
 xcrun clang++ "${flags[@]}" -c Tests/NeiroCoreChecks/LiveChecks.cpp -o "$work/LiveChecks.o"
 xcrun swiftc -target "$target" "$work/Engine.o" "$work/LiveChecks.o" -lc++ -o "$work/LiveChecks"
