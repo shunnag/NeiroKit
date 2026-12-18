@@ -12,9 +12,11 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
+       Scripts/benchmark.sh --suite [--bank FILE] [--frames N] [--seconds N] [--notes N] [--compare] [--all-presets]
        Scripts/benchmark.sh --metal
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
+--suite runs all offline audio cases with one engine build per version.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
 --note-on times just the callback receiving one or more piano notes, with
@@ -37,10 +39,11 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no trialCount=no duration=no
+offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
+        --suite) offline=yes; suite=yes ;;
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --note-on) offline=yes; attack=yes ;;
@@ -64,7 +67,8 @@ while (($#)); do
     shift
 done
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
-      $trialCount == yes && $device == no && $attack == no ||
+      $trialCount == yes && $device == no && $attack == no && $suite == no ||
+      $suite == yes && ( $live == yes || $gs == yes || $attack == yes ) ||
       $attack == yes && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
       $live == yes && $sweep == yes ||
       $timing == yes && ( $live != yes || $compare == yes ) ||
@@ -101,33 +105,30 @@ fi
 [[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
-compile_baseline() {
-    local dest="$work/baseline"
-    mkdir "$dest"
-    "$work/Scripts/compile-engine.sh" "$dest/Engine.o"
-}
+if [[ $compare == yes ]]; then
+    mkdir "$work/baseline"
+    "$work/Scripts/compile-engine.sh" "$work/baseline/Engine.o"
+    baseline=(-I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o)
+fi
 Scripts/compile-engine.sh "$work/Engine.o"
 current=(-ISources/NeiroCore/include "$work/Engine.o")
-if [[ $attack == yes || $gs == yes ]]; then
-    benchmark=GS workload=$seconds
-    if [[ $attack == yes ]]; then benchmark=Attacks workload=$notes; fi
-    run_swift() {
-        local name=$1
-        shift
-        xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
-            "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
-        echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
-        "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
-        cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
-    }
-    if [[ $compare == yes ]]; then
-        compile_baseline
-        run_swift "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
-    fi
-    run_swift current "${current[@]}"
+run_swift() {
+    local name=$1 benchmark=$2 workload=$3
+    shift 3
+    xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
+        "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
+    echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
+    "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
+    cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+}
+swift_case() {
+    if [[ $compare == yes ]]; then run_swift "v$tag" "$@" "${baseline[@]}"; fi
+    run_swift current "$@" "${current[@]}"
     if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/current.hashes"; fi
-    exit
-fi
+}
+if [[ $attack == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
+if [[ $gs == yes || $suite == yes ]]; then swift_case GS "$seconds"; fi
+if [[ $attack == yes || $gs == yes ]]; then exit 0; fi
 # Compile C++ drivers with Clang and link the Swift runtime with swiftc.
 link_client() {
     local output=$1 client=$2
@@ -142,25 +143,25 @@ link_client() {
     "$cxx" "${flags[@]}" "${includes[@]}" -c "$client" -o "$output.o"
     xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$output.o" "${objects[@]}" -lc++ -o "$output"
 }
-if [[ $live == yes ]]; then
+if [[ $live == yes || $suite == yes ]]; then
     run_live() {
-        local name=$1
+        local name=$1 fields=1-6,13
         shift
         link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
         echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
-        local args=("$bank" "$frames" "$seconds") fields=1-6,13
-        if [[ $xg == yes ]]; then args+=(--xg); fi
-        "$work/$name" "${args[@]}" | tee "$work/$name.csv"
         if [[ $timing == yes ]]; then fields=1-6; fi
+        if [[ $xg == no ]]; then
+            "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
+        fi
+        if [[ $xg == yes || $suite == yes ]]; then
+            "$work/$name" "$bank" "$frames" "$seconds" --xg | tee -a "$work/$name.csv"
+        fi
         cut -d, -f"$fields" "$work/$name.csv" > "$work/$name.hashes"
     }
-    if [[ $compare == yes ]]; then
-        compile_baseline
-        run_live "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
-    fi
+    if [[ $compare == yes ]]; then run_live "v$tag" "${baseline[@]}"; fi
     run_live instrument "${current[@]}"
     if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/instrument.hashes"; fi
-    exit
+    if [[ $suite == no ]]; then exit 0; fi
 fi
 if [[ $device == yes ]]; then
     audio=(-fobjc-arc -ISources/NeiroCore/include -ISources/NeiroAudio/include)
@@ -189,8 +190,7 @@ run_render() {
     fi
 }
 if [[ $compare == yes ]]; then
-    compile_baseline
-    run_render "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+    run_render "v$tag" "${baseline[@]}"
 fi
 run_render mapped "${current[@]}"
 run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
@@ -205,7 +205,7 @@ run_controllers() {
     cut -d, -f1,2,8,9 "$work/$name.csv" > "$work/$name.hashes"
 }
 if [[ $compare == yes ]]; then
-    run_controllers "controllers-v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+    run_controllers "controllers-v$tag" "${baseline[@]}"
 fi
 run_controllers controllers "${current[@]}"
 if [[ $compare == yes ]]; then
