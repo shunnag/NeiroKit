@@ -29,6 +29,7 @@ private extension MIDIToneKind {
         case .drum: "ドラム"
         case .sfx: "効果音"
         case .sfxKit: "効果音キット"
+        case .vl: "VL-XG"
         @unknown default: rawValue
         }
     }
@@ -227,6 +228,7 @@ private struct RuleEditor: View {
     private var fixedKit: Bool { map == .mt32 && kind == .drum }
     private var result: MIDIMapping? {
         guard let pc = UInt8(fixedKit ? "0" : program), pc < 128, let b = UInt8(hasBank ? variation : "0"), b < 128,
+              kind != .vl || b <= 3 || (112...119).contains(b),
               mute || selected != nil else { return nil }
         let patch = selected.map { bank.presets[$0] }
         return MIDIMapping(map: map, kind: kind, variation: b, program: pc,
@@ -241,7 +243,7 @@ private struct RuleEditor: View {
                     ForEach(MIDIProfile.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .onChange(of: map) { _, value in
-                    if !value.isXG && (kind == .sfx || kind == .sfxKit) { kind = .melodic }
+                    if !value.isXG && kind != .melodic && kind != .drum { kind = .melodic }
                 }
                 Picker("種類", selection: $kind) {
                     ForEach(MIDIToneKind.allCases, id: \.self) { type in
@@ -254,7 +256,7 @@ private struct RuleEditor: View {
                 TextField("0", text: hasBank ? $variation : .constant("0")).frame(width: 44).disabled(!hasBank)
                 Text("PC")
                 TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)
-                Text("0〜127、10 進数").foregroundStyle(.secondary)
+                Text(kind == .vl ? "CC32 は 0〜3 または 112〜119" : "0〜127、10 進数").foregroundStyle(.secondary)
                 Spacer()
                 Toggle("無音にする", isOn: $mute)
             }

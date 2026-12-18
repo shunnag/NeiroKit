@@ -18,6 +18,11 @@ enum Profile {
 enum Kind {
     static let melodic = Int(NEIRO_MELODIC.rawValue), drum = Int(NEIRO_DRUM.rawValue)
     static let sfx = Int(NEIRO_SFX.rawValue), sfxKit = Int(NEIRO_SFX_KIT.rawValue)
+    static let vl = Int(NEIRO_VL.rawValue)
+
+    static func vlAddress(_ msb: Int, _ lsb: Int) -> Bool {
+        msb == 33 ? lsb <= 3 : (msb == 81 || msb == 97) && (112...119).contains(lsb)
+    }
 }
 
 enum Resolution {
@@ -107,7 +112,7 @@ private struct Rule {
     let preset: Tone?
 
     static func key(_ map: Int, _ kind: Int, _ variation: Int, _ pc: Int) -> Int {
-        (map << 16) | (kind << 14) | (variation << 7) | pc
+        (map << 17) | (kind << 14) | (variation << 7) | pc
     }
 }
 
@@ -138,8 +143,9 @@ struct ToneMap {
         for i in 0..<count {
             let r = source![i]
             let map = Int(r.map), kind = Int(r.kind), variation = Int(r.variation), pc = Int(r.program)
-            guard map <= Profile.last, kind <= Kind.sfxKit, variation <= 127, pc <= 127, r.silent <= 1,
+            guard map <= Profile.last, kind <= Kind.vl, variation <= 127, pc <= 127, r.silent <= 1,
                   kind < Kind.sfx || Profile.isXG(map),
+                  kind != Kind.vl || variation <= 3 || (112...119).contains(variation),
                   map != Profile.mt32 || (variation == 0 && (kind != Kind.drum || pc == 0)),
                   variation == 0 || (kind != Kind.drum && kind != Kind.sfxKit && map != Profile.gm) else {
                 throw Failure(NEIRO_ERROR_RULE, "Invalid MIDI mapping address", rule: i)
@@ -264,6 +270,17 @@ struct ToneMap {
     private func xg(_ r: Request, _ previousLSB: Int) -> Choice {
         let pc = r.program
         var b = r.lsb
+        if r.kind == Kind.vl {
+            // MSB 97 permits a basic XG voice if the VL board is absent.
+            // 81 deliberately suppresses substitution. Keep these requests
+            // out of the melodic LSB history and the MSB 64 SFX namespace.
+            if let p = bank.find((r.msb << 7) | b, pc) { return Choice(p, Resolution.exact, b) }
+            if r.msb != 97 { return .silent(Reason.missing) }
+            let base = Request(map: r.map, kind: Kind.melodic, program: pc)
+            if let rule = lookup(base, 0) { return Choice(rule.preset, Resolution.rule, 0, Reason.missing) }
+            guard let p = bank.find(0, pc) else { return .silent(Reason.missing) }
+            return Choice(p, Resolution.fallback, 0, Reason.missing)
+        }
         let lite = Profile.isLite(r.map)
         if lite && r.kind != Kind.melodic {
             if r.kind == Kind.sfx && b != 0 { return .silent(Reason.bank) }

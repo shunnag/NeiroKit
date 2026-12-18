@@ -22,6 +22,8 @@ public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
 /// Melodic variation and percussion programs occupy separate namespaces.
 public enum MIDIToneKind: String, CaseIterable, Codable, Sendable {
     case melodic, drum, sfx, sfxKit
+    /// VL-XG (CC32 112...119) or board (0...3) mapped to an SF2 preset.
+    case vl
 }
 
 /// How the last request was resolved, independent of the PCM that it produces.
@@ -123,9 +125,10 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         var seen = Set<UInt32>()
         for (i, rule) in mappings.enumerated() {
             let isKit = rule.kind == .drum || rule.kind == .sfxKit
-            let isEffect = rule.kind == .sfx || rule.kind == .sfxKit
+            let needsXG = rule.kind == .sfx || rule.kind == .sfxKit || rule.kind == .vl
             guard rule.variation < 128, rule.program < 128,
-                  !isEffect || rule.map.isXG,
+                  !needsXG || rule.map.isXG,
+                  rule.kind != .vl || rule.variation <= 3 || (112...119).contains(rule.variation),
                   !(isKit || rule.map == .gm || rule.map == .mt32) || rule.variation == 0,
                   !(rule.map == .mt32 && isKit) || rule.program == 0 else {
                 throw NeiroError.invalidMapping("Invalid MIDI address in rule \(i + 1).")

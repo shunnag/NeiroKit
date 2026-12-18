@@ -76,7 +76,10 @@ enum NeiroProfile {
     NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9
 };
 enum NeiroToneKind {
-    NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT
+    NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT,
+    /* XG VL addresses only. MSB 97 permits a basic melodic substitute.
+     * MSB 81 or 33 requires an explicit preset. No physical modeling. */
+    NEIRO_VL = 4
 };
 enum NeiroResolution {
     NEIRO_EXACT, NEIRO_RULE, NEIRO_ALIAS, NEIRO_FALLBACK, NEIRO_RETAINED, NEIRO_SILENT, NEIRO_DIRECT

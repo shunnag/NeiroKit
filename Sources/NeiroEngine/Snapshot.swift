@@ -51,6 +51,13 @@ private struct Snapshot {
         local = try storage.drums(32)
     }
 
+    static func usesVL(_ channels: UnsafeMutablePointer<Channel>) -> Bool {
+        for i in 0..<32 where channels[i].selection.kind == Kind.vl || channels[i].tone.request.kind == Kind.vl {
+            return true
+        }
+        return false
+    }
+
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
         try codec.flag(&dual)
         try codec.uint32(&serial)
@@ -77,7 +84,8 @@ private struct Snapshot {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
             } else {
-                try codec.require(mask != 0 || (Profile.isLite(profile) && !dual))
+                try codec.require(mask != 0 || (!dual && (Profile.isLite(profile) ||
+                    (profile == Profile.xg && Snapshot.usesVL(channels)))))
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         }
@@ -185,7 +193,10 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let module = Instrument(handle).pointee.modules
     if module[0].effects.eq.settings != EQSettings() { return SnapshotCodec.bytes(SnapshotCodec.equalizer) }
-    if Profile.isLite(module[0].profile) { return SnapshotCodec.extendedSize }
+    if Profile.isLite(module[0].profile) ||
+        (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {
+        return SnapshotCodec.extendedSize
+    }
     return module[0].effects.insertion.settings == GSInsertionSettings()
         ? SnapshotCodec.legacySize : SnapshotCodec.extendedSize
 }

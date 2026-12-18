@@ -87,6 +87,7 @@ extension Synth {
             // Kits, effects and melodic variations have separate namespaces.
             kind = switch msb {
             case 0: Kind.melodic
+            case 33, 81, 97: Kind.vlAddress(msb, lsb) ? Kind.vl : Kind.sfx
             case 126: Kind.sfxKit
             case 127: Kind.drum
             default: Kind.sfx

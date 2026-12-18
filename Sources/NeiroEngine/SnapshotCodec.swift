@@ -234,7 +234,7 @@ struct SnapshotCodec {
         address.source = ToneAddress.Source(rawValue: source)!
         var r = address.request
         try byte(&r.map, 0, extended ? Profile.last : Profile.mt32)
-        try byte(&r.kind, 0, Kind.sfxKit)
+        try byte(&r.kind, 0, extended ? Kind.vl : Kind.sfxKit)
         try byte(&r.msb)
         try byte(&r.lsb)
         try byte(&r.program)
@@ -243,6 +243,7 @@ struct SnapshotCodec {
         try word(&address.program)
         try require(address.source == .direct || (address.bank == 0 && address.program == 0))
         try require(r.kind < Kind.sfx || Profile.isXG(r.map))
+        try require(r.kind != Kind.vl || Kind.vlAddress(r.msb, r.lsb))
         if address.source != .midi {
             try require(r.map == 0 && r.kind == 0 && r.msb == 0 && r.lsb == 0 &&
                         r.program == 0 && address.previousLSB == 0)
@@ -260,9 +261,12 @@ struct SnapshotCodec {
         try byte(&ch.input)
         try byte(&ch.aftertouch)
         try byte(&ch.selection.map, 0, extended ? Profile.last : Profile.mt32)
-        try byte(&ch.selection.kind, 0, Kind.sfxKit)
+        try byte(&ch.selection.kind, 0, extended ? Kind.vl : Kind.sfxKit)
         try byte(&ch.selection.msb)
         try byte(&ch.selection.lsb)
+        if ch.selection.kind == Kind.vl {
+            try require(Profile.isXG(profile) && Kind.vlAddress(Int(ch.selection.msb), Int(ch.selection.lsb)))
+        }
         try byte(&ch.selection.program, 0, 255)
         try byte(&ch.selection.resolution, 0, Int(Resolution.direct))
         try byte(&ch.selection.reason, 0, Int(Reason.drum))
