@@ -64,6 +64,13 @@ struct Variation {
         settings.dry = 1
         settings.wet = 1
         settings.damping = 1
+        if enabled {
+            var defaults = XGProgram()
+            defaults.select(value, 0)
+            for id in 1...10 where defaults.accepts(id, defaults[id]) {
+                parameter(id, defaults[id])
+            }
+        }
     }
 
     private mutating func parameter(_ id: Int, _ value: Int) {

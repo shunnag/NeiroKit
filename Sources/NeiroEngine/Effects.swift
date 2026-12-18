@@ -148,6 +148,7 @@ struct Effects {
     mutating func reset(_ profile: Int, _ dual: Bool) {
         clearShared()
         xg.restore(XGPrograms(), VariationSettings())
+        if profile == Profile.xg { xg.parameter(0x40, 5 << 7) }
         insertion.restore(GSInsertionSettings())
         eq.restore(EQSettings())
         settings = EffectSettings()

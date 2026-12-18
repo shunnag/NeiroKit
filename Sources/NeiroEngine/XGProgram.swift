@@ -12,6 +12,7 @@ struct XGProgram: Equatable {
     static var initialInsert: Self {
         var s = Self()
         s.select(0x49, 0)
+        s.values[4] = 64 // MU100 table 1-6, reset level of the dedicated block
         return s
     }
 
@@ -36,45 +37,62 @@ struct XGProgram: Equatable {
         lsb = low
         values = .zero
         if !active { return }
-        // The initial distortion block is specified in table 1-6. Neutral
-        // EQ gains and amp voicing are NeiroKit starting points.
+        // XG 1.26, pp. 27–28. Use the device defaults when a file omits
+        // individual parameters. Ignore reserved bytes in older profiles.
         switch high {
-        case 5: values = SIMD16(2500, 3750, 3400, 3750, 81, 127, 10, 0, 0, 64, 0, 0, 28, 64, 46, 64)
-        case 6: values = SIMD16(2500, 3750, 3400, 3750, 81, 10, 0, 0, 0, 64, 0, 0, 28, 64, 46, 64)
-        case 7: values = SIMD16(2500, 81, 3300, 81, 10, 1250, 1650, 64, 0, 64, 0, 0, 28, 64, 46, 64)
-        case 8: values = SIMD16(2500, 3300, 81, 2, 10, 0, 0, 0, 0, 64, 0, 0, 28, 64, 46, 64)
-        case 0x41, 0x42:
-            let tone = low == 8 ? 3 : low
-            let speeds = high == 0x41 ? SIMD4<UInt16>(6, 12, 26, 9) : SIMD4<UInt16>(10, 17, 30, 6)
-            let widths = SIMD4<UInt16>(54, 78, 46, 94)
-            let delays = SIMD4<UInt16>(106, 96, 112, 99)
-            values = SIMD16(speeds[tone], widths[tone], high == 0x41 ? 77 : 64, delays[tone],
-                            0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0)
-        case 0x43:
-            values = SIMD16(low == 0 ? 6 : 15, 72, low == 1 ? 22 : 105, low == 8 ? 8 : 22,
-                            0, 28, 64, 46, 64, 64, 46, 64, 10, 124, 0, 0)
-        case 0x44: values = SIMD16(12, 70, 106, 0, 0, 28, 64, 46, 64, 64, 46, 64, 10, 0, 0, 0)
+        case 5: values = SIMD16(3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32, 0, 0, 28, 64, 46, 64)
+        case 6: values = SIMD16(2500, 3750, 3752, 3750, 87, 10, 0, 0, 0, 32, 0, 0, 28, 64, 46, 64)
+        case 7: values = SIMD16(1700, 80, 1780, 80, 10, 1700, 1780, 0, 0, 40, 0, 0, 28, 64, 46, 64)
+        case 8: values = SIMD16(1700, 1750, 111, 1, 10, 0, 0, 0, 0, 32, 0, 0, 28, 64, 46, 64)
+        case 0x41...0x43:
+            let index = low == 8 ? 3 : low
+            let motion: SIMD4<UInt16>
+            switch (high, index) {
+            case (0x41, 0): motion = .init(6, 54, 77, 106)
+            case (0x41, 1): motion = .init(8, 63, 64, 30)
+            case (0x41, 2): motion = .init(4, 44, 64, 110)
+            case (0x41, _): motion = .init(9, 32, 69, 104)
+            case (0x42, 0): motion = .init(12, 32, 64, 0)
+            case (0x42, 1): motion = .init(28, 18, 90, 2)
+            case (0x42, 2): motion = .init(4, 63, 44, 2)
+            case (0x42, _): motion = .init(8, 29, 64, 0)
+            case (0x43, 0): motion = .init(14, 14, 104, 2)
+            case (0x43, 1): motion = .init(32, 17, 26, 2)
+            default: motion = .init(4, 109, 109, 2)
+            }
+            let chorus = high == 0x41, celeste = high == 0x42, flange = high == 0x43
+            let dark = index == 1 && !flange
+            let highGain = chorus ? SIMD4<UInt16>(64, 58, 66, 64)
+                : (celeste ? SIMD4<UInt16>(64, 60, 68, 66) : SIMD4<UInt16>(64, 60, 64, 64))
+            let mix: UInt16 = chorus ? 64 : (celeste ? (dark ? 84 : 127) : (index == 3 ? 127 : 96))
+            let hz: UInt16 = dark ? 42 : (celeste && index == 3 ? 51 : 46)
+            values = SIMD16(motion.x, motion.y, motion.z, motion.w, 0, 28, dark ? 62 : 64, hz,
+                            highGain[index], mix, chorus ? 46 : 40, celeste ? 68 : 64, 10,
+                            flange ? 4 : 0, index == 3 && !flange ? 1 : 0, 0)
+        case 0x44: values = SIMD16(12, 25, 16, 0, 0, 28, 64, 46, 64, 127, 46, 64, 10, 0, 0, 0)
         case 0x57: values = SIMD16(72, 30, 40, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0)
         case 0x58: values = SIMD16(106, 1, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0)
-        case 0x45: values = SIMD16(76, 84, 0, 0, 0, 20, 64, 46, 64, 127, 34, 64, 10, 0, 0, 0)
-        case 0x46: values = SIMD16(80, 84, 0, 0, 0, 20, 64, 46, 64, 0, 34, 64, 10, 64, 0, 0)
-        case 0x47: values = SIMD16(20, 100, 0, 0, 0, 20, 64, 46, 64, 0, 34, 64, 10, 0, 0, 0)
-        case 0x48: values = SIMD16(10, 80, 56, 92, 0, 20, 64, 46, 64, 64, 6, 0, low == 8 ? 100 : 0, 0, 0, 0)
-        case 0x4e: values = SIMD16(28, 76, 54, 30, 0, 20, 64, 46, 64, 127, 0, 0, 0, 0, 0, 0)
-        case 0x49, 0x4a:
-            values = SIMD16(40, 20, 72, 53, 64, 0, 43, 74, 10, 127, high == 0x49 ? 120 : 16, 0, 0, 0, 0, 0)
+        case 0x45: values = SIMD16(81, 35, 0, 0, 0, 24, 60, 45, 54, 127, 33, 52, 30, 0, 0, 0)
+        case 0x46: values = SIMD16(83, 56, 0, 0, 0, 28, 64, 46, 64, 0, 40, 64, 10, 64, 0, 0)
+        case 0x47: values = SIMD16(76, 80, 32, 5, 0, 28, 64, 46, 64, 0, 40, 64, 10, 0, 0, 0)
+        case 0x48: values = SIMD16(8, 111, 74, low == 8 ? 108 : 104, 0, 28, 64, 46, 64, 64,
+                                   low == 8 ? 5 : 6, low == 0 ? 1 : 0, low == 8 ? 4 : 0, 0, 0, 0)
+        case 0x4e: values = SIMD16(70, 56, 39, 25, 0, 28, 66, 46, 64, 127, 0, 0, 0, 0, 0, 0)
+        case 0x4a: values = SIMD16(29, 24, 68, 45, 55, 0, 41, 72, 10, 127, 104, 0, 0, 0, 0, 0)
+        case 0x49:
+            values = SIMD16(40, 20, 72, 53, 48, 0, 43, 74, 10, 127, 120, 0, 0, 0, 0, 0)
             if low == 1 { values[11] = 4; values[12] = 9; values[13] = 109; values[14] = 3 }
         case 0x4b:
-            values = SIMD16(40, 1, 53, 64, 0, 0, 0, 0, 0, 127, 64, 0, 0, 0, 0, 0)
+            values = SIMD16(39, 1, 48, 55, 0, 0, 0, 0, 0, 127, 112, 0, 0, 0, 0, 0)
         case 0x4c:
-            values = SIMD16(64, 34, 64, 10, 64, 20, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            values = SIMD16(70, 34, 60, 10, 70, 28, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x4d:
-            values = SIMD16(20, 64, 46, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        case 0x50: values = SIMD16(64, 0, 71, 57, 64, 0, 0, 0, 0, 64, 1, 100, 127, 100, 0, 0)
-        case 0x51: values = SIMD16(44, 44, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        case 0x53: values = SIMD16(4, 9, 109, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        case 0x54: values = SIMD16(0, 9, 67, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        case 0x55: values = SIMD16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 13, 0, 0, 0, 0)
+            values = SIMD16(28, 70, 46, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x50: values = SIMD16(64, 0, 74, 54, 64, 0, 0, 0, 0, 64, 1, 127, 127, 127, 0, 0)
+        case 0x51: values = SIMD16(44, 30, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x53: values = SIMD16(6, 2, 100, 4, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x54: values = SIMD16(0, 11, 82, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        case 0x55: values = SIMD16(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 25, 0, 0, 0, 0)
         default: break
         }
     }

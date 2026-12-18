@@ -40,12 +40,13 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
     let original = play([])
     #expect(peak(original) > 0.1 && peak(original, channel: 1) == 0)
     for i in 0...2 {
-        let mono = effect(i, 0x4c)
+        // Neutralize the tone contour to isolate the input-mode switch.
+        let mono = effect(i, 0x4c) + edit(i, 1, 64) + edit(i, 3, 64) + edit(i, 5, 64)
         let centered = play(mono)
         #expect(abs(peak(centered) * 2 - peak(original)) < 1e-6)
         #expect(peak(centered) == peak(centered, channel: 1))
         #expect(play(mono + edit(i, 15, 1)).elementsEqual(original))
-        let stereo = effect(i, 0x4d) + edit(i, 1, 40)
+        let stereo = effect(i, 0x4d) + edit(i, 1, 40) + edit(i, 4, 64)
         let boosted = play(stereo + edit(i, 2, 76))
         let cut = play(stereo + edit(i, 2, 52))
         #expect(peak(boosted) > 3 * peak(original))
@@ -293,8 +294,11 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
     let s = try burst()
     for slot in 0...2 {
         for type: UInt8 in [0x41, 0x42, 0x43, 0x44] {
-            let setup = Wire.xgOn + effect(slot, type) + edit(slot, 2, 0)
+            var setup = Wire.xgOn + effect(slot, type) + edit(slot, 2, 0)
                 + edit(slot, type == 0x44 ? 3 : 4, 100)
+            // Celeste has a 4 dB mid boost before the dry/wet split.
+            // Its IIR tail is independent of the delayed signal.
+            if type == 0x42 && slot == 2 { setup += edit(slot, 12, 64) }
             s.send(setup + edit(slot, 10, 127) + tone)
             #expect(peak(s.render(frames: 440)) == 0)
             #expect(peak(s.render(frames: 120)) > 0.01)
@@ -338,4 +342,22 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
     _ = s.render(frames: 4000)
     let output = s.render(frames: 22000)
     #expect(frequency(output) > 448 && frequency(Array(output.dropFirst())) < 432)
+}
+
+@Test func xgEffectDefaultsMatchExplicitParameterMessages() throws {
+    let s = try Fixture.synth()
+    let choices: [(UInt8, [Int])] = [
+        (5, [3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32]),
+        (6, [2500, 3750, 3752, 3750, 87, 10, 0, 0, 0, 32]),
+        (7, [1700, 80, 1780, 80, 10, 1700, 1780, 0, 0, 40]),
+        (8, [1700, 1750, 111, 1, 10, 0, 0, 0, 0, 32]),
+        (0x4c, [70, 34, 60, 10, 70, 28, 46])
+    ]
+    for (type, defaults) in choices {
+        let setup = Wire.xgOn + effect(2, type)
+        s.send(setup)
+        let before = try s.snapshot()
+        for (i, value) in defaults.enumerated() { s.send(edit(2, i + 1, value)) }
+        #expect(try s.snapshot() == before)
+    }
 }
