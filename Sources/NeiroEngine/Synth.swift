@@ -110,6 +110,14 @@ struct Synth: BitwiseCopyable {
         voices.trim()
     }
 
+    // Even with no active voice or tail, the next note must meet the
+    // same modulation phase after a silent gap on every mix destination.
+    private mutating func skipSilence(_ frames: Int) {
+        modules[0].effects.insertion.advance(frames)
+        if modules[0].effects.xg.active { modules[0].effects.xg.skip(frames) }
+        modules[0].effects.system.skip(frames)
+    }
+
     // All destinations use the same voice, effects and timing path. Stride
     // is one for separate channels and two for interleaved samples.
     mutating func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
@@ -125,9 +133,7 @@ struct Synth: BitwiseCopyable {
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
             if silent {
-                modules[0].effects.insertion.advance(frames - offset)
-                if applyXG { modules[0].effects.xg.skip(frames - offset) }
-                modules[0].effects.system.skip(frames - offset)
+                skipSilence(frames - offset)
                 if !add {
                     outL.update(repeating: 0, count: (frames - offset) * stride)
                     if stride == 1 { outR.update(repeating: 0, count: frames - offset) }
@@ -203,7 +209,11 @@ struct Synth: BitwiseCopyable {
     mutating func mix(_ pcm: UnsafeMutablePointer<Int32>, _ frames: Int) {
         var offset = 0
         while offset < frames {
-            if silent { skipping = false; return }
+            if silent {
+                skipping = false
+                skipSilence(frames - offset)
+                return
+            }
             let count = min(Mix.blockSize, frames - offset)
             render(integerMix, integerMix + 1, count, stride: 2, add: false)
             // Keep every bit of the existing Int32 mix until saturation.

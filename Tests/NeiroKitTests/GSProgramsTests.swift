@@ -556,3 +556,22 @@ private let gsTypes: [Int] = {
         #expect(muted.allSatisfy { $0 == 0 }, "muted type \(type)")
     }
 }
+
+@Test func gsInsertIntegerMixerAdvancesModulationDuringSilence() throws {
+    let s = try instrument()
+    let fx = patch(0x125, edits: [(3,1),(4,99),(5,127)])
+    s.send(fx)
+    var others = [Int32](repeating: 0x12345678, count: 10000)
+    others.withUnsafeMutableBufferPointer { s.mix(into: $0) }
+    #expect(others.allSatisfy { $0 == 0x12345678 })
+    s.send(note)
+    var pcm = [Int32](repeating: 0, count: 12000)
+    pcm.withUnsafeMutableBufferPointer { s.mix(into: $0) }
+    s.reset()
+    s.send(fx)
+    _ = s.render(frames: 5000)
+    s.send(note)
+    let expected = s.render(frames: 6000)
+    #expect(peak(expected) > 0)
+    #expect(pcm.elementsEqual(expected.map { Int32(($0 * 32768).rounded()) }))
+}
