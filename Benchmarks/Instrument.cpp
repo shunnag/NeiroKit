@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <initializer_list>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -49,6 +50,8 @@ struct Part {
     const char *name;
     unsigned keys;
     bool controls = false, effects = false;
+    int room = -1, chorus = -1;
+    bool chain = false, pressure = true;
 };
 
 struct Timeline {
@@ -71,6 +74,8 @@ struct Timeline {
             event(0, 0xb0, 91, 64);
             event(0, 0xb0, 93, 40);
         }
+        if (part.room >= 0) event(0, 0xb0, 91, uint8_t(part.room));
+        if (part.chorus >= 0) event(0, 0xb0, 93, uint8_t(part.chorus));
         if (part.keys) {
             const unsigned beat = part.keys == 8 ? rate / 3 : rate;
             for (unsigned start = 0, n = 0; start < total; start += beat, ++n) {
@@ -86,7 +91,7 @@ struct Timeline {
             for (unsigned i = 0, t = 0; t < total; ++i, t += rate / 200) {
                 event(t, 0xe0, i % 128, 60 + i % 8);
                 event(t, 0xb0, 1, i % 80);
-                event(t, 0xd0, i % 112, 0);
+                if (part.pressure) event(t, 0xd0, i % 112, 0);
                 event(t + 9, 0xb0, 11, 64 + i % 64);
             }
         }
@@ -118,6 +123,28 @@ void measure(NeiroLive *live, Part part, unsigned rate, unsigned frames, unsigne
     };
     auto reset = [&] {
         neiro_live_panic(live);
+        auto parameter = [&](std::initializer_list<uint8_t> body) {
+            std::vector<uint8_t> msg{0xf0, 0x43, 0x10, 0x4c};
+            msg.insert(msg.end(), body);
+            msg.push_back(0xf7);
+            check(neiro_live_send_sysex(live, 0, msg.data(), msg.size(), 0), "XG setup failed");
+        };
+        // A SoundFont zone can specify a send even with CC91 or CC93
+        // at zero. Switch off that return to isolate each dry reference.
+        if (part.room == 0) parameter({2, 1, 0, 0, 0});
+        if (part.chorus == 0) parameter({2, 1, 0x20, 0, 0});
+        if (part.chain) {
+            // Set up compressor, drive, Variation auto-pan and both
+            // system returns outside the timing window. Measure playing
+            // through the chain, including the timestamped controllers.
+            parameter({3, 0, 0, 0x53, 0});
+            parameter({3, 0, 12, 0});
+            parameter({3, 1, 0, 0x4a, 0});
+            parameter({3, 1, 12, 0});
+            parameter({2, 1, 0x40, 0x47, 0});
+            parameter({2, 1, 0x5b, 0});
+            parameter({2, 1, 0x2e, 48});
+        }
         neiro_live_render_planar(live, l.data(), r.data(), frames, 0);
     };
     // The first pass samples elapsed time, with PCM validation outside
@@ -160,7 +187,8 @@ void measure(NeiroLive *live, Part part, unsigned rate, unsigned frames, unsigne
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    const bool xg = argc == 5 && !std::strcmp(argv[4], "--xg");
+    if (argc != 4 && !xg) return 2;
     unsigned frames = std::atoi(argv[2]), seconds = std::atoi(argv[3]);
     if (!frames || frames > 4096 || !seconds || seconds > 60) return 2;
     NeiroErrorInfo info{};
@@ -174,11 +202,25 @@ int main(int argc, char **argv) {
     for (unsigned rate : {48000, 96000}) {
         auto *synth = neiro_synth_create_ex(prepared, rate, 64, &info);
         check(synth, info.message);
-        auto *live = neiro_live_create_ex(synth, &piano, NEIRO_LIVE_TRIM_DEFAULT_DELAY, &info);
+        if (xg) check(neiro_synth_configure(synth, NEIRO_XG, 0, nullptr, 0), "XG setup unavailable");
+        auto *live = neiro_live_create_ex(synth, xg ? nullptr : &piano, NEIRO_LIVE_TRIM_DEFAULT_DELAY, &info);
         check(live, info.message);
         constexpr Part cases[] = {{"idle", 0}, {"single", 1}, {"pedal", 8}, {"expression", 8, true},
                                   {"effects", 8, true, true}, {"chord", 64}};
-        for (auto part : cases) measure(live, part, rate, frames, seconds);
+        constexpr Part xgCases[] = {
+            {"xg-idle", 0}, {"xg-dry", 1, false, false, 0, 0}, {"xg-single", 1},
+            // The default XG pressure depth is now zero. Isolate it
+            // from the cross-version dry pedal and wheel comparison.
+            {"xg-pedal", 8, true, false, 0, 0, false, false},
+            {"xg-pressure", 8, true, false, 0, 0}, {"xg-room", 8, true, false, 64, 0},
+            {"xg-chorus", 8, true, false, 0, 40}, {"xg-both", 8, true, true},
+            {"xg-chain", 8, true, true, -1, -1, true}, {"xg-chord", 64, false, true}
+        };
+        if (xg) {
+            for (auto part : xgCases) measure(live, part, rate, frames, seconds);
+        } else {
+            for (auto part : cases) measure(live, part, rate, frames, seconds);
+        }
         neiro_live_free(live);
     }
     neiro_bank_free(prepared);

@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
-       Scripts/benchmark.sh --live-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
+       Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --metal
@@ -14,6 +14,9 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
+--xg-cpu measures XG dry, system returns and a chain of five effects. With --compare
+it compares onset, event counts and dry PCM against 0.9.0. Pressure mapping and
+wet signals changed. The chain also has a different attack envelope.
 --compare verifies matching PCM against a local tag. User banks use 0.9.0.
 The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
@@ -27,7 +30,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no live=no
+offline=no hardware=no sweep=no metal=no live=no xg=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -35,6 +38,7 @@ while (($#)); do
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --seconds) offline=yes; seconds=${2:?Missing duration}; shift ;;
         --live-cpu) offline=yes; live=yes ;;
+        --xg-cpu) offline=yes; live=yes; xg=yes ;;
         --compare) offline=yes; compare=yes ;;
         --all-presets) offline=yes; sweep=yes ;;
         --device) device=yes ;;
@@ -76,7 +80,7 @@ if [[ $compare == yes ]]; then
     # Older releases use a different level for SF2 generator 48. The
     # generated bank has none, so its historical CPU comparison still works.
     sources=(Sources/NeiroCore)
-    if [[ -n $bank ]]; then
+    if [[ -n $bank || $xg == yes ]]; then
         tag=$bankTag
         sources+=(Sources/NeiroEngine Scripts/compile-engine.sh)
     fi
@@ -123,8 +127,18 @@ if [[ $live == yes ]]; then
         shift
         link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
         echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
-        "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
-        cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+        if [[ $xg == yes ]]; then
+            "$work/$name" "$bank" "$frames" "$seconds" --xg | tee "$work/$name.csv"
+            # Check all event counts and note onsets except for the
+            # drive/compression attack. Compare PCM for the unmodified
+            # dry routes only. Pressure used to add unintended vibrato.
+            awk -F, 'BEGIN {OFS=","} {
+                print $1,$2,$3,$4,$5,($3=="xg-chain" ? "-" : $6),($3 ~ /^xg-(idle|dry|pedal)$/ ? $13 : "-")
+            }' "$work/$name.csv" > "$work/$name.hashes"
+        else
+            "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
+            cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+        fi
     }
     if [[ $compare == yes ]]; then
         compile_baseline
