@@ -35,6 +35,19 @@ NeiroSynth *open_synth(int fd, NeiroErrorInfo *info) {
 }
 ```
 
+## GM の収録範囲を調べる
+
+`SoundFont.generalMIDICoverage` は SF2 のバンク 0 の PC 0〜127 と、バンク 128 の PC 0 のキー 35〜81 を調べます。NeiroPlayer の MIDI 音色設定でも件数を確認できます。SF2 に少なくとも1つの有効な Note On の範囲があるかを調べるため、波形が無音か、音色名が正しいかは判定しません。マッピングや代替音の適用前の値です。
+
+```swift
+let coverage = bank.generalMIDICoverage
+print(coverage.missingPrograms, coverage.missingPercussionKeys)
+let standardKit = SoundFontAddress(bank: 128, program: 0)
+let hasSnare = bank.hasRegion(at: standardKit, key: 38, velocity: 100)
+```
+
+`hasRegion` は `key` または `velocity` を省略しても使えます。C では `neiro_bank_has_region(bank, 128, 0, 38, 100)` を使います。省略する引数には -1 を渡します。キーは 0〜127、ベロシティは 1〜127 が有効です。発音前の読み込み時に検査してください。事前展開した音源では展開した範囲のみを対象にします。
+
 ## エラーを翻訳する
 
 `neiro_bank_open_ex`、`neiro_bank_open_fd`、`neiro_bank_open_memory`、`neiro_synth_create_ex`、`neiro_synth_configure_ex` は末尾の引数に `NeiroErrorInfo *` または `NULL` を受け取ります。成功時も結果を更新します。`message` は診断用です。表示文は安定した `code` から選べます。

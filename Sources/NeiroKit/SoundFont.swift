@@ -125,3 +125,31 @@ public final class SoundFont: @unchecked Sendable {
         neiro_bank_free(handle)
     }
 }
+
+/// Availability of General MIDI addresses in the SF2 itself. A matching
+/// region does not guarantee audible samples or correct instrument names.
+public struct GeneralMIDICoverage: Sendable, Equatable {
+    public let missingPrograms: [UInt8]
+    public let missingPercussionKeys: [UInt8]
+    public var programCount: Int { 128 - missingPrograms.count }
+    public var percussionKeyCount: Int { 47 - missingPercussionKeys.count }
+}
+
+extension SoundFont {
+    /// Tests the exact preset, ignoring MIDI mappings and fallback.
+    /// Omit key or velocity to allow any valid value. Velocity zero is
+    /// Note Off, so it never selects a region.
+    public func hasRegion(at address: SoundFontAddress, key: UInt8? = nil, velocity: UInt8? = nil) -> Bool {
+        neiro_bank_has_region(handle, address.bank, address.program,
+                              key.map(Int32.init) ?? -1, velocity.map(Int32.init) ?? -1) != 0
+    }
+
+    /// Inspect bank 0 and the standard drum kit at 128:0 before playback.
+    /// Includes regions matching at least one nonzero Note On velocity.
+    public var generalMIDICoverage: GeneralMIDICoverage {
+        let drum = SoundFontAddress(bank: 128, program: 0)
+        return GeneralMIDICoverage(
+            missingPrograms: (UInt8(0)...127).filter { !hasRegion(at: .init(bank: 0, program: UInt16($0))) },
+            missingPercussionKeys: (UInt8(35)...81).filter { !hasRegion(at: drum, key: $0) })
+    }
+}

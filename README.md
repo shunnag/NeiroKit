@@ -48,6 +48,7 @@ open .build/NeiroPlayer.app
 
 ```sh
 swift run -c release neiro inspect "/path/to/bank.sf2"
+swift run -c release neiro check-gm "/path/to/bank.sf2"
 swift run -c release neiro probe   "/path/to/bank.sf2"
 swift run -c release neiro resolve "/path/to/bank.sf2" 0 64 33 --profile xg
 swift run -c release neiro resolve "/path/to/bank.sf2" 0 0 68 --profile mt32
@@ -57,7 +58,7 @@ swift run -c release neiro make-test-bank "/path/to/new.sf2"
 swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 ```
 
-`inspect` は音色一覧を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
+`inspect` は音色一覧を表示します。`check-gm` は [GM1 の基本音色と打楽器の収録範囲](Docs/Host.md#gm-の収録範囲を調べる) と、未収録の番号を表示します。`probe` は既定の楽器で短い和音を合成し、スピーカーを使わずピークと実効値を表示します。`render` は 48 kHz、16 ビットのステレオ WAV を作成し、既存のファイルは上書きしません。
 
 `resolve` は CC0、CC32、PC の順に 0〜127 を受け取り、実際の SF2 の番号と選択理由を表示します。`probe`、`resolve`、`play`、`render` には `--profile` と `--map` を指定できます。[音色マップと欠番処理](Docs/MIDI.md) と [JSON 設定例](Examples/Mappings/Custom.json) を参照してください。
 
@@ -253,6 +254,8 @@ NEIRO_NP2_ROOT="$HOME/Github/NP2_mac" \
 NEIRO_AUDIO_TEST=1 \
 swift test -c release
 ```
+
+GM1 対応を想定した音源では `NEIRO_GM_SF2="/path/to/bank.sf2" swift test -c release --filter externalGeneralMIDISoundSet` で基本128音色と打楽器47キーをベロシティ 40・100・127 で発音させます。意図的な無音や特殊な鍵域の音色は個別に確認してください。
 
 `NEIRO_SF2` は各プリセットに代表的なキーとベロシティを送り、有限の音声が得られるか検査します。特殊な鍵域や意図的な無音のプリセットでは検査に失敗することがあります。`NEIRO_AUDIO_TEST` はアプリ側を消音して実際の出力デバイスで再生と停止を検証します。音色の主観的な評価は含みません。
 

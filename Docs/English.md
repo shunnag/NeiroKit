@@ -38,6 +38,7 @@ The command-line tool can inspect presets, synthesize a test chord without speak
 
 ```sh
 swift run -c release neiro inspect /path/to/bank.sf2
+swift run -c release neiro check-gm /path/to/bank.sf2
 swift run -c release neiro probe /path/to/bank.sf2
 swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg
 swift run -c release neiro resolve /path/to/bank.sf2 64 0 33 --profile xg
@@ -143,6 +144,8 @@ Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped
 
 The default `automatic` profile follows GM, GS and XG mode messages. A GS Reset selects the preferred GS model, defaulting to `sc88Pro`. Use `sc55` for original SC-55 substitution behavior. The later `sc55Map`, `sc88` and `sc88Pro` profiles keep the previous tone for undefined requests. In later GS maps, CC32 selects the part default (0) or one of these three maps (1, 2, 3). In XG, CC0 selects a melodic voice (0), sound effect (64), effects kit (126) or drum kit (127). CC32 selects melodic variations.
 
+Use `neiro check-gm` or `bank.generalMIDICoverage` to check 128 programs in bank 0 and keys 35–81 in 128:0. Inspect individual layers with `bank.hasRegion(at: address, key: 38, velocity: 100)` or `neiro_bank_has_region(bank, 128, 0, 38, 100)`. Omit either key or velocity in Swift, or use -1 in C, for any matching value. These checks use the raw preset ranges. They cannot verify the sounds, names or the user's mappings.
+
 [GM1](https://midi.org/general-midi-level-1) System On initializes the channels. In GM1 mode, System Off stops notes and restores the configured profile. A host configured for GM1 returns to `automatic`, and a GS dual module returns only the addressed group to GS. The host configuration is unchanged. GM1 supplies separate hi-hat (42, 44, 46) and triangle (80, 81) choke groups for MIDI-selected kits, including kits with no SF2 exclusive classes. An unsupported NRPN cancels any pending RPN selection. See the [developer guidelines](https://midi.org/general-midi-level-1-developer-guidelines). GM2 is outside this profile.
 
 For [VL-XG](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10), use a `.vl` mapping with the requested LSB or a SoundFont bank at `128 × MSB + LSB`. MSB 97, LSB 112–119 also permits the same program in bank 0. MSB 81 disallows substitution. Board banks (MSB 33, LSB 0–3) require a mapping or matching preset. XG and XGlite use sampled voices for these addresses. VL physical modeling and board-specific synthesis parameters are outside this implementation.
@@ -229,6 +232,8 @@ NEIRO_NP2_ROOT="$HOME/Github/NP2_mac" \
 NEIRO_AUDIO_TEST=1 \
 swift test -c release
 ```
+
+For a GM bank, `NEIRO_GM_SF2="/path/to/bank.sf2" swift test -c release --filter externalGeneralMIDISoundSet` also renders the 128 programs and 47 percussion keys at velocities 40, 100 and 127. Check unusual key ranges or intentionally silent layers separately.
 
 The external bank test looks for finite, nonzero PCM from each preset at several velocities. It can flag intentionally silent patches. The audio test uses a muted player node on a real output device. The NP2A test compiles the checked-out MPU-98II and mixer sources in a temporary directory. To exercise the adapter with your own bank, run `Examples/NP2A/check.sh "$HOME/Github/NP2_mac" /path/to/bank.sf2`. Pass `.build/NeiroKit.xcframework` as the third argument to test the packaged framework.
 

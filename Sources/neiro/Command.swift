@@ -8,6 +8,7 @@ struct Command {
     static let usage = """
     neiro make-test-bank <new.sf2> [--name <bank name>]
     neiro inspect <bank.sf2>
+    neiro check-gm <bank.sf2>
     neiro probe   <bank.sf2>
     neiro play    <bank.sf2> <song.mid>
     neiro render  <bank.sf2> <song.mid> <new.wav>
@@ -46,8 +47,8 @@ struct Command {
             let profile = try option("--profile")
             let channel = try option("--channel")
             guard let command = args.first, channel == nil || command == "resolve",
-                  command != "inspect" || (profile == nil && map == nil),
-                  ["inspect": 2, "probe": 2, "play": 3, "render": 4, "resolve": 5][command] == args.count else {
+                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil),
+                  ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3, "render": 4, "resolve": 5][command] == args.count else {
                 throw NeiroError.output(usage)
             }
             var config = try map.map { try MIDIConfiguration(contentsOf: URL(fileURLWithPath: $0)) } ?? MIDIConfiguration()
@@ -60,6 +61,11 @@ struct Command {
             switch command {
             case "inspect":
                 for p in bank.presets { print("\(p.bank)\t\(p.program)\t\(p.name)") }
+            case "check-gm":
+                let report = bank.generalMIDICoverage
+                print("GM addresses · \(report.programCount)/128 programs · \(report.percussionKeyCount)/47 percussion keys")
+                if !report.missingPrograms.isEmpty { print("Missing programs in bank 0 \(report.missingPrograms)") }
+                if !report.missingPercussionKeys.isEmpty { print("Missing keys in 128:0 \(report.missingPercussionKeys)") }
             case "probe":
                 try probe(bank, config)
             case "resolve":

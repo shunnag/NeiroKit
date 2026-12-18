@@ -221,3 +221,17 @@ public func bankPreset(_ handle: OpaquePointer?, _ index: Int, _ number: UnsafeM
     program?.pointee = UInt16(p.program)
     return p.name
 }
+
+@_cdecl("neiro_bank_has_region")
+public func bankHasRegion(_ handle: OpaquePointer?, _ number: UInt16, _ program: UInt16,
+                          _ key: Int32, _ velocity: Int32) -> Int32 {
+    guard let handle, (-1...127).contains(key), velocity == -1 || (1...127).contains(velocity),
+          let tone = UnsafePointer<Bank>(handle).pointee.find(Int(number), Int(program)) else { return 0 }
+    let regions = tone.pointee.regions
+    for i in regions.indices where regions[i].highVelocity > 0 {
+        if key >= 0 && (key < regions[i].lowKey || key > regions[i].highKey) { continue }
+        if velocity >= 0 && (velocity < regions[i].lowVelocity || velocity > regions[i].highVelocity) { continue }
+        return 1
+    }
+    return 0
+}

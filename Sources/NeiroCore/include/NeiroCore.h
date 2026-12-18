@@ -139,6 +139,11 @@ size_t neiro_bank_preset_count(const NeiroBank *bank);
 /* Pointers to names remain valid until neiro_bank_free. NULL for invalid index. */
 const char *neiro_bank_preset(const NeiroBank *bank, size_t index,
                               uint16_t *number, uint16_t *program);
+/* 1 if the exact SF2 preset has a layer matching this key (0..127) and
+ * Note On velocity (1..127). Pass -1 for either to match any valid value.
+ * Ignores MIDI mappings and fallback. No samples are read or played. */
+int neiro_bank_has_region(const NeiroBank *bank, uint16_t number, uint16_t program,
+                          int key, int velocity);
 
 /* Synths retain their bank. Serialize every call per synth, including queries,
  * gain changes and destruction. Independent synths can share the same bank on

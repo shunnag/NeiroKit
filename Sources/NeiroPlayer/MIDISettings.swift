@@ -43,6 +43,7 @@ private struct RuleRow: Identifiable {
 struct MIDISettings: View {
     @Environment(\.dismiss) private var dismiss
     let bank: SoundFont
+    private let coverage: GeneralMIDICoverage
     let audition: (SoundFont.Preset) -> Void
     let apply: (MIDIConfiguration) throws -> Void
     @State private var config: MIDIConfiguration
@@ -53,6 +54,7 @@ struct MIDISettings: View {
     init(bank: SoundFont, settings: MIDIConfiguration, audition: @escaping (SoundFont.Preset) -> Void,
          apply: @escaping (MIDIConfiguration) throws -> Void) {
         self.bank = bank
+        coverage = bank.generalMIDICoverage
         self.audition = audition
         self.apply = apply
         _config = State(initialValue: settings)
@@ -85,7 +87,13 @@ struct MIDISettings: View {
                  : "曲中の初期化メッセージでモードが切り替わります。自動の場合、GS Reset は SC-88Pro を選びます。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
-                Text("この音源の割り当て").font(.headline)
+                HStack {
+                    Text("この音源の割り当て").font(.headline)
+                    Spacer()
+                    Text("GM 基本音 \(coverage.programCount)/128　打楽器 \(coverage.percussionKeyCount)/47")
+                        .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        .help("手動設定や代替音を使う前の SF2 の収録範囲です。音色や音量は試聴で確認してください。")
+                }
                 Table(rows, selection: $selection) {
                     TableColumn("マップ") { row in Text(row.rule.map.title) }.width(126)
                     TableColumn("種類") { row in Text(row.rule.kind.title) }.width(90)
