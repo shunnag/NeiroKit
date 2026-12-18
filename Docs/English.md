@@ -96,6 +96,8 @@ For tests, `import NeiroTestSupport` and call `TestSoundFont.data()` or `try Tes
 
 To verify bank replacement with `neiro_bank_name`, give two banks distinct names using `TestSoundFont.data(name: "Bank A")`, `try TestSoundFont.write(to: url, name: "Bank B")` or the CLI option `--name "Bank B"`. The default is `Neiro Sine`. The [SF2 INAM field](https://www.polyphone.io/doc/files/sf_specifications_v2.04.pdf#page=17) holds up to 255 printable ASCII bytes plus one or two NULs for even length. The generator escapes other scalars as `\u{...}`, stops before exceeding the byte limit, removes trailing spaces and uses the default for an empty result.
 
+Both library products include the engine’s [privacy manifest](../Sources/NeiroEngine/PrivacyInfo.xcprivacy) as a SwiftPM resource. Each XCFramework slice contains the same manifest. The SF2 loader uses `fstat` to check file type and size for user-selected files and files in the app container. The libraries send no audio or file metadata off device. If you package the libraries yourself, check [Apple’s placement guide](https://developer.apple.com/documentation/bundleresources/adding-a-privacy-manifest-to-your-app-or-third-party-sdk).
+
 ## Swift playback
 
 ```swift

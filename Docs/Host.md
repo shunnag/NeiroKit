@@ -35,6 +35,12 @@ NeiroSynth *open_synth(int fd, NeiroErrorInfo *info) {
 }
 ```
 
+## プライバシーマニフェスト
+
+NeiroKit はユーザーが選んだファイルやアプリ内の SF2 を開くとき、`fstat` で通常ファイルかどうかとサイズを確認します。再生用ライブラリはファイルの内容やメタデータを外部へ送信しません。[Apple の利用目的の分類](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)に従い、[マニフェスト](../Sources/NeiroEngine/PrivacyInfo.xcprivacy)にユーザーがアクセスを認めたファイルの `3B52.1` とアプリのコンテナ内のファイルの `C617.1` を記載しています。
+
+0.16.0 以降の SwiftPM では両ライブラリが使う `NeiroEngine` のリソースとして、XCFramework では各プラットフォームのフレームワーク内に収録します。独自のビルド手順を使う場合は [Apple の配置方法](https://developer.apple.com/documentation/bundleresources/adding-a-privacy-manifest-to-your-app-or-third-party-sdk)を参照し、アプリのアーカイブに含まれることを確認してください。NeiroPlayer は最後に使った音源などをアプリ専用の `UserDefaults` に保存するため、アプリ側で `CA92.1` を追加しています。
+
 ## GM の収録範囲を調べる
 
 `SoundFont.generalMIDICoverage` は SF2 のバンク 0 の PC 0〜127 と、バンク 128 の PC 0 のキー 35〜81 を調べます。NeiroPlayer の MIDI 音色設定でも件数を確認できます。SF2 に少なくとも1つの有効な Note On の範囲があるかを調べるため、波形が無音か、音色名が正しいかは判定しません。マッピングや代替音の適用前の値です。

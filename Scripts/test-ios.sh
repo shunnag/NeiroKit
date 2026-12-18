@@ -54,3 +54,17 @@ print(max((p for p in phones if p[0][0] >= 18), default=((), ""))[1])
 else
     xcodebuild "${args[@]}" -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build-for-testing
 fi
+
+# Check both builds of the consuming package. Xcode may encode a plist
+# differently, so compare the contents instead of the raw bytes.
+python3 - "$root/Sources/NeiroEngine/PrivacyInfo.xcprivacy" <<'PYTHON'
+import plistlib, sys
+from pathlib import Path
+expected = plistlib.loads(Path(sys.argv[1]).read_bytes())
+for destination in ("iphoneos", "iphonesimulator"):
+    products = Path("DerivedData/Build/Products/Debug-" + destination)
+    manifests = list(products.glob("*_NeiroEngine.bundle/PrivacyInfo.xcprivacy"))
+    if not manifests or any(plistlib.loads(p.read_bytes()) != expected for p in manifests):
+        sys.exit("Missing or incorrect NeiroEngine privacy manifest for " + destination)
+    print("Checked NeiroEngine privacy manifest for " + destination)
+PYTHON

@@ -48,6 +48,7 @@ build_variant() {
     mkdir -p "$version/Headers" "$modules"
     cp "$work/core/NeiroCore.h" "$version/Headers/"
     cp LICENSE "$resources/LICENSE"
+    cp Sources/NeiroEngine/PrivacyInfo.xcprivacy "$resources/"
     cat > "$version/Modules/module.modulemap" <<'MAP'
 framework module NeiroKit {
     umbrella header "NeiroCore.h"
@@ -167,6 +168,12 @@ check_variant() {
     sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
     shift 3
     codesign --verify --strict "$search/NeiroKit.framework"
+    local manifest="$search/NeiroKit.framework/PrivacyInfo.xcprivacy"
+    if [[ $sdk_name == macosx ]]; then
+        manifest="$search/NeiroKit.framework/Versions/A/Resources/PrivacyInfo.xcprivacy"
+    fi
+    plutil -lint "$manifest"
+    cmp Sources/NeiroEngine/PrivacyInfo.xcprivacy "$manifest"
     for arch in "$@"; do
         target="$arch-apple-$triple"
         echo "Linking clients for $target"

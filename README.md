@@ -112,6 +112,8 @@ Scripts/build-xcframework.sh
 
 生成された `.build/NeiroKit.xcframework` を Xcode のターゲットに追加し、アプリ側で **Embed & Sign** を選びます。macOS（arm64・x86_64）、iOS 実機（arm64）、iOS Simulator（arm64・x86_64）の 3 種類を含みます。Swift は `import NeiroKit`、C は `#include <NeiroKit/NeiroCore.h>` で使えます。SwiftPM 版と XCFramework 版は同じターゲットに重複してリンクしないでください。
 
+SwiftPM の `NeiroKit` と `NeiroCore`、および各 XCFramework スライスに [プライバシーマニフェスト](Docs/Host.md#プライバシーマニフェスト) が含まれます。
+
 ## キーボードで演奏する
 
 出力レートが確定したら、読み込み用のスレッドで楽器を作ります。音色の波形を事前に展開するため、入力のたびに音源を読み込む必要はありません。

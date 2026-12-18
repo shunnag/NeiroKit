@@ -14,7 +14,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "NeiroCore", publicHeadersPath: "include"),
-        .target(name: "NeiroEngine", dependencies: ["NeiroCore"]),
+        .target(name: "NeiroEngine", dependencies: ["NeiroCore"],
+                resources: [.copy("PrivacyInfo.xcprivacy")]),
         .target(name: "NeiroAudio", dependencies: ["NeiroCore", "NeiroEngine"], publicHeadersPath: "include",
                 linkerSettings: [.linkedFramework("AVFAudio"), .linkedFramework("CoreMIDI")]),
         .target(name: "NeiroKit", dependencies: ["NeiroCore", "NeiroEngine", "NeiroAudio"]),
