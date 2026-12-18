@@ -7,6 +7,7 @@ struct VoicePool {
     var limit = 0, occupiedPrefix = 0
     var addedBegin = 0, addedEnd = 0
     var reserve = VoiceReserve()
+    private var population = VoicePopulation()
 
     init(_ count: Int, storage: Storage) throws {
         guard let tables = Tables.shared else { throw Failure.noMemory }
@@ -26,6 +27,7 @@ struct VoicePool {
     }
 
     mutating func trim() {
+        population.parts = 0
         occupiedPrefix = 0
         while limit > 0 && slots[limit - 1].region == nil { limit -= 1 }
     }
@@ -47,12 +49,25 @@ struct VoicePool {
         return choice
     }
 
+    @inline(never)
+    private mutating func fullSlot(_ part: Int, _ serial: UInt64) -> Int {
+        if !reserve.active {
+            population.parts = 0
+            return oldestSlot()
+        }
+        if population.parts == 0 { population.collect(slots) }
+        if population.parts == 1 << part { return oldestSlot() }
+        let i = reserve.replacement(slots, part, serial, population)
+        if i >= 0 { population.move(slots[i].channel, part) }
+        return i
+    }
+
     private mutating func allocate(_ part: Int, _ tone: Tone, _ layer: Layer, _ serial: UInt64, _ rate: Double) -> Int {
         let group = layer.pointee.gen[.exclusiveClass]
         if group == 0 {
             while occupiedPrefix < limit && slots[occupiedPrefix].region != nil { occupiedPrefix += 1 }
             if occupiedPrefix < slots.count { return occupiedPrefix }
-            return reserve.active ? reserve.replacement(slots, part, serial) : oldestSlot()
+            return fullSlot(part, serial)
         }
         var candidate = -1
         for i in slots.indices {
@@ -70,8 +85,9 @@ struct VoicePool {
                 candidate = i
             }
         }
-        if candidate >= 0 && slots[candidate].region != nil && reserve.active {
-            return reserve.replacement(slots, part, serial)
+        if candidate >= 0 && slots[candidate].region != nil {
+            if reserve.active { return fullSlot(part, serial) }
+            population.parts = 0
         }
         return candidate
     }

@@ -2,14 +2,18 @@
 import Darwin
 
 struct Voice {
+    // Keep the fields inspected while choosing a slot close together.
     var region: Layer?
+    var note: UInt64 = 0
+    var channel = 0, key = 0
+    var volume = Envelope()
     var preset: Tone?
     // The receiving kit can differ from the SF2 preset used by this layer.
     // MIDI drum edits use the former, SF2 exclusive classes the latter.
     var drumPreset: Tone?
     var percussion: Bool { drumPreset != nil }
-    var note: UInt64 = 0, age: UInt64 = 0
-    var channel = 0, key = 0, pitchKey = 0, velocity = 0
+    var age: UInt64 = 0
+    var pitchKey = 0, velocity = 0
     var pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false
     // Set at a control tick. Merely entering sustain between two ticks
     // does not mean the final value has reached the filter yet.
@@ -33,7 +37,7 @@ struct Voice {
     var cutoff: Float = 0, q: Float = 0, filterLFO: Float = 0, filterEnv: Float = 0
     var controlCutoff: Float = 0, controlMod: Float = 0
     var pitchEnv: Float = 0, pitchVibrato: Float = 0, pitchLFO: Float = 0, volumeLFO: Float = 0
-    var volume = Envelope(), modulation = Envelope()
+    var modulation = Envelope()
     var resampler: Resampler
     let attenuation: UnsafePointer<Float>
     var filter = Filter()

@@ -91,13 +91,62 @@ enum VoiceChecks {
                         return (slots[i].releasing ? 0 : 1, profile == Profile.xg ? 0 : -priority, slots[i].note, i)
                     }
                     let expected = eligible.min { order($0) < order($1) } ?? -1
-                    let actual = reserve.replacement(slots, incoming, serial)
+                    var population = VoicePopulation()
+                    population.collect(slots)
+                    let actual = reserve.replacement(slots, incoming, serial, population)
                     precondition(expected == actual, "Voice reserve selection mismatch")
                     checked += 1
                 }
             }
         }
         print("Verified \(checked) saturated XG and SC-55 allocations against a complete search")
+    }
+
+    // Reuse one full pool across changes in sender, priority, quota,
+    // release stage and holes. Recount on every step in this oracle.
+    private static func repeatedAllocation(_ tone: Tone, _ storage: Storage) {
+        var checked = 0
+        let ch = Channel()
+        for capacity in [1, 2, 5, 16, 24, 63, 64, 256, 1024] {
+            var pool = try! VoicePool(capacity, storage: storage)
+            let slots = pool.slots
+            let profile = capacity % 2 == 0 ? Profile.xg : Profile.sc55
+            pool.reserve.reset(profile, 0, 32)
+            for i in slots.indices {
+                slots[i].region = tone.pointee.regions.baseAddress!
+                slots[i].channel = 0
+                slots[i].note = UInt64(i)
+                slots[i].volume.stage = .sustain
+            }
+            pool.limit = capacity
+            for step in 0..<512 {
+                let incoming = step < 64 ? 0 : (step &* 17 &+ step / 5) & 31
+                let serial = UInt64(step + capacity)
+                let i = (step * 71 + 17) % capacity
+                // Switch the reservation policy without touching the voices.
+                if step == 260 { pool.reserve.reset(Profile.gm, 0, 32) }
+                if step == 281 { pool.reserve.reset(profile, 0, 32) }
+                if step % 37 == 22 && profile == Profile.xg { pool.reserve.setXG(incoming, step % 5) }
+                if step % 13 == 5 { slots[i].volume.stage = .release }
+                if step % 41 == 27 {
+                    slots[i].region = nil
+                    pool.trim()
+                }
+                var population = VoicePopulation()
+                let expected: Int
+                if let hole = slots.indices.first(where: { slots[$0].region == nil }) {
+                    expected = hole
+                } else {
+                    population.collect(slots)
+                    expected = pool.reserve.replacement(slots, incoming, serial, population)
+                }
+                pool.trigger(ch, tone, incoming, 69, 69, 115, serial, 48_000)
+                let actual = slots.indices.first { slots[$0].region != nil && slots[$0].note == serial }
+                precondition((actual ?? -1) == expected, "Stale slot population")
+                checked += 1
+            }
+        }
+        print("Verified \(checked) transfers against per-note recounts")
     }
 
     static func run() {
@@ -111,6 +160,7 @@ enum VoiceChecks {
         defer { withExtendedLifetime(storage) {} }
         allocation(tone, storage)
         reservedAllocation(tone, storage)
+        repeatedAllocation(tone, storage)
         // Rate edits on a held key must preserve the oscillator phase.
         var oscillator = LFO()
         oscillator.setup(48_000, -32_768, 0, 0, 0)

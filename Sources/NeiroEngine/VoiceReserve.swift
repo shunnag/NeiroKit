@@ -78,48 +78,66 @@ struct VoiceReserve {
         return index == 9 ? 0 : (index < 9 ? index + 1 : index)
     }
 
-    // Only called with a full pool. Count one part per occupied slot,
-    // keeping the oldest release (then the oldest note) for each part.
-    // The audio callback needs no additional counter updates when voices
-    // start, expire, get skipped or are silenced by a reset.
+    // Prefer a surplus slot even if it belongs to a higher-priority
+    // part. If all slots are protected, borrowing is allowed only for
+    // hosts with less capacity than the active and incoming minimums.
     @inline(never)
-    func replacement(_ slots: UnsafeMutableBufferPointer<Voice>, _ incoming: Int, _ serial: UInt64) -> Int {
-        var count = SIMD32<UInt16>()
-        var candidates = SIMD32<Int16>(repeating: -1)
-        var parts: UInt32 = 0
-        var demand = Int(limits[incoming])
-        for i in slots.indices {
-            let channel = slots[i].channel
-            count[channel] &+= 1
-            if slots[i].note == serial { continue }
-            let old = Int(candidates[channel])
-            if old < 0 {
-                // Idle parts do not compete for the host's capacity.
-                if channel != incoming { demand += Int(limits[channel]) }
-                parts |= 1 << channel
-            } else if slots[i].releasing != slots[old].releasing {
-                if !slots[i].releasing { continue }
-            } else if slots[i].note >= slots[old].note { continue }
-            candidates[channel] = Int16(i)
-        }
+    func replacement(_ slots: UnsafeMutableBufferPointer<Voice>, _ incoming: Int, _ serial: UInt64,
+                     _ population: borrowing VoicePopulation) -> Int {
         var best = -1, bestScore = -1
-        while parts != 0 {
-            let channel = parts.trailingZeroBitCount
-            parts &= parts &- 1
-            let i = Int(candidates[channel])
-            // An incoming layer may replace one on its own part if that
-            // keeps the minimum. Prefer reclaiming surplus over borrowing
-            // a protected slot when the host has fewer slots than promised.
-            let available = count[channel] > limits[channel] ||
-                (channel == incoming && count[channel] == limits[channel])
-            if !available && demand <= slots.count { continue }
+        var oldest = UInt64.max
+        for i in slots.indices {
+            let note = slots[i].note
+            if note == serial { continue }
+            let channel = slots[i].channel
+            let count = population.counts[channel]
+            let available = count > limits[channel] ||
+                (channel == incoming && count == limits[channel])
             let score = (available ? 32 : 0) + (slots[i].releasing ? 16 : 0) + rank(channel)
-            if score > bestScore || (score == bestScore &&
-                (slots[i].note < slots[best].note || (slots[i].note == slots[best].note && i < best))) {
+            if score > bestScore || (score == bestScore && note < oldest) {
+                oldest = note
                 bestScore = score
                 best = i
             }
         }
-        return best
+        if bestScore >= 32 { return best }
+        var demand = 0
+        var parts = population.parts | (1 << incoming)
+        while parts != 0 {
+            demand += Int(limits[parts.trailingZeroBitCount])
+            parts &= parts &- 1
+        }
+        return demand > slots.count ? best : -1
+    }
+}
+
+// Built only when a saturated instrument first needs a replacement.
+// For a series of simultaneous keys, only transfers to another part
+// change the counts. Rendering and all operations that can leave holes
+// call VoicePool.trim() before the next Note On.
+struct VoicePopulation {
+    var counts = SIMD32<UInt16>()
+    var parts: UInt32 = 0
+
+    mutating func collect(_ slots: UnsafeMutableBufferPointer<Voice>) {
+        counts = .zero
+        let first = slots[0].channel
+        var end = 1
+        while end < slots.count && slots[end].channel == first { end += 1 }
+        parts = 1 << first
+        counts[first] = UInt16(end)
+        for i in end..<slots.count {
+            let p = slots[i].channel
+            parts |= 1 << p
+            counts[p] &+= 1
+        }
+    }
+
+    mutating func move(_ from: Int, _ to: Int) {
+        if from == to { return }
+        counts[from] &-= 1
+        if counts[from] == 0 { parts &= ~(1 << from) }
+        counts[to] &+= 1
+        parts |= 1 << to
     }
 }
