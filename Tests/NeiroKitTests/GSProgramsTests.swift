@@ -575,3 +575,25 @@ private let gsTypes: [Int] = {
     #expect(peak(expected) > 0)
     #expect(pcm.elementsEqual(expected.map { Int32(($0 * 32768).rounded()) }))
 }
+
+@Test func gsInsertBoundsAndLiveChangesAtExtremeRates() throws {
+    for rate in [8000, 44100, 384000] {
+        let s = try instrument(rate)
+        for type in gsTypes {
+            s.reset()
+            s.send(patch(type, edits: [(0x1b,16),(0x1c,127),(0x1d,17),(0x1e,0)]) + note)
+            for value: UInt8 in [127,0,1,64,76,52,4,127] {
+                for field: UInt8 in 3...21 { s.send(set(field,value)) }
+                s.send([0xb0,16,value,17,127-value])
+                let audio = s.render(frames: 597)
+                let bounded = audio.allSatisfy { $0.isFinite && abs($0) < 100000 }
+                #expect(bounded, "type \(type) value \(value) at \(rate)")
+            }
+            let image = try s.snapshot()
+            try s.restore(image)
+            #expect(try s.snapshot() == image)
+            s.send(patch(0) + [0xb0,120,0])
+            #expect(peak(s.render(frames: 128)) == 0)
+        }
+    }
+}
