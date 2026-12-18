@@ -134,13 +134,15 @@ During setup the engine decodes selected samples, builds filter tables and alloc
 
 ### Benchmarks
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. With `--bank`, the comparison uses the local Git tag `0.8.0`, the first release with the Swift engine. Omit `--compare` to test the current build alone. Omit `--bank` to compare against `0.6.0` with the generated sine bank, which has no stored attenuation.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. With `--bank`, the comparison uses the local Git tag `0.9.0`. Omit `--compare` to test the current build alone. Omit `--bank` to compare against `0.6.0` with the generated sine bank, which has no stored attenuation.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
 ```
 
 The test covers idle, a single key, chords with sustain, continuous controllers, effects and a 64-key chord at 48 and 96 kHz. Both builds use the same preset, voice limit, buffer size and delay trimming. A change to the first audible frame or the stereo PCM hash fails the comparison. The first pass records elapsed block times and the second measures the rendering thread's CPU time. `cpu_us` is mean CPU time per block, and `core_pct` is the corresponding percentage of one core at the chosen sample rate. These include MIDI submission and synthesis. They exclude audio drivers, the source node and its limiter. The library adds no lookahead or extra buffer for these optimizations.
+
+Use `--xg-cpu` in place of `--live-cpu` for the XG instrument. It tests the default piano, isolated reverb and chorus returns, both returns, and a series of compressor, overdrive and auto-pan feeding both returns. It also tests a pedal performance with and without channel pressure. `--compare` uses `0.9.0` for both user and generated banks. It checks event counts for all cases and onset for all but the effect chain, whose attack changes with the drive and compressor. Only idle, dry single notes and the dry pedal case share the previous PCM reference. These dry cases disable both system effects because a SoundFont can set its own sends even at CC91 and CC93 zero.
 
 Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.9.0` tag to compare PCM hashes under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. For offline comparisons with the generated bank, the baseline remains `0.5.2`. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 

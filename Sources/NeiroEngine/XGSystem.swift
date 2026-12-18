@@ -149,8 +149,7 @@ struct XGSystem {
             var send = mix.room[i]
             var out = SIMD2<Float>.zero
             if runChorus {
-                let x = SIMD2<Float>(repeating: mix.chorus[i])
-                let raw = chorus.pointee.step(x, variation: false, system: true) * chorusGain
+                let raw = chorus.pointee.systemChorus(mix.chorus[i]) * chorusGain
                 send = send.plusProduct((raw.x + raw.y) * 0.5, s.chorusToRoom)
                 out = raw * pan
             }

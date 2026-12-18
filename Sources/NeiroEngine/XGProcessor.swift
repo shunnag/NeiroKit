@@ -40,7 +40,7 @@ struct XGProcessor {
     private var space: XGSpace
     private var spatial = false
     private let variationBlock: Bool
-    private var moving = false
+    private var moving = false, plainChorus = false
     private var shift = 0, trim = 1.0
     private var amount = 1.0, edge = 0.0, level = 1.0, envelope = 0.0
     private var wet = 1.0, dry = 0.0
@@ -89,6 +89,7 @@ struct XGProcessor {
         useHigh = false
         useCabinet = false
         moving = false
+        plainChorus = false
         spatial = patch.active && patch.space
         if !patch.active { return }
         if spatial {
@@ -107,6 +108,7 @@ struct XGProcessor {
             if p.msb == 0x57 { shelves(p[11], p[12] - 64, p[13], p[14] - 64) }
             else if p.msb != 0x50 { shelves(p[6], p[7] - 64, p[8], p[9] - 64) }
             if p.msb <= 0x47 && variationBlock { peak(p[11], p[12] - 64, p[13]) }
+            plainChorus = (p.msb == 0x41 || p.msb == 0x43) && !useLow && !useMid && !useHigh
             let mix = p[10] == 0 ? 127 : p[10]
             dry = min(1, Double(127 - mix) / 63)
             wet = min(1, Double(mix - 1) / 63)
@@ -183,6 +185,21 @@ struct XGProcessor {
     private mutating func peak(_ frequency: Int, _ gain: Int, _ width: Int) {
         useMid = gain != 0
         if useMid { mid = StereoSection(.peak, corner: corners[frequency], gain: gain, q: Double(width) * 0.1) }
+    }
+
+    @inline(__always)
+    mutating func systemChorus(_ value: Float) -> SIMD2<Float> {
+        guard plainChorus else { return step(.init(repeating: value), variation: false, system: true) }
+        if value != 0 { tail = lifetime }
+        else if tail == 0 || (tail & 127 == 0 && motion.drained) {
+            if tail != 0 { clear(restart: false) }
+            motion.advance(1)
+            return .zero
+        }
+        let result = motion.chorus(value)
+        tail &-= 1
+        if tail == 0 { clear(restart: false) }
+        return result
     }
 
     mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool) -> SIMD2<Float> {

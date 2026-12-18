@@ -46,6 +46,29 @@ private struct Phase {
     }
 
     @inline(__always)
+    func pair(_ shift: UInt64) -> SIMD2<Double> {
+        #if arch(arm64)
+        // Fold both channels and evaluate the same polynomial in two
+        // NEON lanes. Form offsets in the integer phase domain so that
+        // quadrature and a skipped block retain identical samples.
+        typealias V = SIMD2<Double>
+        let f = V(Double(Int64(bitPattern: position)),
+                  Double(Int64(bitPattern: position &+ shift))) / (0.5 * Self.cycle)
+        var t = f.replacing(with: -1 - f, where: f .< -0.5)
+        t = t.replacing(with: 1 - f, where: f .> 0.5)
+        let x = Double.pi * t
+        let z = x * x
+        var y = V(repeating: 1.0 / 362880).plusProduct(z, V(repeating: -1.0 / 39916800))
+        y = V(repeating: -1.0 / 5040).plusProduct(z, y)
+        y = V(repeating: 1.0 / 120).plusProduct(z, y)
+        y = V(repeating: -1.0 / 6).plusProduct(z, y)
+        return x * V(repeating: 1).plusProduct(z, y)
+        #else
+        return SIMD2(sine(), sine(shift))
+        #endif
+    }
+
+    @inline(__always)
     func sine(_ shift: UInt64 = 0) -> Double {
         // Fold onto [-pi/2, pi/2]. A bounded polynomial avoids a library
         // range reduction and leaves no cumulative error in the oscillator.
@@ -188,19 +211,20 @@ struct XGMotion {
     private func tap(_ distance: Double, _ channel: Int) -> Double {
         let n = Int(distance)
         if n >= filled { return 0 }
-        let i = pos < n ? pos + history.count - n : pos - n
+        let index = pos &- n
+        let i = index < 0 ? index &+ history.count : index
         let x = Double(history[i][channel])
-        let y = n + 1 == filled ? 0 : Double(history[i == 0 ? history.count - 1 : i - 1][channel])
+        let y = n &+ 1 == filled ? 0 : Double(history[i == 0 ? history.count &- 1 : i &- 1][channel])
         return x.addingProduct(y - x, distance - Double(n))
     }
 
     private mutating func push(_ pair: SIMD2<Double>) {
         history[pos] = SIMD2(Float(pair.x), Float(pair.y))
-        filled = min(filled + 1, history.count)
+        filled = min(filled &+ 1, history.count)
     }
 
     private mutating func move(_ active: Bool, _ limit: Double) {
-        pos += 1
+        pos &+= 1
         if pos == history.count { pos = 0 }
         if active { tail = Int(limit) + 2 }
         else if tail > 0 { tail -= 1 }
@@ -288,6 +312,20 @@ struct XGMotion {
         return band * sqrt(resonance)
     }
 
+    // A mono system return has identical inputs. Both Chorus and
+    // Flanger use one tap per side and need no third oscillator.
+    @inline(__always)
+    mutating func chorus(_ value: Float) -> SIMD2<Float> {
+        let signals = phase.pair(offset)
+        advance(1)
+        let x = SIMD2<Double>(repeating: Double(value)) + loop * feedback
+        push(x)
+        let y = voice(signals.x, signals.y)
+        move(x != .zero, center + width)
+        if feedback != 0 { loop = y }
+        return SIMD2(Float(y.x), Float(y.y))
+    }
+
     mutating func process(_ pair: SIMD2<Double>, type: Int) -> SIMD2<Double> {
         let mono = SIMD2<Double>(repeating: 0.5 * (pair.x + pair.y))
         let x = stereo ? pair : mono
@@ -298,8 +336,9 @@ struct XGMotion {
             move(mono != .zero, center)
             return SIMD2(y, reversed ? -y : y)
         }
-        let wave = phase.sine(), other = offset == 0 ? wave : phase.sine(offset)
-        let front = phase.sine(1 << 62)
+        let signals = phase.pair(offset == 0 ? 1 << 62 : offset)
+        let wave = signals.x, other = offset == 0 ? wave : signals.y
+        let front = offset == 0 || offset == 1 << 62 ? signals.y : phase.sine(1 << 62)
         let saw = Double(Int64(bitPattern: phase.position)) / (0.5 * Phase.cycle)
         advance(1)
         switch type {

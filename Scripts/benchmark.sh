@@ -133,7 +133,7 @@ if [[ $live == yes ]]; then
             # drive/compression attack. Compare PCM for the unmodified
             # dry routes only. Pressure used to add unintended vibrato.
             awk -F, 'BEGIN {OFS=","} {
-                print $1,$2,$3,$4,$5,($3=="xg-chain" ? "-" : $6),($3 ~ /^xg-(idle|dry|pedal)$/ ? $13 : "-")
+                print $1,$2,$3,$4,$5,($3 ~ /-chain$/ ? "-" : $6),($3 ~ /^xg-(idle|dry|pedal)$/ ? $13 : "-")
             }' "$work/$name.csv" > "$work/$name.hashes"
         else
             "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"

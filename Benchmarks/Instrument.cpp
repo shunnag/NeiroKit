@@ -209,6 +209,8 @@ int main(int argc, char **argv) {
                                   {"effects", 8, true, true}, {"chord", 64}};
         constexpr Part xgCases[] = {
             {"xg-idle", 0}, {"xg-dry", 1, false, false, 0, 0}, {"xg-single", 1},
+            {"xg-single-chorus", 1, false, false, 0, 40},
+            {"xg-single-both", 1, false, true}, {"xg-single-chain", 1, false, true, -1, -1, true},
             // The default XG pressure depth is now zero. Isolate it
             // from the cross-version dry pedal and wheel comparison.
             {"xg-pedal", 8, true, false, 0, 0, false, false},

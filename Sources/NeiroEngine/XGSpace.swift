@@ -123,15 +123,15 @@ private struct RoomPair {
     @inline(__always)
     mutating func read(_ memory: UnsafeMutablePointer<SIMD2<Float>>, _ valid: Int,
                        _ high: Float) -> SIMD2<Float> {
-        let x: SIMD2<Float> = valid < frames ? .zero : memory[offset + position]
+        let x: SIMD2<Float> = valid < frames ? .zero : memory[offset &+ position]
         damping += (x - damping) * high
         return damping * decay
     }
 
     @inline(__always)
     mutating func write(_ memory: UnsafeMutablePointer<SIMD2<Float>>, _ value: SIMD2<Float>) {
-        memory[offset + position] = value
-        position += 1
+        memory[offset &+ position] = value
+        position &+= 1
         if position == frames { position = 0 }
     }
 }
@@ -294,7 +294,46 @@ struct XGSpace {
     @inline(__always)
     private func read(_ delay: Int) -> Float {
         if delay > filled { return 0 }
-        return memory[pos >= delay ? pos - delay : pos + capacity - delay].x
+        return memory[slot(delay)].x
+    }
+
+    @inline(__always)
+    private func slot(_ delay: Int) -> Int {
+        // 0 <= pos < capacity, 1 <= delay < capacity.
+        let index = pos &- delay
+        return index < 0 ? index &+ capacity : index
+    }
+
+    @inline(__always)
+    private func reflect(_ index: Int) -> SIMD2<Float> {
+        let tap = taps[index]
+        return tap.gain * memory[slot(tap.frames)].x
+    }
+
+    @inline(__always)
+    private func reflections() -> SIMD2<Float> {
+        var x = SIMD2<Float>.zero
+        if filled >= repeatTime {
+            // The last tap bounds the whole set. Keep the order of
+            // accumulation but expose the independent loads to the CPU.
+            if count == 7 {
+                x += reflect(0)
+                x += reflect(1)
+                x += reflect(2)
+                x += reflect(3)
+                x += reflect(4)
+                x += reflect(5)
+                x += reflect(6)
+            } else {
+                for i in 0..<count { x += reflect(i) }
+            }
+        } else {
+            for i in 0..<count {
+                let tap = taps[i]
+                x += tap.gain * read(tap.frames)
+            }
+        }
+        return x
     }
 
     // The two butterfly stages across lines and a final butterfly within
@@ -340,10 +379,7 @@ struct XGSpace {
         if echo {
             out = .init(repeating: repeatSample)
         } else {
-            for i in 0..<count {
-                let tap = taps[i]
-                out += tap.gain * read(tap.frames)
-            }
+            out = reflections()
             if ambience {
                 out = out * earlyLevel + diffuse(read(late)) * lateLevel
             } else {
@@ -352,14 +388,14 @@ struct XGSpace {
             }
         }
         memory[pos] = SIMD2(sample, 0)
-        filled = min(capacity, filled + 1)
-        pos += 1
+        filled = min(capacity, filled &+ 1)
+        pos &+= 1
         if pos == capacity { pos = 0 }
-        tail -= 1
+        tail &-= 1
         // Wait for a complete history window below -150 dB. Checking a
         // single quiet sample could cut off a spaced echo or a pre-delay.
         if input == .zero && abs(sample) < 3e-8 && max(abs(out.x), abs(out.y)) < 3e-8 {
-            silent += 1
+            silent &+= 1
         } else { silent = 0 }
         if tail == 0 || silent >= capacity { clear() }
         return out
