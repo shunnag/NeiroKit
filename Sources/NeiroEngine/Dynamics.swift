@@ -38,7 +38,7 @@ struct Dynamics {
             release = curves.release[Int(c) >> 3]
             output = exp2(Double(post) * (6.0 / 6.020599913279624))
         } else {
-            attack = curves.attack[Int(a) * 20 / 127]
+            attack = curves.attack[Int(a) * curves.attack.count / 128]
             release = curves.release[15 - (Int(b) >> 3)]
             let sustain = Double(b) / 127
             threshold = exp2(-1.5 - sustain * 3.5)

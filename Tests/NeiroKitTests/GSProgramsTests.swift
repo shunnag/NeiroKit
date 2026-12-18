@@ -597,3 +597,24 @@ private let gsTypes: [Int] = {
         }
     }
 }
+
+@Test func gsInsertCompressorSpansTwentyAttackTimesIncludingMaximum() throws {
+    let s = try instrument(44100)
+    for type in [0x0130, 0x0400, 0x0401, 0x0403, 0x0405] {
+        let data = patch(type, edits: [(4, 127)]) + (type == 0x0130 ? [] : set(6, 1))
+        let almost = play(s, data + set(3, 126))
+        let maximum = play(s, data + set(3, 127))
+        let matches = almost.elementsEqual(maximum)
+        #expect(matches, "Compressor in \(type)")
+        #expect(maximum.allSatisfy { $0.isFinite })
+    }
+    let base = patch(0x0130, edits: [(4, 127)])
+    var previous = [Float]()
+    var distinct = 0
+    for value: UInt8 in 0...127 {
+        let samples = play(s, base + set(3, value), 512)
+        if !samples.elementsEqual(previous) { distinct += 1 }
+        previous = samples
+    }
+    #expect(distinct == 20)
+}
