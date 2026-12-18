@@ -145,17 +145,31 @@ struct XGSystem {
         let pan = SIMD2(min(1, 1 - s.chorusPan), min(1, 1 + s.chorusPan))
         let roomGain = SIMD2(min(1, 1 - s.returnPan), min(1, 1 + s.returnPan)) * s.roomLevel
         let chorusGain: Float = 0.45 * s.chorusLevel
-        for i in 0..<frames {
-            var send = mix.room[i]
-            var out = SIMD2<Float>.zero
-            if runChorus {
+        // In XG mode the two GS insert scratch planes are otherwise
+        // unused. Preserve chorus + room before adding either to dry.
+        if runChorus {
+            for i in 0..<frames {
                 let raw = chorus.pointee.systemChorus(mix.chorus[i]) * chorusGain
-                send = send.plusProduct((raw.x + raw.y) * 0.5, s.chorusToRoom)
-                out = raw * pan
+                let out = raw * pan
+                if runRoom {
+                    if s.chorusToRoom != 0 {
+                        mix.room[i] = mix.room[i].plusProduct((raw.x + raw.y) * 0.5, s.chorusToRoom)
+                    }
+                    mix.insertL[i] = out.x
+                    mix.insertR[i] = out.y
+                } else {
+                    mix.left[i] += out.x
+                    mix.right[i] += out.y
+                }
             }
-            if runRoom { out += reverb.pointee.process(.init(repeating: send)) * roomGain }
-            mix.left[i] += out.x
-            mix.right[i] += out.y
+        }
+        if runRoom {
+            for i in 0..<frames {
+                let wet = reverb.pointee.system(mix.room[i]) * roomGain
+                let out = runChorus ? SIMD2(mix.insertL[i], mix.insertR[i]) + wet : wet
+                mix.left[i] += out.x
+                mix.right[i] += out.y
+            }
         }
     }
 }

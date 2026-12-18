@@ -361,6 +361,16 @@ struct XGSpace {
     }
 
     mutating func process(_ input: SIMD2<Float>) -> SIMD2<Float> {
+        step(input, system: false)
+    }
+
+    @inline(__always)
+    mutating func system(_ x: Float) -> SIMD2<Float> {
+        step(.init(repeating: x), system: true)
+    }
+
+    @inline(__always)
+    private mutating func step(_ input: SIMD2<Float>, system: Bool) -> SIMD2<Float> {
         if input != .zero {
             tail = lifetime
         } else if tail == 0 { return .zero }
@@ -373,14 +383,14 @@ struct XGSpace {
         } else {
             mono = (input.x + input.y) * 0.5
         }
-        let repeatSample = feedback != 0 || echo ? read(repeatTime) : 0
+        let repeatSample = feedback != 0 || (!system && echo) ? read(repeatTime) : 0
         let sample = mono.plusProduct(repeatSample, feedback)
         var out = SIMD2<Float>.zero
-        if echo {
+        if !system && echo {
             out = .init(repeating: repeatSample)
         } else {
             out = reflections()
-            if ambience {
+            if system || ambience {
                 out = out * earlyLevel + diffuse(read(late)) * lateLevel
             } else {
                 damping += (out - damping) * high
