@@ -184,9 +184,15 @@ struct XGMotion {
         second.position &+= second.increment &* UInt64(frames)
     }
 
+    // Keep the existing exclusive access through tap, voice and shift.
+    // A nonmutating receiver here can copy the entire modulation state
+    // for every delay read in Release package builds. These helpers only
+    // read history. push and move still control the write and cursor.
+    //
     // Linear interpolation of a causal tap. Zero delay returns the
     // current input, and partial first taps never read stale memory.
-    private func tap(_ distance: Double, _ channel: Int) -> Double {
+    @inline(__always)
+    private mutating func tap(_ distance: Double, _ channel: Int) -> Double {
         let n = Int(distance)
         if n >= filled { return 0 }
         let index = pos &- n
@@ -211,7 +217,7 @@ struct XGMotion {
     // Hann windows on two heads half a cycle apart add to unity. The tap
     // speed follows the requested pitch ratio, including negative shifts.
     @inline(__always)
-    private func shift(_ head: Phase, _ ch: Int, _ align: PitchAlignment) -> Double {
+    private mutating func shift(_ head: Phase, _ ch: Int, _ align: PitchAlignment) -> Double {
         if head.increment == 0 { return tap(base[ch], ch) + (attacks.drained ? 0 : attacks.tap(base[ch], 0)) }
         let t = Double(head.position) / Phase.cycle
         let weight = 0.5 - 0.5 * head.sine(1 << 62)
@@ -255,7 +261,8 @@ struct XGMotion {
         return lPan * out.x + rPan * out.y
     }
 
-    private func voice(_ l: Double, _ r: Double) -> SIMD2<Double> {
+    @inline(__always)
+    private mutating func voice(_ l: Double, _ r: Double) -> SIMD2<Double> {
         SIMD2(tap(center + width * l, 0), tap(center + width * r, 1))
     }
 
