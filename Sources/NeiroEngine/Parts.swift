@@ -29,7 +29,7 @@ extension Synth {
             voices.slots[i].region = nil
         }
         voices.trim()
-        for i in (start / 8)..<(end / 8) { sharedDrums[i].reset() }
+        for i in (start / 8)..<(end / 8) { sharedDrums[i].reset(gm: profile == Profile.gm) }
         for i in start..<end {
             var ch = Channel()
             ch.mapZero = keepDefaults ? channels[i].mapZero :
@@ -143,7 +143,7 @@ extension Synth {
             ch.drum = kit
             if kit.pointee.preset != ch.preset {
                 // Keep edits made before the setup's first assignment.
-                if kit.pointee.preset != nil { kit.pointee.reset() }
+                if kit.pointee.preset != nil { kit.pointee.reset(gm: profile == Profile.gm) }
                 kit.pointee.preset = ch.preset
             }
             kit.pointee.tone = ch.preset != nil ? address : ToneAddress()

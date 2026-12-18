@@ -55,6 +55,11 @@ extension Synth {
                 } else {
                     initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
                 }
+            } else if s[0] == 0x7e && n == 4 && s[2] == 9 && s[3] == 2 && profile == Profile.gm {
+                // GM Off leaves an active GM1 receiver. Restore the host's
+                // starting profile or the relevant GS group in mode 2.
+                let target = dual ? gsProfile : (preferred == Profile.gm ? Profile.auto : preferred)
+                initialize(port, target, keepDefaults: true)
             } else if s[0] == 0x7f && n == 6 && s[2] == 4 && s[3] == 1 {
                 modules[bus].master = Profile.isLite(profile) ? Float(s[5]) / 127 :
                     Float((s[5] << 7) | s[4]) / 16_383

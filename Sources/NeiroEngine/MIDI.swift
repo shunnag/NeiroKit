@@ -126,7 +126,15 @@ extension Synth {
                     update(part, changes)
                 }
             case 0xb0:
-                if !ch.pointee.allows(a) { continue }
+                if !ch.pointee.allows(a) {
+                    // Even when GM ignores an NRPN, the following Data
+                    // Entry must not edit the previously selected RPN.
+                    if (a == 98 || a == 99) && mode(part) == Profile.gm && ch.pointee.receive[.controlChange] {
+                        ch.pointee.paramMSB = 127
+                        ch.pointee.paramLSB = 127
+                    }
+                    continue
+                }
                 if mode(part) == Profile.mt32 && a < 120 && a != 1 && a != 6 && a != 7 &&
                     a != 10 && a != 11 && a != 64 && a != 100 && a != 101 { continue }
                 let profile = mode(part)

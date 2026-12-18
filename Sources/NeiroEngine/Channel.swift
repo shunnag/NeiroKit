@@ -50,8 +50,18 @@ struct DrumSetup {
     var preset: Tone?
     var tone = ToneAddress()
 
-    mutating func reset() {
+    mutating func reset(gm: Bool = false) {
         keys.update(repeating: DrumKey(), count: 128)
+        // GM Level 1 Developer Guidelines, mutually-exclusive percussion.
+        // Some kits omit SF2 exclusiveClass. Keep these two groups local
+        // to the GM receiver, without changing the shared SoundFont.
+        if gm {
+            keys[42].group = 1
+            keys[44].group = 1
+            keys[46].group = 1
+            keys[80].group = 2
+            keys[81].group = 2
+        }
         preset = nil
         tone = ToneAddress()
     }
