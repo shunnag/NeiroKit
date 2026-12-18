@@ -47,6 +47,28 @@ enum InterpolationChecks {
                     }
                 }
             }
+            // Exercise the padded edge kernel with 64-frame requests,
+            // including ties one ulp above or below a phase boundary.
+            for base in [r.pointee.begin, r.pointee.end - 17] {
+                for half in stride(from: 1, to: 1024, by: 2) {
+                    let at = Double(base) + Double(half) / 1024
+                    for position in [at.nextDown, at, at.nextUp] {
+                        let step = 0.25
+                        filter.setStride(step)
+                        var cursor = position, p = position
+                        precondition(filter.span(bank, r, &cursor, step, false, false, block, 64,
+                                                 scratch: scratch, processor: &plain))
+                        for i in 0..<64 {
+                            let expected = filter.sample(bank, r, p, false, false)
+                            precondition(block[i].bitPattern == expected.bitPattern,
+                                         "Padded mismatch at mode \(mode), position \(position), frame \(i)")
+                            p += step
+                            verified += 1
+                        }
+                        precondition(cursor == p)
+                    }
+                }
+            }
             for start in [0, 1, 15, 16, 36] {
                 for length in [1, 2, 3, 8, 13, 15, 16, 17, 31, 32, 33, 47, 65, 92] {
                     r.pointee.loopBegin = r.pointee.begin + start

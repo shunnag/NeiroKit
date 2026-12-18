@@ -119,9 +119,27 @@ extension Voice {
                         success = resampler.span(bank, layer, &position, stride, loop, wrapped, output, length,
                                                  scratch: scratch, processor: &filtered)
                     }
-                    // Only the shorter control interval may fit in scratch
-                    // or stop in time for a loop boundary.
-                    if success || length == count { break }
+                    // Only inspect wraps on the slow path. A crossing
+                    // can still have a usable prefix. Keep exactly the
+                    // scalar tick's wrap, including the first attack.
+                    if success { break }
+                    if loop {
+                        let end = Double(layer.pointee.loopEnd)
+                        if position >= end {
+                            wrapped = true
+                            let begin = Double(layer.pointee.loopBegin)
+                            position = begin + fmod(position - begin, end - begin)
+                            if position < end { continue }
+                        } else if position.plusProduct(Double(length &- 1), stride) >= end {
+                            let prefix = max(1, Int((end - position) / stride))
+                            if prefix < length {
+                                length = prefix
+                                count = min(count, prefix)
+                                continue
+                            }
+                        }
+                    }
+                    if length == count { break }
                     length = count
                 }
                 if success {

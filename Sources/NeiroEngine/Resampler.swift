@@ -155,7 +155,9 @@ struct Resampler {
         }
         var i = 0
         #if arch(arm64)
-        while i &+ 4 <= count {
+        // With recursive filtering the scalar reduction feeds the
+        // next output sooner. Keep the packed reduction for direct PCM.
+        while P.self == Unfiltered.self && i &+ 4 <= count {
             let sum = reduce(next(), next(), next(), next())
             output[i] = processor.process(sum.x)
             output[i + 1] = processor.process(sum.y)
@@ -172,60 +174,98 @@ struct Resampler {
         return true
     }
 
+    // Keep the relatively rare edge path out of both interior
+    // specializations. Validate every window before changing the cursor.
+    @inline(never)
     private func boundarySpan(_ bank: borrowing Bank, _ r: Layer, _ position: inout Double,
                               _ step: Double, _ loop: Bool, _ wrapped: Bool,
                               _ output: UnsafeMutablePointer<Float>, _ count: Int,
                               _ scratch: UnsafeMutablePointer<Float>) -> Bool {
         let begin = wrapped ? r.pointee.loopBegin : r.pointee.begin
         let end = loop ? r.pointee.loopEnd : r.pointee.end
-        guard count <= 16, position >= Double(begin),
-              position.plusProduct(Double(count - 1), step) < Double(end) else { return false }
-        let start = Int(position) - 15
-        var offsets = SIMD16<Int32>(), phases = SIMD16<Int32>(), edge: UInt16 = 0
-        var limit = start, p = position
-        for i in 0..<count {
-            let c = Int(p), a = c - 15
-            limit = a + 32
-            if c >= end || limit - start > 96 { return false }
-            if a < begin || limit > end { edge |= 1 << i }
-            offsets[i] = Int32(a - start)
-            phases[i] = Int32((p - Double(c)) * 512 + 0.5) * 32
-            p += step
+        guard count > 0, position >= Double(begin), position < Double(end) else { return false }
+        // Use exactly the same series of rounded additions as tick().
+        // A multiply here could hide a crossing by a fraction of an ulp.
+        let first = Int(position)
+        var last = position
+        for _ in 1..<count { last += step }
+        guard last < Double(end) else { return false }
+        let start = first &- 15, limit = Int(last) &+ 17
+        guard limit &- start <= 96 else { return false }
+        let lower = max(start, begin), upper = min(limit, end)
+        let target = scratch + (lower &- start)
+        if let pcm = r.pointee.pcm {
+            target.update(from: pcm + (lower &- r.pointee.begin), count: upper &- lower)
+        } else {
+            bank.decode(start: lower, count: upper &- lower, into: target)
         }
-        for i in start..<limit {
-            var j = i
-            if i < begin {
-                if !wrapped { scratch[i - start] = 0; continue }
-                j = r.pointee.loopEnd - 1 - (r.pointee.loopBegin - 1 - i) % (r.pointee.loopEnd - r.pointee.loopBegin)
-            } else if i >= end {
-                if !loop { scratch[i - start] = 0; continue }
-                j = r.pointee.loopBegin + (i - end) % (r.pointee.loopEnd - r.pointee.loopBegin)
+        if lower > start {
+            if wrapped {
+                let a = r.pointee.loopBegin, b = r.pointee.loopEnd
+                var j = b
+                for i in 1...(lower - start) {
+                    if j == a { j = b }
+                    j &-= 1
+                    target[-i] = bank.sample(r.pointee, j)
+                }
+            } else { scratch.update(repeating: 0, count: lower &- start) }
+        }
+        if limit > upper {
+            if loop {
+                var j = r.pointee.loopBegin
+                for i in upper..<limit {
+                    if j == end { j = r.pointee.loopBegin }
+                    scratch[i &- start] = bank.sample(r.pointee, j)
+                    j &+= 1
+                }
+            } else {
+                (scratch + (upper &- start)).update(repeating: 0, count: limit &- upper)
             }
-            scratch[i - start] = bank.sample(r.pointee, j)
         }
-        var i = 0
+        // The interior uses four accumulators per window. A window that
+        // crosses an edge uses the original scalar tap order. Interleave
+        // independent windows without reassociating their products.
+        @inline(__always)
+        func window(_ p: Double) -> (UnsafePointer<Float>, UnsafePointer<Float>) {
+            // Preserve sample()'s final rounding even for the first
+            // fractional sample, where adding 0.5 can round to 1.0.
+            let c = simd_long(SIMD2(p, 0)).x
+            let phase = simd_long(SIMD2((p - Double(c)) * 512 + 0.5, 0)).x
+            return (UnsafePointer(scratch + (c &- first)), band + phase &* 32)
+        }
+        let low = Double(begin + 15), high = Double(end - 16)
+        var p = position, i = 0
         while i < count {
-            let input = scratch + Int(offsets[i]), weights = band + Int(phases[i])
-            if edge & (1 << i) == 0 {
-                output[i] = simd_reduce_add(products(input, weights))
-                i += 1
-            } else if (edge >> i) & 15 == 15 {
-                // Overlap four serial sums, preserving the tap order of each.
-                var sums = SIMD4<Float>.zero
-                for k in 0..<32 {
-                    for j in 0..<4 {
-                        let w = band[Int(phases[i + j]) + k], x = scratch[Int(offsets[i + j]) + k]
-                        sums[j] = sums[j].plusProduct(w, x)
+            let a = window(p)
+            if p >= low && p < high {
+                output[i] = simd_reduce_add(products(a.0, a.1))
+            } else {
+                if i &+ 4 <= count {
+                    let p1 = p + step, p2 = p1 + step, p3 = p2 + step
+                    if p >= high || p3 < low {
+                        let b = window(p1), c = window(p2), d = window(p3)
+                        var va: Float = 0, vb: Float = 0, vc: Float = 0, vd: Float = 0
+                        for k in 0..<32 {
+                            va = va.plusProduct(a.1[k], a.0[k])
+                            vb = vb.plusProduct(b.1[k], b.0[k])
+                            vc = vc.plusProduct(c.1[k], c.0[k])
+                            vd = vd.plusProduct(d.1[k], d.0[k])
+                        }
+                        output[i] = va
+                        output[i &+ 1] = vb
+                        output[i &+ 2] = vc
+                        output[i &+ 3] = vd
+                        i &+= 4
+                        p = p3 + step
+                        continue
                     }
                 }
-                for j in 0..<4 { output[i + j] = sums[j] }
-                i += 4
-            } else {
                 var sum: Float = 0
-                for k in 0..<32 { sum = sum.plusProduct(weights[k], input[k]) }
+                for k in 0..<32 { sum = sum.plusProduct(a.1[k], a.0[k]) }
                 output[i] = sum
-                i += 1
             }
+            i &+= 1
+            p += step
         }
         position = p
         return true
