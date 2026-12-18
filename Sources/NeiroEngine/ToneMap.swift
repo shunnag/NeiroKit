@@ -88,7 +88,7 @@ struct LabelHints {
 // layout. Keep only the original routing hints, never pointers into the file.
 struct ToneLayout {
     let mixed, honky2, effectAtBass: Bool
-    let melodicBanks: UInt128
+    let melodicBanks, gsEffects: UInt128
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
         func label(_ bank: Int, _ pc: Int) -> LabelHints? {
@@ -104,6 +104,7 @@ struct ToneLayout {
             mask |= 1 << p.bank
         }
         melodicBanks = mask
+        gsEffects = EffectAliases.matches(presets)
     }
 }
 
@@ -301,6 +302,10 @@ struct ToneMap {
             if mixed && !lite && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
             if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
+            if bank.layout.gsEffects & (1 << pc) != 0, let address = EffectAliases.gsAddress(pc),
+               let p = bank.find(address.bank, address.program) {
+                return Choice(p, Resolution.fallback, 0, Reason.missing)
+            }
             return .silent(Reason.missing)
         }
         let listed = mixed || lite

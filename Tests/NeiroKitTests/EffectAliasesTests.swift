@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT
+import NeiroKit
+import Testing
+
+private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
+    try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, Fixture.high, Fixture.drum] + patches))
+}
+
+@Test func effectAliasesUseMatchingIndividualGSPatches() throws {
+    let list: [(UInt8, UInt16, UInt16, String)] = [
+        (0, 1, 120, "Gtr. Cut Noise"), (1, 3, 120, "Gt.CutNoise2"), (2, 4, 120, "Dist.CutNoiz"),
+        (3, 2, 120, "String Slap"), (4, 5, 120, "Bass Slide"), (5, 6, 120, "Pick Scrape"),
+        (16, 1, 121, "Fl. Key Click"),
+        (32, 1, 122, "001:122 Rain"), (33, 2, 122, "Thunder"), (34, 3, 122, "WIND"),
+        (35, 4, 122, "Stream/River"), (36, 5, 122, "Bubble"),
+        (48, 1, 123, "Dog"), (49, 2, 123, "Horse-Gallop"), (50, 3, 123, "Bird  2"),
+        (51, 4, 123, "Kitty"), (52, 5, 123, "Growl"),
+        (65, 2, 124, "Door Creaking"), (66, 3, 124, "Door Slam"), (67, 4, 124, "Scratch"),
+        (69, 5, 124, "Wind Chimes"), (70, 1, 124, "Telephone 2"),
+        (80, 1, 125, "Car-Engine"), (81, 2, 125, "Car-Stop"), (82, 3, 125, "Car-Pass"),
+        (83, 4, 125, "Car-Crash"), (84, 5, 125, "Siren"), (85, 6, 125, "Train"),
+        (86, 7, 125, "Jet Plane"), (87, 8, 125, "StarShip"), (88, 9, 125, "Burst Noise"),
+        (96, 1, 126, "Laughs"), (97, 2, 126, "Screaming"), (98, 3, 126, "Punch"),
+        (99, 4, 126, "Heart Beat"), (100, 5, 126, "Footsteps"), (101, 6, 126, "Applause 2"),
+        (112, 1, 127, "Machine Gun"), (113, 2, 127, "Lazergun"), (114, 3, 127, "Explosion")
+    ]
+    let bank = try effectBank(list.map { Wire.patch(Int($0.1), Int($0.2), $0.3) })
+    let synth = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    for (pc, variation, program, _) in list {
+        synth.send(Wire.select(64, 0, pc))
+        let request = try #require(synth.selection())
+        #expect(request.kind == .sfx)
+        #expect(request.program == pc)
+        #expect(request.target == SoundFontAddress(bank: variation, program: program))
+        #expect(request.resolution == .fallback)
+        #expect(request.reason == .missingPreset)
+    }
+    for pc: UInt8 in 0...127 where !list.contains(where: { $0.0 == pc }) {
+        synth.send(Wire.select(64, 0, pc))
+        #expect(synth.selection()?.target == nil)
+    }
+}
+
+@Test func effectAliasesRespectProfileAndPresetIdentity() throws {
+    let bank = try effectBank([
+        Wire.patch(1, 122, "Rain"), Wire.patch(2, 122, "Wind"), Wire.patch(3, 122, "Thunder"),
+        Wire.patch(4, 120, "Dist.CutNoiz"), Wire.patch(6, 125, "Train whistle"),
+        Wire.patch(1, 123, "Dogmatic"), Wire.patch(9, 124, "Door")
+    ])
+    let s = try Synthesizer(soundFont: bank)
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        try s.configure(.init(profile: profile))
+        s.send(Wire.select(64, 0, 32))
+        #expect(s.selection()?.target == .init(bank: 1, program: 122))
+        for pc: UInt8 in [33, 34, 48, 66, 85] {
+            s.send(Wire.select(64, 0, pc))
+            #expect(s.selection()?.resolution == .silent)
+        }
+        s.send(Wire.select(64, 1, 32))
+        #expect(s.selection()?.reason == .unknownBank)
+        s.send(Wire.select(64, 0, 2))
+        #expect(s.selection()?.reason == (profile == .xg ? .missingPreset : .unknownProgram))
+        s.send(Wire.select(0, 64, 32))
+        #expect(s.selection()?.target != .init(bank: 1, program: 122))
+    }
+    try s.configure(.init(profile: .sc88Pro))
+    s.send(Wire.select(1, 0, 122))
+    #expect(s.selection()?.resolution == .exact)
+    #expect(s.selection()?.target == .init(bank: 1, program: 122))
+}
+
+@Test func effectAliasesDeferToXGAndCustomRules() throws {
+    let bank = try effectBank([
+        Wire.patch(1, 122, "Rain"), Wire.patch(2, 122, "Thunder"), Wire.patch(3, 122, "Wind"),
+        Wire.patch(4, 122, "Stream"), Wire.patch(5, 122, "Bubble"),
+        Wire.patch(8192, 32, "Native"), Wire.patch(64, 32, "Sfx_Shower"),
+        Wire.patch(64, 33, "Sfx_Storm"), Wire.patch(125, 33, "SFX Thunder"),
+        Wire.patch(125, 34, "SFX wind")
+    ])
+    let other = SoundFontAddress(bank: 0, program: 1)
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg, mappings: [
+        .init(map: .xg, kind: .sfx, program: 35, target: nil),
+        .init(map: .xg, kind: .sfx, program: 36, target: other)
+    ]))
+    let expected: [(UInt8, UInt16?, MIDIResolution)] = [
+        (32, 8192, .exact), (33, 64, .alias), (34, 125, .alias), (35, nil, .rule), (36, 0, .rule)
+    ]
+    for (pc, target, resolution) in expected {
+        s.send(Wire.select(64, 0, pc))
+        #expect(s.selection()?.target?.bank == target)
+        #expect(s.selection()?.resolution == resolution)
+    }
+    #expect(s.selection()?.target == other)
+}
+
+@Test func effectAliasesSurvivePreparationAndStateRestore() throws {
+    let bank = try effectBank([Wire.patch(6, 125, "Train", high: true)])
+    let piano = SoundFontAddress(bank: 0, program: 0)
+    let train = SoundFontAddress(bank: 6, program: 125)
+    let prepared = try bank.preparing([piano, train])
+    let s = try Synthesizer(soundFont: prepared)
+    s.send(Wire.xgOn + Wire.select(64, 0, 85))
+    let saved = try s.snapshot()
+    #expect(s.selection()?.target == train)
+    s.send(Wire.gm)
+    try s.restore(saved)
+    #expect(s.selection()?.target == train)
+    s.send([0x90, 69, 100])
+    #expect(s.render(frames: 512).contains { $0 != 0 })
+    let without = try Synthesizer(soundFont: bank.preparing([piano]))
+    without.send(Wire.xgOn + Wire.select(64, 0, 85) + [0x90, 69, 100])
+    #expect(without.selection()?.resolution == .silent)
+    #expect(without.render(frames: 512).allSatisfy { $0 == 0 })
+}
