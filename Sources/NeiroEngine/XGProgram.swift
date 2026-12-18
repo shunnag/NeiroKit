@@ -21,7 +21,7 @@ struct XGProgram: Equatable {
         switch (msb, lsb) {
         case (1, 0...1), (2, 0...2), (3, 0...1), (4, 0), (9, 0...1), (10...11, 0),
              (0x10...0x13, 0), (0x14, 0...2): true
-        case (0x50, 0...1): true
+        case (0x4e, 1...2), (0x50, 0...1), (0x52, 0...2), (0x52, 8): true
         case (0x41...0x42, 0...2), (0x41...0x43, 8), (0x43, 0...1), (0x44, 0), (0x57...0x58, 0): true
         case (5...8, 0), (0x45...0x4e, 0), (0x48, 8), (0x49, 1), (0x51, 0), (0x53...0x55, 0): true
         default: false
@@ -29,6 +29,7 @@ struct XGProgram: Equatable {
     }
     var dedicated: Bool {
         if space { return (msb <= 4 || msb == 0x14) && active }
+        if touch { return lsb == 0 || lsb == 8 }
         if (0x41...0x43).contains(msb) { return active }
         return active && msb != 0x50 && msb != 0x55 && msb != 0x58 && lsb == 0
     }
@@ -55,7 +56,7 @@ struct XGProgram: Equatable {
         values = .zero
         if !active { return }
         if space { selectSpace(); return }
-        // XG 1.26, pp. 27–28. Use the device defaults when a file omits
+        // XG 1.26 pp. 27–28 and 1.35 p. 39. Use the device defaults when a file omits
         // individual parameters. Ignore reserved bytes in older profiles.
         switch high {
         case 5: values = SIMD16(3333, 1667, 5000, 5000, 74, 100, 10, 0, 0, 32, 0, 0, 28, 64, 46, 64)
@@ -88,25 +89,27 @@ struct XGProgram: Equatable {
                             highGain[index], mix, chorus ? 46 : 40, celeste ? 68 : 64, 10,
                             flange ? 4 : 0, index == 3 && !flange ? 1 : 0, 0)
         case 0x44: values = SIMD16(12, 25, 16, 0, 0, 28, 64, 46, 64, 127, 46, 64, 10, 0, 0, 0)
-        case 0x57: values = SIMD16(72, 30, 40, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0)
-        case 0x58: values = SIMD16(106, 1, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0)
+        case 0x57: values = SIMD16(54, 0, 0, 0, 0, 0, 0, 0, 0, 64, 28, 64, 46, 64, 0, 0)
+        case 0x58: values = SIMD16(114, 0, 0, 0, 0, 28, 64, 46, 64, 64, 0, 0, 0, 0, 0, 0)
         case 0x45: values = SIMD16(81, 35, 0, 0, 0, 24, 60, 45, 54, 127, 33, 52, 30, 0, 0, 0)
         case 0x46: values = SIMD16(83, 56, 0, 0, 0, 28, 64, 46, 64, 0, 40, 64, 10, 64, 0, 0)
         case 0x47: values = SIMD16(76, 80, 32, 5, 0, 28, 64, 46, 64, 0, 40, 64, 10, 0, 0, 0)
         case 0x48: values = SIMD16(8, 111, 74, low == 8 ? 108 : 104, 0, 28, 64, 46, 64, 64,
                                    low == 8 ? 5 : 6, low == 0 ? 1 : 0, low == 8 ? 4 : 0, 0, 0, 0)
-        case 0x4e: values = SIMD16(70, 56, 39, 25, 0, 28, 66, 46, 64, 127, 0, 0, 0, 0, 0, 0)
+        case 0x4e, 0x52: selectWah()
         case 0x4a: values = SIMD16(29, 24, 68, 45, 55, 0, 41, 72, 10, 127, 104, 0, 0, 0, 0, 0)
         case 0x49:
             values = SIMD16(40, 20, 72, 53, 48, 0, 43, 74, 10, 127, 120, 0, 0, 0, 0, 0)
-            if low == 1 { values[11] = 4; values[12] = 9; values[13] = 109; values[14] = 3 }
+            if low == 1 { values[11] = 6; values[12] = 2; values[13] = 100; values[14] = 4 }
         case 0x4b:
             values = SIMD16(39, 1, 48, 55, 0, 0, 0, 0, 0, 127, 112, 0, 0, 0, 0, 0)
         case 0x4c:
             values = SIMD16(70, 34, 60, 10, 70, 28, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x4d:
             values = SIMD16(28, 70, 46, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        case 0x50: values = SIMD16(64, 0, 74, 54, 64, 0, 0, 0, 0, 64, 1, 127, 127, 127, 0, 0)
+        case 0x50:
+            values = low == 0 ? SIMD16(64, 0, 74, 54, 64, 0, 0, 0, 0, 64, 1, 127, 127, 127, 0, 0)
+                               : SIMD16(65, 50, 67, 61, 87, 0, 0, 0, 0, 32, 1, 127, 127, 127, 0, 0)
         case 0x51: values = SIMD16(44, 30, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x53: values = SIMD16(6, 2, 100, 4, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         case 0x54: values = SIMD16(0, 11, 82, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -118,6 +121,7 @@ struct XGProgram: Equatable {
     func accepts(_ id: Int, _ value: Int) -> Bool {
         guard active, value >= 0, (1...16).contains(id) else { return false }
         if space { return acceptsSpace(id, value) }
+        if msb == 0x4e || touch { return acceptsWah(id, value) }
         if msb == 0x49 && lsb == 1 && (12...15).contains(id) {
             return XGProgram.compressor(id - 11, value)
         }
@@ -128,15 +132,14 @@ struct XGProgram: Equatable {
         case (0x41...0x42, 15), (0x58, 2): return value <= 1
         case (0x43, 14): return (4...124).contains(value)
         case (0x57, 1): return (14...114).contains(value)
-        case (0x45...0x48, 1...2), (0x46...0x48, 3), (0x4e, 1...3), (0x4e, 11): return value <= 127
-        case (0x41...0x48, 6), (0x4e, 6), (0x57, 11), (0x58, 6): return (4...40).contains(value)
+        case (0x45...0x48, 1...2), (0x46...0x48, 3): return value <= 127
+        case (0x41...0x48, 6), (0x57, 11), (0x58, 6): return (4...40).contains(value)
         case (0x41...0x48, 7), (0x41...0x48, 9), (0x41...0x47, 12),
-             (0x57, 12), (0x57, 14), (0x58, 7), (0x58, 9),
-             (0x4e, 7), (0x4e, 9): return (52...76).contains(value)
-        case (0x41...0x48, 8), (0x4e, 8), (0x57, 13), (0x58, 8): return (28...58).contains(value)
-        case (0x45, 10), (0x48, 4), (0x48, 10), (0x4e, 10): return (1...127).contains(value)
+             (0x57, 12), (0x57, 14), (0x58, 7), (0x58, 9): return (52...76).contains(value)
+        case (0x41...0x48, 8), (0x57, 13), (0x58, 8): return (28...58).contains(value)
+        case (0x45, 10), (0x48, 4), (0x48, 10): return (1...127).contains(value)
         case (0x41...0x47, 11): return (14...54).contains(value)
-        case (0x41...0x47, 13), (0x4e, 4): return (10...120).contains(value)
+        case (0x41...0x47, 13): return (10...120).contains(value)
         case (0x46, 14): return (4...124).contains(value)
         case (0x46, 15): return value <= 1
         case (0x47, 4): return value <= 5

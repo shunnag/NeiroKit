@@ -36,6 +36,8 @@ struct XGProcessor {
     private var cabinet = StereoSection(), useCabinet = false
     private var drive = XGDrive()
     private var dynamics = XGDynamics()
+    private var touch = XGTouch(), wahDrive = XGDriveStage()
+    private var drivenWah = false
     private var motion: XGMotion
     private var space: XGSpace
     private var spatial = false
@@ -69,6 +71,8 @@ struct XGProcessor {
         space.clear()
         drive = XGDrive()
         dynamics.clear()
+        touch.clear()
+        wahDrive.clear()
         envelope = 0
         tail = 0
         low.clear()
@@ -90,6 +94,7 @@ struct XGProcessor {
         useCabinet = false
         moving = false
         plainChorus = false
+        drivenWah = false
         spatial = patch.active && patch.space
         if !patch.active { return }
         if spatial {
@@ -102,9 +107,13 @@ struct XGProcessor {
         switch p.msb {
         case 5...8:
             shelves(p[13], p[14] - 64, p[15], p[16] - 64)
-        case 0x41...0x48, 0x4e, 0x50, 0x57, 0x58:
+        case 0x41...0x48, 0x4e, 0x50, 0x52, 0x57, 0x58:
             moving = true
-            motion.configure(p, variation: variationBlock)
+            if p.touch {
+                touch.configure(p[1], p[2], p[3], p.driveEQ ? p[16] - 52 : 9, motion.curves)
+            } else {
+                motion.configure(p, variation: variationBlock)
+            }
             if p.msb == 0x57 { shelves(p[11], p[12] - 64, p[13], p[14] - 64) }
             else if p.msb != 0x50 { shelves(p[6], p[7] - 64, p[8], p[9] - 64) }
             if p.msb <= 0x47 && variationBlock { peak(p[11], p[12] - 64, p[13]) }
@@ -112,7 +121,15 @@ struct XGProcessor {
             let mix = p[10] == 0 ? 127 : p[10]
             dry = min(1, Double(127 - mix) / 63)
             wet = min(1, Double(mix - 1) / 63)
-            amount = exp2(Double(p[11]) * 5 / 127)
+            if variationBlock && (p.msb == 0x4e || p.touch) {
+                drivenWah = p[11] != 0 || p.lsb == 1 || p.lsb == 2
+                if p.driveEQ {
+                    wahDrive.configure(corners, drive: p[11], soft: p.lsb == 2, bass: p[12],
+                                       presence: p[13], lpf: p[14], volume: p[15])
+                } else if drivenWah {
+                    wahDrive.configure(corners, drive: p[11], soft: p.lsb == 0)
+                }
+            }
         case 0x51:
             high = StereoSection(.highPass, corner: corners[p[1]])
             amount = exp2(Double(p[2]) * 5 / 127)
@@ -166,6 +183,7 @@ struct XGProcessor {
             amount = trim * exp2(Double(v) * 6 / 127)
             level = Double(p[p.msb == 0x4b ? 4 : 5]) / 64 / sqrt(amount)
         case 0x4e: motion.cutoff(max(0, min(127, p[3] + shift)))
+        case 0x52: touch.offset = max(0, min(127, p[2] + shift))
         case 0x51: high = StereoSection(.highPass, corner: corners[min(58, max(28, v))])
         case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58:
             let u = max(1, min(127, p[10] + shift))
@@ -213,7 +231,8 @@ struct XGProcessor {
             skip(1)
             return .zero
         } else if tail & 127 == 0 && drive.drained && dynamics.settled &&
-            low.drained && mid.drained && high.drained && cabinet.drained && (!moving || motion.drained) {
+            low.drained && mid.drained && high.drained && cabinet.drained && (!moving || motion.drained) &&
+            touch.drained && wahDrive.drained {
             clear(restart: false)
             skip(1)
             return .zero
@@ -256,11 +275,8 @@ struct XGProcessor {
         if useCabinet { out = cabinet.step(out) }
         if moving {
             let filtered = out
-            out = motion.process(filtered, type: program.msb)
-            if program.msb == 0x4e && variation && program[11] != 0 {
-                let mono = drive.sample((out.x + out.y) * (0.5 * amount), edge: 0) / sqrt(amount)
-                out = SIMD2(repeating: mono)
-            }
+            out = program.touch ? touch.process(filtered, motion.curves) : motion.process(filtered, type: program.msb)
+            if drivenWah { out = wahDrive.process(out) }
             if !system { out = out * wet + filtered * dry }
         }
         if guitar && !system { out = out * wet + pair * dry }
