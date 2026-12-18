@@ -14,7 +14,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
---compare verifies matching PCM against a local tag. User banks use 0.8.0.
+--compare verifies matching PCM against a local tag. User banks use 0.9.0.
 The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
@@ -70,13 +70,14 @@ if [[ $metal == yes ]]; then
     exit
 fi
 if [[ $compare == yes ]]; then
+    bankTag=0.9.0
     tag=0.5.2
     if [[ $live == yes ]]; then tag=0.6.0; fi
     # Older releases use a different level for SF2 generator 48. The
     # generated bank has none, so its historical CPU comparison still works.
     sources=(Sources/NeiroCore)
     if [[ -n $bank ]]; then
-        tag=0.8.0
+        tag=$bankTag
         sources+=(Sources/NeiroEngine Scripts/compile-engine.sh)
     fi
     git archive "refs/tags/$tag" "${sources[@]}" | tar -x -C "$work"
@@ -176,10 +177,10 @@ run_controllers() {
     cut -d, -f1,2,8,9 "$work/$name.csv" > "$work/$name.hashes"
 }
 # The historical sine baseline predates live MIDI input.
-if [[ $compare == yes && $tag == 0.8.0 ]]; then
+if [[ $compare == yes && $tag == "$bankTag" ]]; then
     run_controllers "controllers-v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
 fi
 run_controllers controllers "${current[@]}"
-if [[ $compare == yes && $tag == 0.8.0 ]]; then
+if [[ $compare == yes && $tag == "$bankTag" ]]; then
     diff -u "$work/controllers-v$tag.hashes" "$work/controllers.hashes"
 fi
