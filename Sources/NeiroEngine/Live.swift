@@ -50,7 +50,7 @@ private extension Live {
         var cursor = 0
         var changes = ControlChanges()
         while schedule.pointee.count != 0 {
-            let next = schedule.pointee.pending[0]
+            let next = schedule.pointee.pending[schedule.pointee.head]
             if start != 0 && next.time > start {
                 let offset = 0.5.plusProduct(Double(next.time - start), framesPerTick)
                 if offset >= Double(frames) { break }

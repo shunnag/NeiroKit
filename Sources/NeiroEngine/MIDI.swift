@@ -112,7 +112,11 @@ extension Synth {
     mutating func message(_ port: Int, _ status: Int, _ a: Int, _ b: Int,
                           _ changes: UnsafeMutablePointer<ControlChanges>? = nil) {
         let input = (port << 4) | (status & 15)
-        for part in 0..<32 where channels[part].input == input {
+        // Ascending part order also preserves voice stealing and mixing.
+        var targets = receivers[input]
+        while targets != 0 {
+            let part = targets.trailingZeroBitCount
+            targets &= targets &- 1
             let ch = channels + part
             switch status & 0xf0 {
             case 0x80, 0x90:

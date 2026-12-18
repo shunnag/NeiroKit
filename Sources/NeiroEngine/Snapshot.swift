@@ -181,6 +181,7 @@ private struct Snapshot {
         for i in 0..<4 { s.sharedDrums[i].copy(from: shared[i]) }
         for i in 0..<32 { s.localDrums[i].copy(from: local[i]) }
         s.channels.update(from: channels, count: 32)
+        s.rebuildReceivers()
         for i in 0..<32 {
             let id = Int(drumIDs[i])
             s.channels[i].drum = id == 0 ? nil : id == 1 ? s.localDrums + i : s.sharedDrums + (id - 2)

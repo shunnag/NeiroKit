@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     auto *live = neiro_live_create(synth, &piano, nullptr);
     if (!live) { neiro_synth_free(synth); return 1; }
     std::puts("keys,events,p50_us,p99_us,max_us,load_pct,late,overruns,pcm_hash");
-    for (unsigned notes : {16, 64}) for (int n : {0, 1, 4, 16, -4}) run(live, n, notes);
+    for (unsigned notes : {16, 64}) for (int n : {0, 1, 4, 16, 256, -4}) run(live, n, notes);
     bool overflow = neiro_live_overruns(live) != 0;
     neiro_live_free(live);
     return overflow ? 1 : 0;

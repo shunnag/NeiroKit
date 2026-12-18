@@ -63,11 +63,25 @@ extension Synth {
             if profile == Profile.mt32 { initMT32(i) }
             else { choose(i, 0) }
         }
+        rebuildReceivers()
+    }
+
+    // One bit per destination part. Rebuild from the channels after a
+    // reset or restore. Disabled inputs use values outside 0...31.
+    func rebuildReceivers() {
+        receivers.update(repeating: 0, count: 32)
+        for i in 0..<32 {
+            let input = channels[i].input
+            if input < 32 { receivers[input] |= 1 << i }
+        }
     }
 
     func setInput(_ part: Int, _ input: Int) {
-        if channels[part].input == input { return }
+        let old = channels[part].input
+        if old == input { return }
         release(part, ignorePedals: true)
+        if old < 32 { receivers[old] &= ~(1 << part) }
+        if input < 32 { receivers[input] |= 1 << part }
         channels[part].input = input
     }
 

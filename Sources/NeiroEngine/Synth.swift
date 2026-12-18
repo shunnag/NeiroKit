@@ -48,6 +48,7 @@ struct Synth: BitwiseCopyable {
     var preferred = Profile.auto, device = 0
     var dual = false, skipping = false
     let channels: UnsafeMutablePointer<Channel>
+    let receivers: UnsafeMutablePointer<UInt32>
     let modules: UnsafeMutablePointer<Module>
     let streams: UnsafeMutablePointer<MIDIStream>
     let sharedDrums, localDrums: Kit
@@ -60,6 +61,7 @@ struct Synth: BitwiseCopyable {
         self.mapping = ToneMap(bank)
         self.rate = rate
         channels = try storage.make(32) { Channel() }
+        receivers = try storage.buffer(repeating: UInt32(0), count: 32).baseAddress!
         modules = try storage.make(2) {
             try Module(effects: Effects(rate: rate, storage: storage), mix: Mix(storage: storage))
         }

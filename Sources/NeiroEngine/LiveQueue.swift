@@ -37,15 +37,36 @@ struct Slot: ~Copyable {
     var event = Event()
 }
 
-// Only the render thread mutates this state. A min-heap lets a new, late
-// note pass a previously queued future timestamp without sorting a block.
+// Only the render thread mutates this state. Ordered traffic (typical of
+// Core MIDI) drains in FIFO order. A new, earlier timestamp switches the
+// remaining sorted range to a min-heap without sorting the block.
 struct Schedule {
     let pending: UnsafeMutablePointer<Event>
     var exclusive: ExclusiveInput
     var read: UInt64 = 0, playing: UInt64 = 0
     var count = 0
+    private(set) var head = 0
+    private(set) var ordered = true
 
     mutating func push(_ event: Event) {
+        if count == 0 {
+            head = 0
+            ordered = true
+        }
+        if ordered {
+            let end = head + count
+            if end < Live.capacity && (count == 0 || !event.earlier(than: pending[end - 1])) {
+                pending[end] = event
+                count += 1
+                return
+            }
+            // A sorted sequence already satisfies the heap invariant.
+            // Compact at most once before the queue empties, even if it
+            // stays nearly full and one event is consumed per callback.
+            if head != 0 { pending.update(from: pending + head, count: count) }
+            head = 0
+            ordered = false
+        }
         var i = count
         count += 1
         while i > 0 {
@@ -60,6 +81,10 @@ struct Schedule {
     mutating func pop() {
         count -= 1
         if count == 0 { return }
+        if ordered {
+            head += 1
+            return
+        }
         let last = pending[count]
         var i = 0
         while 2 * i + 1 < count {

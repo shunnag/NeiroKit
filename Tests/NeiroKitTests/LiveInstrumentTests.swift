@@ -261,3 +261,36 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
         }
     }
 }
+
+@Test func partiallyConsumedScheduleAcceptsEarlierInputAndCompactsAtCapacity() throws {
+    let font = try Fixture.bank()
+    let live = try LiveInstrument(soundFont: font, preset: piano, sampleRate: 48_000)
+    let ref = try Synthesizer(soundFont: font)
+    // Fill a sorted run. Only the first two entries are due initially.
+    #expect(live.send(0x90, 69, 127, at: time(0)))
+    #expect(live.send(0xb0, 7, 111, at: time(12)))
+    for _ in 0..<1021 { try #require(live.send(0xb0, 11, 100, at: time(91))) }
+    #expect(live.send(0xb0, 120, 0, at: time(100)))
+    let a = block(live, frames: 40, start: time(0))
+    // First two have left the buffer. The third send below must wait
+    // until the first of the newly scheduled notes has been consumed.
+    #expect(live.send(0x90, 60, 91, at: time(60)))
+    #expect(live.send(0x90, 65, 87, at: time(60)))
+    let b = block(live, frames: 32, start: time(40))
+    #expect(live.send(0x90, 70, 114, at: time(77)))
+    let c = block(live, frames: 54, start: time(72))
+    ref.send([0x90, 69, 127])
+    var expected = ref.render(frames: 12)
+    ref.send([0xb0, 7, 111])
+    expected += ref.render(frames: 48)
+    ref.send([0x90, 60, 91, 65, 87])
+    expected += ref.render(frames: 17)
+    ref.send([0x90, 70, 114])
+    expected += ref.render(frames: 14)
+    ref.send([0xb0, 11, 100])
+    expected += ref.render(frames: 9)
+    ref.send([0xb0, 120, 0])
+    expected += ref.render(frames: 26)
+    #expect((a + b + c).elementsEqual(expected))
+    #expect(live.overruns == 0)
+}

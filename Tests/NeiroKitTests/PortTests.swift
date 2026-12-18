@@ -138,3 +138,34 @@ import Testing
         #expect(r.ports == expected)
     }
 }
+
+@Test func fanOutRebuildsAcrossMuteReassignmentResetAndRestore() throws {
+    let s = try Fixture.synth(polyphony: 64)
+    s.send(Wire.xgOn)
+    for part in UInt8(0)...31 { s.send(Wire.xg([8, part, 4, 31])) }
+    let all = try s.snapshot()
+    s.send([0x90, 69, 100])
+    #expect(s.activeVoices == 0)
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 32)
+    s.send([0xbf, 120, 0], port: .b)
+    #expect(s.activeVoices == 0)
+    s.send(Wire.xg([8, 31, 4, 127]) + Wire.xg([8, 0, 4, 0]))
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 30)
+    s.send([0x90, 69, 100])
+    #expect(s.activeVoices == 31)
+    let split = try s.snapshot()
+    s.reset()
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 1)
+    try s.restore(all)
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 32)
+    try s.restore(split)
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 30)
+    s.send(Wire.gsReset)
+    s.send([0x9f, 69, 100], port: .b)
+    #expect(s.activeVoices == 1)
+}

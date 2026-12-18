@@ -167,6 +167,19 @@ run_render mapped "${current[@]}"
 run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
 diff -u "$work/mapped.hashes" "$work/prepared.hashes"
 if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/mapped.hashes"; fi
-echo "# controllers, 96000 Hz, 64 frames"
-link_client "$work/controllers" Benchmarks/Controllers.cpp "${current[@]}"
-"$work/controllers" "$bank"
+run_controllers() {
+    local name=$1
+    shift
+    link_client "$work/$name" Benchmarks/Controllers.cpp "$@"
+    echo "# $name, 96000 Hz, 64 frames"
+    "$work/$name" "$bank" | tee "$work/$name.csv"
+    cut -d, -f1,2,8,9 "$work/$name.csv" > "$work/$name.hashes"
+}
+# The historical sine baseline predates live MIDI input.
+if [[ $compare == yes && $tag == 0.8.0 ]]; then
+    run_controllers "controllers-v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+fi
+run_controllers controllers "${current[@]}"
+if [[ $compare == yes && $tag == 0.8.0 ]]; then
+    diff -u "$work/controllers-v$tag.hashes" "$work/controllers.hashes"
+fi
