@@ -184,6 +184,19 @@ For variations and kits use `Scripts/compare-fluidsynth.sh --pan-at 0:0:60:100,1
 
 As of 0.15.0 the implicit velocity-to-filter route on [SF2 2.01](https://www.suonoelettronico.com/downloads/soundfont_specifications_2_1.pdf#page=53) banks uses a negative unipolar switch. Only velocities 1–63 activate it. Other supported versions retain the continuous [2.04](https://www.synthfont.com/sfspec24.pdf#page=42) response. An instrument overrides a default modulator only when its identity matches, including the secondary source. The built-in CC10 pan range is unchanged. Explicit CC10-to-pan modulators use their full amount, allowing both layers of a stereo instrument to reach the same side. These changes affect live and file playback in all profiles.
 
+### Comparing a SoundFont hardware recording
+
+Set `TEST` to a local copy of [SoundFont Spec Implementation Test v3.1 by S. Christian Collins](https://github.com/mrbumpy409/SoundFont-Spec-Test/tree/07e9de77db6f4c9fdfeacdf69b9c576e1f5f481b). The [macOS utility](../Benchmarks/Response) verifies the MIDI and bank checksums, renders in memory and reads a time-aligned 48 kHz stereo reference. Audio never goes to the device or disk. The first command tests the math with a generated sine and needs no files.
+
+```sh
+swift run --package-path Benchmarks/Response -c release response --self-test
+swift run --package-path Benchmarks/Response -c release response \
+  "$TEST/sf_spec_test.sf2" "$TEST/sf_spec_test.mid" \
+  "$TEST/recordings/Sound Blaster Audigy2 ZS, custom fx.flac" > response.csv
+```
+
+Test 14 compares power-weighted spectral centroids relative to velocity 127 in each group. Test 22 compares normalized left and right RMS at nine pan positions. Its summary gives the largest internal-pan versus CC10 difference for each renderer separately. Both tests isolate specific behaviors. The recording cannot establish full GS or XG fidelity.
+
 ## MIDI profiles and mappings
 
 The default `automatic` profile follows GM, GS and XG mode messages. A GS Reset selects the preferred GS model, defaulting to `sc88Pro`. Use `sc55` for original SC-55 substitution behavior. The later `sc55Map`, `sc88` and `sc88Pro` profiles keep the previous tone for undefined requests. In later GS maps, CC32 selects the part default (0) or one of these three maps (1, 2, 3). In XG, CC0 selects a melodic voice (0), sound effect (64), effects kit (126) or drum kit (127). CC32 selects melodic variations.

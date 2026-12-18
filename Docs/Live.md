@@ -436,6 +436,24 @@ Scripts/compare-fluidsynth.sh --pan-at 0:0:60:100,128:0:42:100 "/path/to/bank.sf
 - `neiro_frame` と `reference_frame` は、絶対振幅がその音のピークの 1% と 0.00005 の大きい方を初めて超えたフレームです。超えなければ −1 です。`envelope` は 10 ms ごとの信号の大きさの推移を比べたコサイン類似度です。ファイル再生の処理単位や各音色の先頭の無音も含むため、楽器として弾いたときの遅延とは区別してください。
 - [FluidSynth の仕様差](https://github.com/FluidSynth/fluidsynth/blob/v2.6.4/doc/wiki/SoundFont.md)には、ベロシティによる既定のフィルター制御を無効にする動作があります。NeiroKit は [SF2 のバージョンとモジュレーター設定](Host.md#sf2-のベロシティとパン)に応じて制御します。差の大きな音色は音源側の設定も確認してください。GS や XG の音色と実機の一致を判定する試験ではありません。
 
+### SoundFont 実機の録音との比較
+
+[計測用の Swift パッケージ](../Benchmarks/Response)は macOS で動きます。S. Christian Collins 氏の [SoundFont Spec Implementation Test v3.1](https://github.com/mrbumpy409/SoundFont-Spec-Test/tree/07e9de77db6f4c9fdfeacdf69b9c576e1f5f481b) を別途用意し、`TEST` にそのディレクトリを指定してください。最初のコマンドは内蔵の正弦波だけで計算を確認できます。
+
+```sh
+swift run --package-path Benchmarks/Response -c release response --self-test
+swift run --package-path Benchmarks/Response -c release response \
+  "$TEST/sf_spec_test.sf2" "$TEST/sf_spec_test.mid" \
+  "$TEST/recordings/Sound Blaster Audigy2 ZS, custom fx.flac" > response.csv
+```
+
+SF2 と MIDI が測定区間に対応したものかを SHA-256 で確認し、48 kHz のステレオ録音と NeiroKit のリミッター前の出力を先頭から順に読みます。結果の 148 行を標準出力、要約を標準エラーに出します。音源も録音もダウンロードせず、PCM をファイルに残しません。別の録音を使う場合は長さと形式だけでなく、先頭の無音を含めた時刻がそろっていることを確認してください。
+
+- **試験 14** は 5 種類のモジュレーター設定を各 8 段階のベロシティで比べます。発音後 40〜245 ms の左右平均に Hann 窓を掛け、16,384 点の FFT で得たパワースペクトルの重心を、各組のベロシティ 127 の値で割ります。この比の差の絶対値を 40 点で平均すると、Audigy 2 ZS の公開録音とのずれは 0.14.0 の 18.86 ポイントから、0.15.0 で 0.34 ポイントになりました。
+- **試験 22** はパンを音源内で指定したときと CC10 で指定したときの左右の音量を比べます。発音後 60〜235 ms の RMS を 9 段階 × 左右で測り、各組の最大値を 1 とします。左右に分かれた音色を片側まで寄せる E と F の最大差は 0.14.0 で 0.5782、0.15.0 で 0.0123、実機の録音で 0.0080 でした。この値は同じ音源内での 2 通りの指定の差です。
+
+明るさと定位に関する限定的なテストです。実機や他のソフトと音量、周波数特性、残響がすべて一致することは保証しません。
+
 ### 出力機器での測定
 
 `--device` は非公開の仮想 Core MIDI 音源からノート 69 を送り、実際の音声コールバックで左右いずれかの振幅が 0.000001 以上になる最初の位置を調べます。リミッターを含む通常のソースノードと同じレンダー処理を通した後、デバイスに渡す前にバッファをゼロにします。マイクは使いません。
