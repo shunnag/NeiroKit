@@ -294,3 +294,92 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect((a + b + c).elementsEqual(expected))
     #expect(live.overruns == 0)
 }
+
+@Test func coincidentControlBurstsMatchTheOriginalMIDIOrder() throws {
+    let ready = try Fixture.bank(Fixture.sf2(depth: 24)).preparing([piano, high])
+    for profile in [MIDIProfile.gm, .xg, .xgLite, .xgLiteExtended, .sc88Pro] {
+        let config = MIDIConfiguration(profile: profile)
+        let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: config)
+        let ref = try Synthesizer(soundFont: ready, configuration: config)
+        var expected: [Float] = []
+        func send(_ status: UInt8, _ a: UInt8, _ b: UInt8, _ port: MIDIPort = .a) {
+            #expect(live.send(status, a, b, port: port, at: time(expected.count / 2)))
+            ref.send(status & 0xe0 == 0xc0 ? [status, a] : [status, a, b], port: port)
+        }
+        func burst(_ channel: UInt8, _ port: MIDIPort, _ count: Int) {
+            for i in 0..<count {
+                let v = UInt8((i * 13 + count) & 127)
+                switch i % 5 {
+                case 0: send(0xe0 | channel, v, 32 + v / 2, port)
+                case 1: send(0xb0 | channel, 11, v, port)
+                case 2: send(0xd0 | channel, v, 0, port)
+                case 3: send(0xb0 | channel, 1, v, port)
+                default: send(0xb0 | channel, 7, 127 - v, port)
+                }
+            }
+        }
+        send(0x90, 60, 95)
+        send(0x91, 64, 97)
+        send(0x90, 69, 102, .b)
+        expected += ref.render(frames: 17)
+        burst(0, .a, 256)
+        burst(1, .a, 14)
+        burst(0, .b, 25)
+        expected += ref.render(frames: 51)
+        burst(0, .a, 19)
+        send(0xb0, 64, 127)
+        send(0x80, 60, 0)
+        burst(0, .a, 33)
+        send(0xc0, 1, 0)
+        send(0x90, 76, 104)
+        burst(0, .a, 127)
+        send(0xb0, 64, 0)
+        expected += ref.render(frames: 5)
+        burst(0, .a, 18)
+        expected += ref.render(frames: 1600)
+        let result = block(live, frames: expected.count / 2, start: time(0))
+        #expect(result.elementsEqual(expected))
+        #expect(live.overruns == 0)
+    }
+}
+
+@Test func coincidentControlsPreserveGSInsertControllerChanges() throws {
+    let ready = try Fixture.bank().preparing([piano])
+    let config = MIDIConfiguration(profile: .sc88Pro)
+    let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: config)
+    let ref = try Synthesizer(soundFont: ready, configuration: config)
+    for payload: [UInt8] in [[0x40, 0x41, 0x22, 1], [0x40, 3, 0, 1, 0], [0x40, 3, 0x1b, 1],
+                             [0x40, 3, 0x1c, 127], [0x40, 3, 0x1d, 0x61], [0x40, 3, 0x1e, 0]] {
+        let sx = Wire.gs(payload)
+        #expect(live.sendSystemExclusive(sx))
+        ref.send(sx)
+    }
+    #expect(live.send(0x90, 60, 99))
+    ref.send([0x90, 60, 99])
+    for n: UInt8 in 0..<90 {
+        #expect(live.send(0xb0, 1, n))
+        #expect(live.send(0xe0, 0, 120 - n))
+        ref.send([0xb0, 1, n, 0xe0, 0, 120 - n])
+    }
+    #expect(block(live, frames: 512).elementsEqual(ref.render(frames: 512)))
+    #expect(live.overruns == 0)
+}
+
+@Test func repeatedFullControlQueuesCanBeReused() throws {
+    let ready = try Fixture.bank().preparing([piano])
+    let live = try LiveInstrument(prepared: ready, sampleRate: 48_000)
+    let ref = try Synthesizer(soundFont: ready)
+    for _ in 0..<3 {
+        for i in 0..<1024 {
+            let value = UInt8(i & 127)
+            #expect(live.send(0xb0, 7, value))
+        }
+        #expect(block(live).allSatisfy { $0 == 0 })
+        ref.send([0xb0, 7, 127])
+        _ = ref.render(frames: 64)
+    }
+    #expect(live.send(0x90, 60, 104))
+    ref.send([0x90, 60, 104])
+    #expect(block(live).elementsEqual(ref.render(frames: 64)))
+    #expect(live.overruns == 0)
+}

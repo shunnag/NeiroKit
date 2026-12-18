@@ -62,6 +62,8 @@ private extension Live {
                     cursor = frame
                 }
             }
+            if schedule.pointee.count >= 8 && next.continuous &&
+                schedule.pointee.foldControls(next, synth, &changes) { continue }
             schedule.pointee.pop()
             if next.status >= 0xf0 {
                 if let data = schedule.pointee.exclusive.consume(next) {

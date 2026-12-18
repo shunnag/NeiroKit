@@ -78,6 +78,45 @@ struct Schedule {
         pending[i] = event
     }
 
+    // No frame or note can observe intermediate values in an adjacent run
+    // of these controls. Keep the last value per destination and route it
+    // through normal receive switches. GS insert controllers can rebuild
+    // a processor on each edit, so they must see every message.
+    mutating func foldControls(_ first: Event, _ synth: Instrument, _ changes: inout ControlChanges) -> Bool {
+        guard ordered, !synth.pointee.modules[0].effects.insertion.controlled else { return false }
+        let channel = first.status & 15
+        var wheel = -1, volume = -1, expression = -1, pressure = -1, bend = -1
+        var used = 0
+        scan: while used < count {
+            let e = pending[head + used]
+            if e.time != first.time || e.route != first.route || e.status & 15 != channel { break }
+            switch e.status & 0xf0 {
+            case 0xb0:
+                switch e.a {
+                case 1: wheel = Int(e.b)
+                case 7: volume = Int(e.b)
+                case 11: expression = Int(e.b)
+                default: break scan
+                }
+            case 0xd0: pressure = Int(e.a)
+            case 0xe0: bend = Int(e.a) | Int(e.b) << 7
+            default: break scan
+            }
+            used += 1
+        }
+        if used < 6 { return false }
+        head += used
+        count -= used
+        if first.route >= 2 { exclusive.cancel(first.stream) }
+        let port = first.port, cc = 0xb0 | Int(channel)
+        if wheel >= 0 { synth.pointee.message(port, cc, 1, wheel, &changes) }
+        if volume >= 0 { synth.pointee.message(port, cc, 7, volume, &changes) }
+        if expression >= 0 { synth.pointee.message(port, cc, 11, expression, &changes) }
+        if pressure >= 0 { synth.pointee.message(port, 0xd0 | Int(channel), pressure, 0, &changes) }
+        if bend >= 0 { synth.pointee.message(port, 0xe0 | Int(channel), bend & 127, bend >> 7, &changes) }
+        return true
+    }
+
     mutating func pop() {
         count -= 1
         if count == 0 { return }
