@@ -132,7 +132,8 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
 @Test func gsInsertMovingEffectsKeepTimeThroughSilenceAndSplitRendering() throws {
     let x = try instrument()
     let y = try instrument()
-    let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144]
+    let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144,
+                 0x151,0x160,0x161,0x170,0x171,0x172,0x173]
     for type in types {
         x.reset()
         y.reset()
@@ -303,4 +304,89 @@ private func tapPeak(_ x: [Float], _ start: Int, _ side: Int = 0) -> Float {
         s.send(patch(0x154))
         #expect(s.render(frames: 60000).allSatisfy { $0 == 0 })
     }
+}
+
+private func upwardCrossings(_ x: [Float], _ side: Int, from frame: Int = 0) -> Int {
+    var count = 0
+    for i in stride(from: 2 * frame + side + 2, to: x.count, by: 2) {
+        if x[i] >= 0 && x[i-2] < 0 { count += 1 }
+    }
+    return count
+}
+
+@Test func gsInsertShiftsTwoIntervalsAndReturnsFeedbackThroughPreDelay() throws {
+    let s = try instrument(44000, 2)
+    let dual = patch(0x160, edits: [(3,76),(4,64),(6,1),(7,52),(8,64),(10,127),(0x12,127)])
+    let x = play(s, dual, 13200)
+    // Input at 880 Hz, count 250 ms after the first grain.
+    #expect(abs(upwardCrossings(x,0,from:2200) - 440) <= 1)
+    #expect(abs(upwardCrossings(x,1,from:2200) - 110) <= 1)
+    let pulse = try burst()
+    let repeatFX = patch(0x161, edits: [(3,64),(5,89),(6,60),(0x12,127),(0x14,64)])
+    let y = play(pulse, repeatFX)
+    #expect(y.prefix(880).allSatisfy { $0 == 0 })
+    #expect(tapPeak(y,440) > 0)
+    #expect(abs(tapPeak(y,881) / tapPeak(y,440) - 0.5) < 1e-5)
+    #expect(abs(tapPeak(y,1322) / tapPeak(y,440) - 0.25) < 1e-5)
+}
+
+@Test func gsInsertSpatialPositionFollowsAzimuthDirectionAndOutputMode() throws {
+    let s = try instrument()
+    let left = patch(0x171, edits: [(3,32)])
+    let right = patch(0x171, edits: [(3,96)])
+    let a = play(s, left)
+    let b = play(s, right)
+    #expect(peak(a) > 3 * peak(a,channel:1))
+    #expect(peak(b,channel:1) > 3 * peak(b))
+    #expect(a.elementsEqual(play(s, left + [0xb0,10,127])))
+    #expect(!a.elementsEqual(play(s, left + set(0x11,1))))
+    let stopped = patch(0x170, edits: [(3,32),(6,0)])
+    #expect(a.elementsEqual(play(s, stopped)))
+    let cw = patch(0x170, edits: [(4,99)])
+    let ccw = cw + set(5,0)
+    let x = play(s, cw)
+    let y = play(s, ccw)
+    #expect(tapPeak(x,2200,1) > 3 * tapPeak(x,2200))
+    #expect(tapPeak(y,2200) > 3 * tapPeak(y,2200,1))
+}
+
+@Test func gsInsertLoFiChoosesMonoAndStereoAndFiltersHeldSamples() throws {
+    let s = try instrument()
+    let dry = play(s, [])
+    let fx = patch(0x172)
+    let mono = play(s, fx)
+    #expect(!mono.elementsEqual(dry))
+    #expect(mono.elementsEqual(play(s, fx + [0xb0,10,0])))
+    #expect(!mono.elementsEqual(play(s, fx + set(4,8))))
+    let stereo = patch(0x173) + [0xb0,10,0]
+    let left = play(s, stereo)
+    #expect(peak(left) > 0 && peak(left,channel:1) == 0)
+    #expect(peak(play(s, stereo + set(0x11,0)),channel:1) > 0)
+    #expect(!left.elementsEqual(play(s, stereo + set(4,2))))
+}
+
+@Test func gsInsertLoFiNoiseRunsOnlyWhileRoutedAndReplaysDeterministically() throws {
+    let s = try instrument()
+    func render(_ setup: [UInt8]) -> [Float] {
+        s.reset()
+        s.send(setup)
+        return s.render(frames: 44000)
+    }
+    let setup = patch(0x173)
+    #expect(peak(render(setup)) == 0)
+    let hum = setup + set(16,127)
+    let fifty = render(hum)
+    #expect(abs(upwardCrossings(fifty,0) - 50) <= 1)
+    #expect(abs(upwardCrossings(render(hum + set(14,1)),0) - 60) <= 1)
+    #expect(peak(render(hum + set(0x12,0))) == 0)
+    for address: UInt8 in [6,10,13,16] {
+        let program = setup + set(address,99)
+        let x = render(program)
+        #expect(peak(x) > 0)
+        #expect(x.elementsEqual(render(program)))
+        s.send(Wire.gs([0x40,0x41,0x22,0]))
+        #expect(peak(s.render(frames: 4096)) == 0)
+    }
+    let white = setup + set(10,127)
+    #expect(!render(white).elementsEqual(render(white + set(8,1))))
 }

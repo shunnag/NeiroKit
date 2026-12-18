@@ -28,6 +28,11 @@ struct GSProcessor {
     private var chorus: GSChorus
     private var delay: GSDelay
     private var room: GSRoom
+    private var pitch: GSPitch
+    private var location: GSLocation
+    private var loFi = GSLoFi()
+
+    var generatesNoise: Bool { code == 0x0173 && loFi.noisy }
 
     init(_ rate: Double, _ corners: FilterCorners, _ curves: XGCurves,
          _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
@@ -41,6 +46,8 @@ struct GSProcessor {
         chorus = GSChorus(history)
         delay = GSDelay(rate, history)
         room = GSRoom(rate, history)
+        pitch = GSPitch(rate, history)
+        location = GSLocation(rate, history)
     }
 
     mutating func clear() {
@@ -59,6 +66,9 @@ struct GSProcessor {
         chorus.clear()
         delay.clear()
         room.clear()
+        pitch.clear()
+        location.clear()
+        loFi.clear()
     }
 
     mutating func advance(_ frames: Int) {
@@ -67,6 +77,8 @@ struct GSProcessor {
         case 0x0122: rotor.advance(frames)
         case 0x0123, 0x0124, 0x0140...0x0144: chorus.advance(frames)
         case 0x0151: delay.advance(frames)
+        case 0x0160, 0x0161: pitch.advance(frames)
+        case 0x0170, 0x0171: location.advance(frames)
         default: break
         }
     }
@@ -75,7 +87,8 @@ struct GSProcessor {
         for i in 0..<count where !bands[i].drained { return false }
         return postLow.drained && postHigh.drained && clip.drained && speaker.drained &&
             cabinet.drained && enhancer.drained && vocal.drained && dynamics.settled &&
-            sweep.drained && rotor.drained && chorus.drained && delay.drained && room.drained
+            sweep.drained && rotor.drained && chorus.drained && delay.drained && room.drained &&
+            pitch.drained && location.drained && loFi.drained
     }
 
     // Mono insertion returns bypass master pan. They need their own delays
@@ -127,8 +140,8 @@ struct GSProcessor {
             let bandIndex = SIMD8<UInt8>(0, 3, 6, 7, 9, 11, 12, 15)
             for i in 0..<8 { band(.peak, gs.cutoff(bandIndex[i] * 8), i + 3, q(p[11])) }
         default:
-            band(.lowShelf, corners[14], 0x13)
-            band(.highShelf, corners[52], 0x14)
+            if p[0x13] != 0 { band(.lowShelf, corners[14], 0x13) }
+            if p[0x14] != 0 { band(.highShelf, corners[52], 0x14) }
         }
     }
 
@@ -145,7 +158,8 @@ struct GSProcessor {
         let old = p
         self.code = code
         p = parameters
-        gain = (mono ? pan(p[0x15]) : .init(repeating: 1)) * (Double(p[0x16]) / 127)
+        let panned = mono && code != 0x0170 && code != 0x0171
+        gain = (panned ? pan(p[0x15]) : .init(repeating: 1)) * (Double(p[0x16]) / 127)
         var updateTone = reset
         if code == 0x0100 || code == 0x0101 {
             for i in 3...12 where p[i] != old[i] { updateTone = true }
@@ -178,6 +192,13 @@ struct GSProcessor {
             delay.configure(code, p, gs, reset: reset)
         case 0x0155:
             room.configure(p, gs)
+        case 0x0160, 0x0161:
+            pitch.configure(code, p, reset: reset)
+        case 0x0170, 0x0171:
+            location.configure(code, p, rate, reset: reset)
+        case 0x0172, 0x0173:
+            let update = reset || p[3] != old[3] || p[4] != old[4] || p[5] != old[5]
+            loFi.configure(code, p, gs, rate, updateFilters: update)
         case 0x0130, 0x0131:
             dynamics.configureGS(limiter: code == 0x0131, a: p[3], b: p[4], c: p[5],
                                  post: p[code == 0x0131 ? 6 : 5], curves: curves)
@@ -185,7 +206,7 @@ struct GSProcessor {
         }
     }
 
-    mutating func process(_ input: SIMD2<Float>) -> SIMD2<Float> {
+    mutating func process(_ input: SIMD2<Float>, generate: Bool) -> SIMD2<Float> {
         active = true
         var x = Pair(input)
         switch code {
@@ -206,6 +227,9 @@ struct GSProcessor {
         case 0x0123, 0x0124, 0x0140...0x0144: x = chorus.process(x)
         case 0x0150...0x0154, 0x0157: x = delay.process(x)
         case 0x0155: x = room.process(x)
+        case 0x0160, 0x0161: x = pitch.process(x)
+        case 0x0170, 0x0171: x = location.process(x)
+        case 0x0172, 0x0173: x = loFi.process(x, generate: generate)
         case 0x0125, 0x0126: x = sweep.level(x, pan: code == 0x0126)
         case 0x0130, 0x0131: x = dynamics.process(x, stereo: false)
         default: break

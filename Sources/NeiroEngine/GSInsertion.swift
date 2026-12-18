@@ -102,8 +102,11 @@ struct GSInsertion {
     }
 
     var mask: UInt32 { settings.program == 0 ? 0 : settings.parts }
-    var hasTail: Bool { tail > 0 }
-    var mono: Bool { spec.mono }
+    private var generatesNoise: Bool {
+        settings.program == 0x0173 && settings.parts != 0 && dsp.pointee.generatesNoise
+    }
+    var hasTail: Bool { tail > 0 || generatesNoise }
+    var mono: Bool { spec.mono && (settings.program != 0x0173 || settings.parameters[0x11] == 0) }
     var controlled: Bool { settings.parameters[0x1b] != 0 || settings.parameters[0x1d] != 0 }
 
     mutating func clear() {
@@ -171,7 +174,7 @@ struct GSInsertion {
         let p = settings.active(spec)
         sends = SIMD3(Float(p[0x17]), Float(p[0x18]), Float(p[0x19])) / 127
         if settings.program != GSInsertionSettings.gate {
-            dsp.pointee.configure(settings.program, p, mono: spec.mono, reset: reset)
+            dsp.pointee.configure(settings.program, p, mono: mono, reset: reset)
             return
         }
         let balance = Float(p[0x12]) / 127
@@ -251,17 +254,18 @@ extension GSInsertion {
     }
 
     private mutating func processPatch(_ mix: Mix, _ frames: Int, _ useEQ: Bool, _ bands: SIMD4<UInt8>) {
-        let mono = spec.mono
-        if mono { dsp.pointee.postEQ(useEQ ? bands : .init(0, 64, 0, 64)) }
+        let generate = generatesNoise
+        let mono = self.mono
+        dsp.pointee.postEQ(mono && useEQ ? bands : .init(0, 64, 0, 64))
         let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
         for i in 0..<frames {
             let pair = SIMD2(mix.insertL[i], mix.insertR[i])
-            if pair != .zero { tail = 128 }
+            if pair != .zero || generate { tail = 128 }
             if tail == 0 {
                 dsp.pointee.advance(1)
                 continue
             }
-            let output = dsp.pointee.process(pair)
+            let output = dsp.pointee.process(pair, generate: generate)
             let send = sends * ((output.x + output.y) * 0.70710677)
             mix.room[i] += send.x
             mix.chorus[i] += send.y

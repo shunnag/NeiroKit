@@ -305,6 +305,77 @@ struct GSProgram {
             set(0x12, 41)
             tone(0, -3)
             set(0x16, 112)
+        case 0x0160, 0x0161: // Dual or feedback pitch shifter
+            first = 3
+            let echo = code == 0x0161
+            second = echo ? 5 : 7
+            set(3, 71, 76, low: 40)
+            set(4, echo ? 64 : 62, 114, low: 14)
+            if echo {
+                feedback(5, 84)
+                set(6, 95)
+                set(7, 2, 4)
+                set(8, 64)
+            } else {
+                set(5, 0)
+                set(6, 64)
+                set(7, 59, 76, low: 40)
+                set(8, 66, 114, low: 14)
+                set(9, 0)
+                set(10, 64)
+                set(11, 2, 4)
+                set(12, 64)
+            }
+            set(0x12, echo ? 64 : 47)
+            tone(0, echo ? -6 : 0)
+            set(0x16, echo ? 127 : 95)
+        case 0x0170, 0x0171: // 3D Auto, Manual
+            mono = true
+            set(3, 64)
+            if code == 0x0170 {
+                first = 4
+                second = 6
+                set(4, 25)
+                set(5, 1, 1)
+                set(6, 1, 1)
+            } else {
+                first = 3
+                second = 0x16
+            }
+            set(0x11, 0, 1)
+            set(0x16, 127)
+        case 0x0172: // Lo-Fi 1
+            first = 0x12
+            second = 0x15
+            set(3, 1, 5)
+            set(4, 5, 8)
+            set(5, 1, 5)
+            set(0x12, 127)
+            tone()
+            pan()
+            set(0x16, 127)
+        case 0x0173: // Lo-Fi 2
+            first = 6
+            second = 0x12
+            set(3, 1, 5)
+            set(4, 0, 2)
+            set(5, 32)
+            set(6, 0)
+            set(7, 64)
+            set(8, 0, 1)
+            set(9, 127)
+            set(10, 0)
+            set(11, 0, 3)
+            set(12, 127)
+            set(13, 0)
+            set(14, 0, 1)
+            set(15, 127)
+            set(16, 0)
+            set(0x11, 1, 1)
+            set(0x12, 127)
+            tone()
+            pan()
+            set(0x16, 127)
         default: supported = false
         }
     }
