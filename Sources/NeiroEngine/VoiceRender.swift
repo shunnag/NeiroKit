@@ -59,8 +59,8 @@ extension Voice {
         // Group the exact control ticks of this request. A MIDI event always
         // ends the request, so cached pitch steps cannot pass a controller.
         var steps = SIMD4<Double>()
-        let vibratoOnly = frames >= 17 && frames <= 64 && region != nil && pitchVibrato != 0 &&
-            pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
+        let vibratoOnly = (dirtied || !steady) && frames >= 17 && frames <= 64 && region != nil &&
+            pitchVibrato != 0 && pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
             filterLFO == 0 && volumeLFO == 0 && !gsWave.active &&
             age >= glideFrames && pitchSweep.end == 0 && fadeFrame == fadeLength
         if vibratoOnly {
@@ -89,7 +89,7 @@ extension Voice {
                     n += count
                     continue
                 }
-                if dirtied || age & 15 == 0 {
+                if dirtied || (!steady && age & 15 == 0) {
                     if vibratoOnly && !dirtied {
                         stride = steps[n / 16]
                         resampler.setStride(stride)
@@ -134,7 +134,9 @@ extension Voice {
                             position = begin + fmod(position - begin, end - begin)
                             if position < end { continue }
                         } else if position.plusProduct(Double(length &- 1), stride) >= end {
-                            let prefix = max(1, Int((end - position) / stride))
+                            // A fractional final interval still contains one sample.
+                            // span verifies the last position with repeated additions.
+                            let prefix = max(1, Int(((end - position) / stride).rounded(.up)))
                             if prefix < length {
                                 length = prefix
                                 count = min(count, prefix)

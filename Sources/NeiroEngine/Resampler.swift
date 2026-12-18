@@ -81,6 +81,10 @@ struct Unfiltered: SampleProcessor {
 // A windowed-sinc interpolator. Select a narrower passband when stepping
 // faster than the source to keep upper partials from folding back.
 struct Resampler {
+    // 63 intervals at 3 source points per frame plus 34 for the
+    // interpolation window and rounding. Share one workspace per synth.
+    static let scratchCount = 224
+
     let kernels: UnsafePointer<Float>
     private var band: UnsafePointer<Float>
 
@@ -140,7 +144,7 @@ struct Resampler {
         } else {
             // Adjacent windows share almost all samples. Decode each point once.
             let points = simd_long(SIMD2(Double(count &- 1) * step, 0)).x &+ 34
-            if points > 96 { return false }
+            if points > Self.scratchCount { return false }
             bank.decode(start: start, count: min(points, end - start), into: scratch)
             samples = UnsafePointer(scratch)
         }
@@ -186,18 +190,21 @@ struct Resampler {
         guard count > 0, position >= Double(begin), position < Double(end) else { return false }
         let first = Int(position), start = first &- 15
         let estimate = position.plusProduct(Double(count &- 1), step)
+        // Reject a clear crossing before replaying each phase increment.
+        // The precise cursor check below decides the final sample.
+        if count <= Mix.blockSize && estimate >= Double(end) + 1 { return false }
         let limit: Int
         // With at most 64 additions at 32-bit SF2 indices, cumulative
         // roundoff is less than a sample. Reserve one extra point when
         // there is room. Near a boundary use the exact scalar cursor.
-        if count <= Mix.blockSize && estimate + 18 < Double(min(end, start + 96)) {
+        if count <= Mix.blockSize && estimate + 18 < Double(min(end, start + Self.scratchCount)) {
             limit = Int(estimate) &+ 18
         } else {
             var last = position
             for _ in 1..<count { last += step }
             guard last < Double(end) else { return false }
             limit = Int(last) &+ 17
-            guard limit &- start <= 96 else { return false }
+            guard limit &- start <= Self.scratchCount else { return false }
         }
         let lower = max(start, begin), upper = min(limit, end)
         let target = scratch + (lower &- start)

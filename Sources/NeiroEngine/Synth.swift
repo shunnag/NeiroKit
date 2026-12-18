@@ -75,7 +75,7 @@ struct Synth: BitwiseCopyable {
         let corners = modules[0].effects.eq.corners
         voiceFilters = try storage.make(1) { try XGVoiceFilters(corners, polyphony, storage) }
         samples = try storage.allocate(Float.self, count: Mix.blockSize)
-        scratch = try storage.allocate(Float.self, count: 96)
+        scratch = try storage.allocate(Float.self, count: Resampler.scratchCount)
         integerMix = try storage.allocate(Float.self, count: Mix.blockSize * 2)
         reset()
     }

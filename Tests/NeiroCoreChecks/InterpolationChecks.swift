@@ -14,18 +14,20 @@ enum InterpolationChecks {
         defer { freeBank(handle) }
         let bank = UnsafePointer<Bank>(handle).pointee
         let first = bank.presets[0].regions[0]
-        precondition(first.end - first.begin >= 128)
+        precondition(first.end - first.begin >= 320)
         let storage = Storage()
         defer { withExtendedLifetime(storage) {} }
-        let decoded = try! storage.allocate(Float.self, count: 128)
-        for i in 0..<128 { decoded[i] = bank.sample(first, first.begin + i) }
+        let decoded = try! storage.allocate(Float.self, count: 320)
+        for i in 0..<320 { decoded[i] = bank.sample(first, first.begin + i) }
         // Offset by a float to exercise unaligned vector stores. Keep a
         // guard sample on both sides of variable-length output blocks.
         let buffer = try! storage.allocate(Float.self, count: 66)
         buffer.initialize(repeating: 0, count: 66)
         let block = buffer + 1
         buffer[0] = 123
-        let scratch = try! storage.allocate(Float.self, count: 96)
+        let scratch = try! storage.allocate(Float.self, count: Resampler.scratchCount + 2) + 1
+        scratch[-1] = 789
+        scratch[Resampler.scratchCount] = -789
         var plain = Unfiltered()
         var filter = Resampler(Tables.shared!.kernels)
         var verified = 0, scalar = 0
@@ -111,6 +113,43 @@ enum InterpolationChecks {
                             }
                         }
                     }
+                }
+            }
+            // Force wide interior, attack and loop windows at the largest
+            // step that fits a full block, then straddle the workspace limit.
+            // A failure must leave both the cursor and processor untouched.
+            r.pointee.end = r.pointee.begin + 320
+            r.pointee.loopBegin = r.pointee.begin + 16
+            r.pointee.loopEnd = r.pointee.begin + 300
+            let capacity = Resampler.scratchCount
+            let edge = Double(capacity - 34) / 63
+            let front = Double(r.pointee.begin)
+            let back = Double(r.pointee.loopEnd)
+            for (p, loop, wrapped) in [(front, false, false), (front + 24.75, false, false),
+                                       (front + 16.5, true, true), (back - 189.25, true, false)] {
+                for step in [2.0, 3.0, edge.nextDown, edge, edge.nextUp, edge + 0.1, 22.0] {
+                    filter.setStride(step)
+                    var cursor = p, processor = Counting()
+                    block[64] = 456
+                    let ok = filter.span(bank, r, &cursor, step, loop, wrapped, block, 64,
+                                         scratch: scratch, processor: &processor)
+                    precondition(buffer[0] == 123 && block[64] == 456)
+                    precondition(scratch[-1] == 789 && scratch[capacity] == -789)
+                    if step <= 3 { precondition(ok) }
+                    if !ok {
+                        precondition(cursor == p && processor.count == 0)
+                        scalar += 1
+                        continue
+                    }
+                    var exact = p
+                    for i in 0..<64 {
+                        precondition(exact < Double(loop ? r.pointee.loopEnd : r.pointee.end))
+                        let one = filter.sample(bank, r, exact, loop, wrapped)
+                        precondition((one * Float(i + 1)).bitPattern == block[i].bitPattern)
+                        exact += step
+                        verified += 1
+                    }
+                    precondition(cursor == exact && processor.count == 64)
                 }
             }
         }

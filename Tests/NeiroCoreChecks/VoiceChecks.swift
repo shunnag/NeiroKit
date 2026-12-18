@@ -239,7 +239,7 @@ enum VoiceChecks {
             precondition(abs(oscillator.value(frame) - previous) < 0.000001)
         }
         let output = try! storage.allocate(Float.self, count: 64)
-        let scratch = try! storage.allocate(Float.self, count: 96)
+        let scratch = try! storage.allocate(Float.self, count: Resampler.scratchCount)
         let layer = try! storage.make(1) { first }
         let decoded = try! storage.allocate(Float.self, count: first.end - first.begin)
         bank.decode(start: first.begin, count: first.end - first.begin, into: decoded)
