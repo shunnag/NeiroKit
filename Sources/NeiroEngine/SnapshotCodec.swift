@@ -30,16 +30,19 @@ struct SnapshotCodec {
     static let vl: UInt32 = 1024
     static let drumVelocity: UInt32 = 2048
     static let reserve: UInt32 = 4096
+    static let gsReturns: UInt32 = 8192
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
-        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve
+        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
-                         _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve) -> UInt32 {
+                         _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve,
+                         _ returnsEdited: Bool) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
         if reservation.edited { mask |= reserve }
+        if returnsEdited { mask |= gsReturns }
         if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
@@ -81,6 +84,7 @@ struct SnapshotCodec {
         if mask & vl != 0 { n += 32 * 2 }
         if mask & drumVelocity != 0 { n += 4 * 79 * 2 }
         if mask & reserve != 0 { n += 32 }
+        if mask & gsReturns != 0 { n += 2 * GSReturnSettings.size }
         return n
     }
 
@@ -468,6 +472,24 @@ struct SnapshotCodec {
             let key = mask.trailingZeroBitCount
             try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
             mask &= mask &- 1
+        }
+    }
+
+    mutating func gsReturns(_ s: inout GSReturnSettings, _ profile: Int, _ dual: Bool, _ active: Bool) throws {
+        try byte(&s.character, 0, 7)
+        try byte(&s.time)
+        try byte(&s.feedback)
+        try byte(&s.preDelay)
+        try byte(&s.reverbLPF, 0, 7)
+        try byte(&s.chorusLPF, 0, 7)
+        try byte(&s.delayLPF, 0, 7)
+        try byte(&s.roomToChorus)
+        if profile != Profile.sc55 && profile != Profile.auto { try require(s.roomToChorus == 0) }
+        if !active || Profile.isXG(profile) || profile == Profile.mt32 {
+            try require(s == GSReturnSettings())
+        }
+        if dual || !Profile.canUseGSEQ(profile) {
+            try require(s.preDelay == 0 && s.delayLPF == 0)
         }
     }
 

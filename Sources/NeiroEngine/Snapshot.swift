@@ -6,6 +6,7 @@ struct ModuleState {
     var transpose = 0
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var fx = EffectSettings()
+    var returns = GSReturnSettings()
     var variation = VariationSettings()
 }
 
@@ -64,6 +65,10 @@ private struct Snapshot {
         return false
     }
 
+    var returnsEdited: Bool {
+        modules[0].returns != GSReturnSettings() || (dual && modules[1].returns != GSReturnSettings())
+    }
+
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
         try codec.flag(&dual)
         try codec.uint32(&serial)
@@ -82,7 +87,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve)
+            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -140,7 +145,12 @@ private struct Snapshot {
             if mask & SnapshotCodec.reserve != 0 {
                 try codec.reserve(&reserve, modules[0].profile, modules[1].profile, dual)
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve))
+            if mask & SnapshotCodec.gsReturns != 0 {
+                for i in 0..<2 {
+                    try codec.gsReturns(&modules[i].returns, modules[i].profile, dual, i == 0 || dual)
+                }
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -150,7 +160,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve) == 0)
+            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited) == 0)
         }
         try codec.require(codec.position == codec.size)
         if codec.input != nil && !dual && modules[0].profile == Profile.xg && system == XGSystemPrograms() {
@@ -171,7 +181,7 @@ private struct Snapshot {
             modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
                                      pan: m.pan, tuning: m.tuning, transpose: m.transpose,
                                      mtReverb: m.effects.mtReverb, fx: m.effects.settings,
-                                     variation: m.effects.xg.variation)
+                                     returns: m.effects.returns.settings, variation: m.effects.xg.variation)
         }
         for i in 0..<2 { streams[i].copy(from: s.streams[i]) }
         channels.update(from: s.channels, count: 32)
@@ -246,6 +256,7 @@ private struct Snapshot {
             s.modules[i].effects.clear()
             s.modules[i].effects.mtReverb = m.mtReverb
             s.modules[i].effects.settings = m.fx
+            s.modules[i].effects.returns.configure(m.returns)
             s.modules[i].effects.xg.restore(i == 0 ? programs : XGPrograms(), m.variation)
             s.modules[i].effects.system.restore(system, enabled: i == 0 && !dual && m.profile == Profile.xg)
             s.modules[i].effects.insertion.restore(i == 0 ? insertion : GSInsertionSettings())
@@ -273,7 +284,9 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       module[0].effects.xg.programs, module[0].effects.system.programs,
                                       Instrument(handle).pointee.channels, Instrument(handle).pointee.sharedDrums,
                                       Instrument(handle).pointee.voiceFilters.pointee.settings,
-                                      Instrument(handle).pointee.voices.reserve)
+                                      Instrument(handle).pointee.voices.reserve,
+                                      module[0].effects.returns.settings != GSReturnSettings() ||
+                                        (Instrument(handle).pointee.dual && module[1].effects.returns.settings != GSReturnSettings()))
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

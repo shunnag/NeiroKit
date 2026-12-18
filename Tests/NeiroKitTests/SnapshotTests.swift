@@ -732,3 +732,34 @@ private func replaceChecksum(_ data: inout Data) {
     try copy.restore(original)
     #expect(try copy.snapshot() == original)
 }
+
+@Test func snapshotGSReturnsValidateBothModulesBeforeRestoring() throws {
+    for dual in [false, true] {
+        let source = try makeStateSynth(.sc88Pro)
+        if dual {
+            source.send(Wire.gs([0, 0, 127, 1]))
+            source.send(Wire.gs([0x50, 1, 0x39, 4]))
+        }
+        let original = try source.snapshot()
+        source.send(Wire.gs([0x40, 1, 0x32, 6]))
+        let valid = try source.snapshot()
+        if !dual { #expect(valid.count == original.count + 38 + 4 + 16) }
+        let target = try makeStateSynth(.gm)
+        try target.restore(valid)
+        #expect(try target.snapshot() == valid)
+        target.send([0x90, 69, 110])
+        let before = try target.snapshot()
+        var corrupt: [(Int, UInt8)] = [(0, 8), (1, 128), (2, 128), (3, 128), (4, 8), (5, 8), (6, 8),
+                                       (7, 1), (8, 8), (11, 3), (14, 1), (15, 1)]
+        if dual { corrupt += [(3, 1), (6, 2)] }
+        else { corrupt += [(8, 5), (13, 2)] }
+        for (index, value) in corrupt {
+            var damaged = valid
+            damaged[damaged.count - 16 + index] = value
+            replaceChecksum(&damaged)
+            #expect(throws: Synthesizer.SnapshotError.self) { try target.restore(damaged) }
+            #expect(try target.snapshot() == before)
+            #expect(target.activeVoices == 1)
+        }
+    }
+}

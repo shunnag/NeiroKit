@@ -84,9 +84,10 @@ private struct Room {
         d.move(frames)
     }
 
+    @discardableResult
     @inline(__always)
     mutating func reflect(_ input: Float, _ offset: Int, _ s: EffectSettings,
-                          _ left: inout Float, _ right: inout Float) {
+                          _ left: inout Float, _ right: inout Float) -> Float {
         let i = a.pos + offset, j = b.pos + offset, k = c.pos + offset, m = d.pos + offset
         let x = SIMD4(a.samples[i], b.samples[j], c.samples[k], d.samples[m])
         let feedback = SIMD4<Float>(0.76, 0.71, 0.68, 0.66) * s.feedback
@@ -98,6 +99,7 @@ private struct Room {
         d.samples[m] = next.w
         let gain: Float = s.reverbType != 0 ? 0.17 * s.roomLevel : 0
         mixReturn(gain * (x.x + x.y - x.z + x.w), gain * (x.x - x.y + x.z + x.w), s.returnPan, &left, &right)
+        return gain * (x.x + x.w)
     }
 }
 
@@ -110,6 +112,7 @@ struct Effects {
     private var chorusStarted = false
     var xg: XGRack
     var system: XGSystem
+    var returns: GSReturns
     var insertion: GSInsertion
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var settings = EffectSettings()
@@ -124,6 +127,7 @@ struct Effects {
         delayLine = try Line(Int(rate * 5) + 2, storage)
         let curves = try XGCurves(rate, storage)
         xg = try XGRack(rate: rate, corners: eq.corners, curves: curves, primary: primary, storage: storage)
+        returns = try GSReturns(rate, storage)
         system = try XGSystem(rate, eq.corners, curves, primary: primary, storage: storage)
         insertion = try GSInsertion(rate: rate, history: xg.history, corners: eq.corners,
                                     curves: curves, storage: storage)
@@ -142,6 +146,7 @@ struct Effects {
 
     mutating func clearShared() {
         room.clear()
+        returns.clear()
         chorusLine.clear()
         chorusStarted = false
         delayLine.pos = 0
@@ -158,9 +163,20 @@ struct Effects {
         insertion.restore(GSInsertionSettings())
         eq.restore(EQSettings())
         settings = EffectSettings()
+        returns.configure(GSReturnSettings())
         mtReverb = .init(0, 5, 3, 0)
         settings.delayEnabled = !dual && (profile == Profile.sc88 || profile == Profile.pro || profile == Profile.map55)
+        if Profile.isGS(profile) {
+            gsParameter(0x38, 2)
+            if settings.delayEnabled { settings.delayFeedback = 16 / 68 }
+        }
         if profile == Profile.mt32 { setMTReverb(mtReverb) }
+    }
+
+    mutating func setReturns(_ edits: GSReturnSettings) {
+        if returns.echo != (edits.character >= 6) { room.clear() }
+        returns.configure(edits)
+        if tail > 0 && returns.echo { tail = max(tail, returns.duration) }
     }
 
     @inline(__always)
@@ -195,13 +211,23 @@ struct Effects {
         else { insertion.advance(frames) }
         if gsEQ { eq.apply(mix, frames) }
         if !processSends { return }
+        // Specialize once per block. Leave default reverb and the direct
+        // attack path free of per-sample parameter checks.
+        if returns.processing { shared(mix, frames, extended: true) }
+        else { shared(mix, frames, extended: false) }
+    }
+
+    @inline(__always)
+    private mutating func shared(_ mix: Mix, _ frames: Int, extended: Bool) {
         let s = settings
         let tau = 2 * Double.pi
         let step = tau * Double(s.chorusRate) / rate
-        let lifetime = Int(rate * (s.delayEnabled ? 10 : 4))
+        let echo = extended && returns.echo
+        let toChorus = extended ? returns.toChorus(s) : 0
+        let lifetime = max(Int(rate * (s.delayEnabled ? 10 : 4)), echo ? returns.duration : 0)
         // For reverb alone, run to the nearest wrap. Keep the chorus clock
         // advancing in sample order for a later CC93.
-        if mix.sends <= 1 && tail > frames && !chorusStarted && delayFilled == 0 &&
+        if !extended && mix.sends <= 1 && tail > frames && !chorusStarted && delayFilled == 0 &&
             mtReverb[0] != 3 {
             var offset = 0
             while offset < frames {
@@ -230,24 +256,44 @@ struct Effects {
             if reverb != 0 || chorus != 0 || (s.delayEnabled && delay != 0) { tail = lifetime }
             if tail > 0 {
                 // Once started, process the chorus even after CC93 drops.
-                if chorusStarted || chorus != 0 {
+                var regeneration: Float = 0
+                if chorusStarted || chorus != 0 || toChorus != 0 {
                     chorusStarted = true
                     let mod = sin(phase) * Double(s.chorusDepth)
                     let cl = chorusLine.tap(rate * (Double(s.chorusDelay) + mod))
                     let cr = chorusLine.tap(rate * (Double(s.chorusDelay) + 0.003 - mod))
                     let mean = (cl + cr) * 0.5
-                    chorusLine.samples[chorusLine.pos] = chorus.plusProduct(mean, s.chorusFeedback)
+                    regeneration = mean
+                    if toChorus == 0 {
+                        let input = extended ? returns.chorus(chorus) : chorus
+                        chorusLine.samples[chorusLine.pos] = input.plusProduct(mean, s.chorusFeedback)
+                    }
                     let gain: Float = s.chorusType != 0 ? 0.45 * s.chorusLevel : 0
                     mixReturn(gain * cl, gain * cr, s.chorusPan, &l, &r)
                     reverb = reverb.plusProduct(mean * gain, s.chorusToRoom)
                     delay = delay.plusProduct(mean * gain, s.chorusToDelay)
                 }
-                chorusLine.move(1)
                 phase += step
                 if phase >= tau { phase -= tau }
-                if s.delayEnabled { reverb = reverb.plusProduct(delayed(delay, &l, &r), s.delayToRoom) }
-                room.reflect(reverb, 0, s, &l, &r)
-                room.move(1)
+                if s.delayEnabled {
+                    let input = extended ? returns.delay(delay) : delay
+                    reverb = reverb.plusProduct(delayed(input, &l, &r), s.delayToRoom)
+                }
+                let input = extended ? returns.room(reverb) : reverb
+                let wet: Float
+                if echo {
+                    wet = returns.echoes(input, s.roomLevel, &l, &r)
+                } else {
+                    wet = room.reflect(input, 0, s, &l, &r)
+                    room.move(1)
+                }
+                if toChorus != 0 {
+                    // Read both chorus taps before writing the current frame.
+                    // This breaks the loop without delaying the dry mix.
+                    let source = returns.chorus(chorus.plusProduct(wet, toChorus))
+                    chorusLine.samples[chorusLine.pos] = source.plusProduct(regeneration, s.chorusFeedback)
+                }
+                chorusLine.move(1)
                 tail -= 1
                 if tail == 0 { clearShared() }
             }

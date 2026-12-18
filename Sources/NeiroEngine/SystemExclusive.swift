@@ -144,7 +144,12 @@ extension Synth {
             return
         }
         if mid == 1 && length == 1 {
-            if !dual || low < 0x40 { modules[b].effects.gsParameter(low, value) }
+            // The original SC-55 and double module mode have neither
+            // pre-delay nor the separate GS delay return.
+            let advanced = !dual && Profile.canUseGSEQ(modules[b].profile)
+            if !advanced && (low == 0x37 || low >= 0x40) { return }
+            if low == 0x36 && modules[b].profile != Profile.sc55 && modules[b].profile != Profile.auto { return }
+            modules[b].effects.gsParameter(low, value)
             return
         }
 

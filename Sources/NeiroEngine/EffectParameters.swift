@@ -20,17 +20,54 @@ extension Effects {
     mutating func gsParameter(_ address: Int, _ value: Int) {
         let x = Float(value), unit = x / 127
         switch address {
-        case 0x30, 0x31:
-            let rooms = SIMD8<Float>(0.62, 0.70, 0.78, 0.90, 1, 0.93, 0.80, 0.82)
-            if value < 8 { settings.feedback = rooms[value] }
-        case 0x33: settings.roomLevel = x / 64
-        case 0x34: settings.feedback = Float(0.75).plusProduct(0.5, unit)
-        case 0x38:
-            if value <= 7 {
-                settings.chorusDelay = value == 5 ? 0.004 : 0.016
-                settings.chorusRate = Float(0.35).plusProduct(x, 0.15)
-                settings.chorusFeedback = value >= 5 ? 0.45 : 0.05
+        case 0x30...0x32, 0x34...0x37, 0x39, 0x51:
+            var edits = returns.settings
+            let byte = UInt8(value)
+            switch address {
+            case 0x30 where value < 8:
+                // Macros recall a complete program. Character edits alone
+                // leave the other parameters, including time, intact.
+                let time = SIMD8<UInt8>(32, 42, 50, 56, 64, 60, 58, 68)
+                edits.character = byte
+                edits.time = time[value]
+                edits.feedback = value >= 6 ? 64 : 0
+                edits.preDelay = 0
+                edits.reverbLPF = 0
+                edits.roomToChorus = 0
+                settings.roomLevel = 1
+            case 0x31 where value < 8: edits.character = byte
+            case 0x32 where value < 8: edits.reverbLPF = byte
+            case 0x34: edits.time = byte
+            case 0x35: edits.feedback = byte
+            case 0x36: edits.roomToChorus = byte
+            case 0x37: edits.preDelay = byte
+            case 0x39 where value < 8: edits.chorusLPF = byte
+            case 0x51 where value < 8: edits.delayLPF = byte
+            default: return
             }
+            if address == 0x30 || address == 0x31 || address == 0x34 {
+                let rooms = SIMD8<Float>(0.79, 0.86, 0.92, 0.97, 1, 0.94, 1, 1)
+                let scale = Float(Int(edits.time) - 64) * (edits.time < 64 ? 0.00625 : 0.0039)
+                settings.feedback = rooms[Int(edits.character)] * (1 + scale)
+            }
+            setReturns(edits)
+        case 0x33: settings.roomLevel = x / 64
+        case 0x38 where value < 8:
+            var edits = returns.settings
+            edits.chorusLPF = 0
+            setReturns(edits)
+            settings.chorusLevel = 1
+            settings.chorusToRoom = 0
+            settings.chorusToDelay = 0
+            // The last two programs are stationary short delays.
+            let delay = SIMD8<Float>(48, 65, 80, 95, 55, 20, 110, 127)
+            let depth = SIMD8<Float>(8, 13, 19, 25, 14, 20, 0, 0)
+            let speed = SIMD8<Float>(2, 4, 3, 5, 2, 6, 0, 0)
+            let amount = SIMD8<Float>(0, 5, 8, 12, 75, 98, 0, 85)
+            settings.chorusDelay = delay[value] * 0.0002
+            settings.chorusRate = speed[value] * 0.2
+            settings.chorusDepth = depth[value] / 127 * 0.02
+            settings.chorusFeedback = amount[value] / 127 * 0.9
         case 0x3a: settings.chorusLevel = x / 64
         case 0x3b: settings.chorusFeedback = unit * 0.9
         case 0x3c: settings.chorusDelay = 0.0002 * x
@@ -40,16 +77,20 @@ extension Effects {
         case 0x40: settings.chorusToDelay = unit
         case 0x50:
             if value <= 9 {
+                var edits = returns.settings
+                edits.delayLPF = 0
+                setReturns(edits)
+                settings.delayLevel = 1
                 let stereo = (4...7).contains(value) || value == 9
                 let seconds = SIMD16<Float>(0.34, 0.22, 0.44, 0.64, 0.28, 0.36, 0.48, 0.6,
                                             0.3, 0.4, 0, 0, 0, 0, 0, 0)
                 settings.delayTime = seconds[value]
-                settings.leftRatio = 0.5
-                settings.rightRatio = 1
+                settings.leftRatio = stereo ? 0.5 : 1 / 24
+                settings.rightRatio = stereo ? 1 : 1 / 24
                 settings.leftLevel = stereo ? 1 : 0
                 settings.rightLevel = settings.leftLevel
                 settings.centerLevel = stereo ? 0 : 1
-                settings.delayFeedback = value == 9 ? 0.65 : 0.25
+                settings.delayFeedback = value == 9 ? 0.65 : 16 / 68
                 settings.delayToRoom = value == 8 ? 1 : 0
             }
         case 0x52: if (1...115).contains(value) { settings.delayTime = centerTime(value) }
