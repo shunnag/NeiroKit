@@ -122,3 +122,26 @@ extension Fixture {
     #expect(throws: (any Error).self) { try r.writeWave(to: url) }
     #expect(try Data(contentsOf: url) == bytes)
 }
+
+@Test func channelErrorsReportTheOffendingByteWithinTheSMF() throws {
+    let end: [UInt8] = [0, 0xff, 0x2f, 0]
+    // Two track chunks. The second begins at offset 34. A control byte
+    // cannot serve as either data byte of a channel message.
+    let cases: [([UInt8], String)] = [
+        ([3, 0x80, 0x9a, 111], "Invalid channel data byte 0x9A at track 2, tick 3, byte offset 36."),
+        ([1, 0x90, 48, 90, 0x81, 0, 48, 0xf7], "Invalid channel data byte 0xF7 at track 2, tick 129, byte offset 41."),
+        ([0, 61, 127], "Missing running status before 0x3D at track 2, tick 0, byte offset 35."),
+        ([0, 0xf9], "Unsupported event status 0xF9 at track 2, tick 0, byte offset 35.")
+    ]
+    for (track, expected) in cases {
+        let file = Fixture.midi([end, track + end])
+        for input in [file, (Data([44, 55, 66]) + file).dropFirst(3)] {
+            do {
+                _ = try MIDIFile(data: input)
+                Issue.record("Accepted invalid channel data")
+            } catch NeiroError.invalidMIDI(let message) {
+                #expect(message == expected)
+            }
+        }
+    }
+}

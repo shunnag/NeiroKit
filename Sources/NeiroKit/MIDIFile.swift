@@ -61,7 +61,7 @@ public struct MIDIFile: Sendable {
             let id = try file.integer(4)
             var track = try file.chunk()
             guard id == 0x4d54726b else { continue } // Unknown chunks have the same length prefix.
-            let lastTick = try track.events(into: &raw)
+            let lastTick = try track.events(into: &raw, number: tracks + 1, fileStart: data.startIndex)
             end = max(end, lastTick)
             tracks += 1
         }
@@ -162,8 +162,16 @@ private struct Reader {
         throw NeiroError.invalidMIDI("Variable-length quantity exceeds four bytes.")
     }
 
-    mutating func events(into out: inout [TickEvent]) throws -> UInt64 {
+    mutating func events(into out: inout [TickEvent], number: Int, fileStart: Int) throws -> UInt64 {
         var tick: UInt64 = 0
+        // Report offsets relative to the supplied SMF, even for a slice
+        // of a larger Data buffer. A status byte inside an event is not
+        // a safe place to resynchronize a stream with running status.
+        func unexpected(_ value: UInt8, _ index: Int, _ reason: String) -> NeiroError {
+            let hex = String(format: "0x%02X", value)
+            return .invalidMIDI("\(reason) \(hex) at track \(number), tick \(tick), byte offset \(index - fileStart).")
+        }
+
         var running: UInt8?
         var port: UInt8 = 0
         while cursor < data.endIndex {
@@ -172,7 +180,7 @@ private struct Reader {
             tick = sum
             var status = try byte()
             if status < 128 {
-                guard let running else { throw NeiroError.invalidMIDI("Missing running status.") }
+                guard let running else { throw unexpected(status, cursor - 1, "Missing running status before") }
                 status = running
                 cursor -= 1
             }
@@ -208,11 +216,11 @@ private struct Reader {
                 var bytes = [status]
                 for _ in 0..<n {
                     let value = try byte()
-                    guard value < 128 else { throw NeiroError.invalidMIDI("Invalid channel data byte.") }
+                    guard value < 128 else { throw unexpected(value, cursor - 1, "Invalid channel data byte") }
                     bytes.append(value)
                 }
                 out.append(TickEvent(tick: tick, bytes: bytes, port: port))
-            default: throw NeiroError.invalidMIDI("Unsupported event status.")
+            default: throw unexpected(status, cursor - 1, "Unsupported event status")
             }
         }
         return tick
