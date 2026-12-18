@@ -165,13 +165,14 @@ struct GSSweep {
         return output
     }
 
-    mutating func phaser(_ pair: Pair) -> Pair {
+    mutating func phaser(_ pair: Pair, summed: Bool = false) -> Pair {
         let t = 1 + depth * 0.88 * phase.sine()
         phase.advance(1)
         let k = center * t * t
         let pole = (1 - k) / (1 + k)
         let feed = sqrt(max(0, 1 - pole * pole))
-        let x = pair * (1 - resonance) + last * resonance
+        let input = summed ? Pair(repeating: (pair.x + pair.y) * 0.5) : pair
+        let x = input * (1 - resonance) + last * resonance
         let y = Self.stage(x, &a, pole, feed)
         let z = Self.stage(y, &b, pole, feed)
         let w = Self.stage(z, &c, pole, feed)

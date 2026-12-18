@@ -385,6 +385,12 @@ struct GSProgram {
             midEQ(5, frequency: 72)
             rotary(10)
             set(0x16, 96)
+        case 0x0400...0x0405:
+            guitar(code)
+        case 0x0406:
+            rhodes()
+        case 0x0500:
+            keyboard()
         case 0x1100...0x1108:
             parallel(code)
         default: supported = false
@@ -571,5 +577,129 @@ extension GSProgram {
             set(13, 72)
             set(14, 1, 1)
         }
+    }
+}
+
+extension GSProgram {
+    private mutating func compressor(_ attack: Int, _ sustain: Int, _ level: Int) {
+        set(3, attack)
+        set(4, sustain)
+        set(5, level)
+        set(6, 1, 1)
+    }
+
+    private mutating func guitar(_ code: UInt16) {
+        mono = true
+        first = 8
+        second = 21
+        let bass = code == 0x0405
+        let cabinet = code == 0x0401 || bass
+        if code <= 0x0402 || bass {
+            set(7, 0, 1)
+            set(8, bass ? 48 : 80)
+            set(9, 1, bass ? 2 : 3)
+            set(10, 1, 1)
+            set(cabinet ? 11 : 13, 1, 1)
+        }
+        let cf = cabinet ? 17 : code == 0x0403 ? 12 : 14
+        set(cf, 0, 1)
+        set(cf + 1, bass ? 5 : 8)
+        let depth = SIMD8<UInt8>(30,96,127,40,20,20,0,0)
+        let mix = SIMD8<UInt8>(40,127,50,100,100,64,0,0)
+        let levels = SIMD8<UInt8>(110,80,88,95,76,76,0,0)
+        let n = Int(code - 0x0400)
+        set(cf + 2, Int(depth[n]))
+        feedback(cf + 3, n == 2 ? 89 : n == 3 ? 79 : 102)
+        set(cf + 4, Int(mix[n]))
+        set(22, Int(levels[n]))
+        switch code {
+        case 0x0400:
+            compressor(100, 80, 100)
+            gain(11, 5)
+            gain(12, 10)
+            shortEcho(60, 34, 15)
+        case 0x0401:
+            compressor(70, 127, 90)
+            midEQ(12, frequency: 56, middle: 5, high: -10)
+        case 0x0402:
+            first = 4
+            second = 8
+            set(3, 0, 1)
+            set(4, 60)
+            set(5, 10)
+            set(6, 1, 1)
+            gain(11)
+            gain(12)
+            shortEcho(32, 64, 30)
+        case 0x0403:
+            first = 16
+            second = 20
+            compressor(50, 127, 75)
+            midEQ(7, frequency: 56, middle: 5)
+            set(17, 24)
+            set(18, 40)
+            set(19, 127)
+            set(20, 30)
+        case 0x0404:
+            first = 4
+            set(3, 0, 1)
+            set(4, 55)
+            set(5, 40)
+            set(6, 29)
+            set(7, 80)
+            set(8, 1, 1)
+            midEQ(9, frequency: 72)
+            shortEcho(6, 15, 80)
+        default:
+            compressor(72, 100, 75)
+            midEQ(12, frequency: 72, low: 2, middle: 4)
+        }
+    }
+
+    private mutating func shortEcho(_ time: Int, _ feedback: Int, _ mix: Int) {
+        set(19, time)
+        set(20, feedback)
+        set(21, mix)
+    }
+
+    private mutating func rhodes() {
+        first = 19
+        second = 20
+        set(3, 64)
+        set(4, 64)
+        phaser(5)
+        set(7, 32)
+        set(9, 64)
+        set(10, 0, 1)
+        set(11, 127)
+        set(12, 10)
+        set(13, 8)
+        set(14, 64)
+        feedback(15, 104)
+        set(16, 127)
+        set(17, 0, 1)
+        set(18, 0, 4)
+        set(19, 60)
+        set(20, 64)
+        set(21, 1, 1)
+        set(22, 127)
+    }
+
+    private mutating func keyboard() {
+        first = 3
+        second = 4
+        set(3, 50)
+        set(4, 19)
+        midEQ(5, frequency: 56, low: 3, middle: 5, high: -3)
+        set(10, 71, 76, low: 40)
+        set(11, 64, 114, low: 14)
+        set(12, 2, 4)
+        set(13, 38)
+        phaser(14, speed: 8)
+        set(16, 90)
+        set(17, 80)
+        set(18, 75)
+        shortEcho(20, 64, 40)
+        set(22, 96)
     }
 }

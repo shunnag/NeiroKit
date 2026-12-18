@@ -133,7 +133,8 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
     let x = try instrument()
     let y = try instrument()
     let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144,
-                 0x151,0x160,0x161,0x170,0x171,0x172,0x173,0x300] + Array(0x200...0x20b) + Array(0x1100...0x1108)
+                 0x151,0x160,0x161,0x170,0x171,0x172,0x173,0x300,0x500]
+                + Array(0x200...0x20b) + Array(0x400...0x406) + Array(0x1100...0x1108)
     for type in types {
         x.reset()
         y.reset()
@@ -477,4 +478,81 @@ private func upwardCrossings(_ x: [Float], _ side: Int, from frame: Int = 0) -> 
     let y = play(s, control + [0xb0,17,127])
     #expect(tapPeak(y,440) == tapPeak(x,440))
     #expect(tapPeak(y,880,1) == 0 && tapPeak(y,0,1) > 0)
+}
+
+@Test func gsInsertGuitarStagesRespectSwitchesAndFlangerOnlyFeedback() throws {
+    let s = try instrument()
+    for type in 0x400...0x405 {
+        let setup = patch(type)
+        let active = play(s, setup)
+        let toggle: UInt8 = type == 0x404 ? 8 : 6
+        let cf: UInt8 = type == 0x401 || type == 0x405 ? 17 : type == 0x403 ? 12 : 14
+        #expect(!active.elementsEqual(play(s, setup + set(toggle,0))))
+        #expect(active.elementsEqual(play(s, setup + [0xb0,10,0])))
+        let feedback = set(cf+3,64)
+        #expect(active.elementsEqual(play(s, setup + feedback)))
+        let flange = setup + set(cf,1)
+        #expect(!play(s, flange).elementsEqual(play(s, flange + feedback)))
+        #expect(play(s, flange + set(cf+4,0)).elementsEqual(play(s, setup + set(cf+4,0))))
+    }
+    let bypass = patch(0x400, edits: [(6,0),(13,0),(18,0),(21,0),(22,127)])
+    let dry = play(s, bypass)
+    #expect(dry.elementsEqual(play(s, bypass + set(8,0) + set(11,52) + set(12,76))))
+    let pulse = try burst()
+    let echo = bypass + set(19,127) + set(20,0) + set(21,127)
+    let result = play(pulse, echo, 28400)
+    #expect(tapPeak(result,0) == tapPeak(result,27940))
+    #expect(result[(120*2)..<(27940*2)].allSatisfy { $0 == 0 })
+}
+
+@Test func gsInsertRhodesAndKeyboardRetainTheirStereoDirectPaths() throws {
+    let s = try instrument()
+    let piano = patch(0x406, edits: [(4,0),(9,0),(16,0),(21,0)])
+    let key = patch(0x500, edits: [(4,0),(5,64),(8,64),(9,64),(13,0),(18,0),(21,0),(22,127)])
+    let left: [UInt8] = [0xb0,10,0]
+    let dry = play(s, left)
+    for fx in [piano,key] { #expect(dry.elementsEqual(play(s, fx + left))) }
+    for address: UInt8 in [4,9,16] {
+        #expect(!dry.elementsEqual(play(s, piano + set(address,127) + left)))
+    }
+    let trem = piano + set(21,1) + set(20,127)
+    #expect(!play(s, trem).elementsEqual(play(s, trem + set(17,1))))
+    for address: UInt8 in [4,8,13,18,21] {
+        #expect(!dry.elementsEqual(play(s, key + set(address, address == 8 ? 72 : 127) + set(19,4) + left)))
+    }
+    let ring = key + set(4,127)
+    #expect(!play(s, ring + set(3,1)).elementsEqual(play(s, ring + set(3,90))))
+    let shift = key + set(13,127)
+    #expect(!play(s, shift).elementsEqual(play(s, shift + set(10,52))))
+}
+
+private let gsTypes: [Int] = {
+    let groups = [0x100...0x103,0x110...0x111,0x120...0x126,0x130...0x131,
+                  0x140...0x144,0x150...0x157,0x160...0x161,0x170...0x173,
+                  0x200...0x20b,0x300...0x300,0x400...0x406,0x500...0x500,0x1100...0x1108]
+    return groups.flatMap { Array($0) }
+}()
+
+@Test func gsInsertAllProgramsRecallStateAndHonorGlobalLevel() throws {
+    #expect(Set(gsTypes).count == 64)
+    let s = try instrument(48000)
+    let restored = try instrument(48000)
+    for type in gsTypes {
+        let fx = patch(type)
+        s.reset()
+        s.send(fx)
+        let state = try s.snapshot()
+        s.send(note)
+        let x = s.render(frames: 20011)
+        #expect(x.allSatisfy { $0.isFinite })
+        #expect(peak(x) + peak(x,channel:1) > 0.00001, "type \(type)")
+        try restored.restore(state)
+        #expect(try restored.snapshot() == state)
+        restored.send(note)
+        var y: [Float] = []
+        for n in [1,64,191,4096,15659] { y += restored.render(frames: n) }
+        #expect(x.elementsEqual(y), "restored type \(type)")
+        let muted = play(s, fx + set(0x16,0), 16000)
+        #expect(muted.allSatisfy { $0 == 0 }, "muted type \(type)")
+    }
 }

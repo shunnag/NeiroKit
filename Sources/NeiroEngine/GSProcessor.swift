@@ -22,6 +22,8 @@ struct GSProcessor {
     private var enhancer = StereoSection()
     private var stagePan = Pair(repeating: 1), secondPan = Pair(repeating: 1)
     private var active = false
+    private var ring = Phase(), ringMix = 0.0
+    private var compress = false, distort = false, wah = false, echo = false
     private var dynamics = Dynamics()
     private var sweep = GSSweep(), sweepB = GSSweep()
     private var rotor: GSRotor
@@ -90,6 +92,14 @@ struct GSProcessor {
         case 0x0200...0x020b:
             if code >= 0x0209 { chorus.advance(frames) }
             if !endsWithDelay { chorusB.advance(frames) }
+        case 0x0400...0x0406:
+            chorus.advance(frames)
+            if code == 0x0402 || code == 0x0404 || code == 0x0406 { sweep.advance(frames) }
+            if code == 0x0406 { sweepB.advance(frames) }
+        case 0x0500:
+            ring.advance(frames)
+            pitch.advance(frames)
+            sweep.advance(frames)
         case 0x1100...0x1102:
             chorus.advance(frames)
             if code == 0x1102 { chorusB.advance(frames) }
@@ -164,8 +174,16 @@ struct GSProcessor {
         case 0x0101:
             let bandIndex = SIMD8<UInt8>(0, 3, 6, 7, 9, 11, 12, 15)
             for i in 0..<8 { band(.peak, gs.cutoff(bandIndex[i] * 8), i + 3, q(p[11])) }
-        case 0x020c, 0x0300: middleEQ(5)
-        case 0x1100...0x1108: return
+        case 0x020c, 0x0300, 0x0500: middleEQ(5)
+        case 0x0400, 0x0402:
+            if p[13] != 0 {
+                band(.lowShelf, corners[14], 11)
+                band(.highShelf, corners[52], 12)
+            }
+        case 0x0401, 0x0405: middleEQ(12)
+        case 0x0403: middleEQ(7)
+        case 0x0404: middleEQ(9)
+        case 0x0406, 0x1100...0x1108: return
         default:
             if p[0x13] != 0 { band(.lowShelf, corners[14], 0x13) }
             if p[0x14] != 0 { band(.highShelf, corners[52], 0x14) }
@@ -181,27 +199,36 @@ struct GSProcessor {
         return Pair(sqrt(1 - x), sqrt(1 + x))
     }
 
+    private func toneChanged(_ old: SIMD32<UInt8>) -> Bool {
+        let region: ClosedRange<Int>
+        switch code {
+        case 0x0100, 0x0101: region = 3...12
+        case 0x020c, 0x0300, 0x0500: region = 5...9
+        case 0x0400, 0x0402: region = 11...13
+        case 0x0401, 0x0405: region = 12...16
+        case 0x0403: region = 7...11
+        case 0x0404: region = 9...13
+        case 0x0406, 0x1100...0x1108: return false
+        default: region = 0x13...0x14
+        }
+        for i in region where p[i] != old[i] { return true }
+        return false
+    }
+
     mutating func configure(_ code: UInt16, _ parameters: SIMD32<UInt8>, mono: Bool, reset: Bool) {
         let old = p
         self.code = code
         p = parameters
         let panned = mono && code < 0x0200 && code != 0x0170 && code != 0x0171
         gain = (panned ? pan(p[0x15]) : .init(repeating: 1)) * (Double(p[0x16]) / 127)
-        var updateTone = reset
-        if code == 0x020c || code == 0x0300 {
-            for i in 5...9 where p[i] != old[i] { updateTone = true }
-        } else if code == 0x0100 || code == 0x0101 {
-            for i in 3...12 where p[i] != old[i] { updateTone = true }
-        } else {
-            updateTone = reset || old[0x13] != p[0x13] || old[0x14] != p[0x14]
-        }
-        if updateTone { equalizer() }
+        if reset || toneChanged(old) { equalizer() }
         switch code {
-        case 0x0102, 0x0206...0x0208:
+        case 0x0102, 0x0206...0x0208, 0x0406:
             drive = exp2(Double(p[3]) * (5.0 / 127))
             amount = Double(p[4]) / 127
             if reset { enhancer = StereoSection(.highPass, corner: corners[39]) }
-            if code != 0x0102 { configurePair(reset) }
+            if code == 0x0406 { configureRhodes(reset, old) }
+            else if code != 0x0102 { configurePair(reset) }
         case 0x0103:
             vocal.configure(vowel: Int(p[5]), speed: 1 + Int(p[6] >> 3),
                             drive: p[4] == 1 ? Int(p[3]) : 0, level: 64, corners, curves,
@@ -214,6 +241,10 @@ struct GSProcessor {
             amp.configure(p[3], hard: false, model: 0, enabled: false, gs, reset: reset)
             if p[4] == 0 { amp.clear() }
             rotor.configure(p, rate, reset: reset, start: 10, speed: 19)
+        case 0x0400...0x0405:
+            configureGuitar(reset)
+        case 0x0500:
+            configureKeyboard(reset)
         case 0x1100...0x1108:
             configureParallel(reset)
         case 0x0120, 0x0121, 0x0125, 0x0126:
@@ -244,12 +275,13 @@ struct GSProcessor {
         active = true
         var x = Pair(input)
         switch code {
-        case 0x0102, 0x0206...0x0208:
+        case 0x0102, 0x0206...0x0208, 0x0406:
             // Add the high band's nonlinear residual to its dry stereo path.
             let high = enhancer.step(x) * drive
             let harmonic = high - high / (1 + high * high).squareRoot()
             x += harmonic * (amount / drive)
-            if code != 0x0102 { x = endPair(x) }
+            if code == 0x0406 { x = rhodes(x) }
+            else if code != 0x0102 { x = endPair(x) }
         case 0x0103:
             x = vocal.process(x)
         case 0x0110, 0x0111:
@@ -262,6 +294,8 @@ struct GSProcessor {
             if p[4] != 0 { x = amp.process(x.x) }
             for i in 0..<count { x = bands[i].step(x) }
             return SIMD2<Float>(rotor.process(x) * gain)
+        case 0x0400...0x0405: return SIMD2<Float>(guitar(x) * gain)
+        case 0x0500: return SIMD2<Float>(keyboard(x) * gain)
         case 0x1100...0x1108:
             x = parallel(x)
         case 0x0120: x = sweep.phaser(x)
@@ -358,5 +392,105 @@ extension GSProcessor {
         default: b = sweepB.wah(right)
         }
         return a * stagePan + b * secondPan
+    }
+}
+
+// Instrument-specific series. Stage offsets here are DT1 addresses,
+// not the numbers shown in brackets on the panel.
+extension GSProcessor {
+    private mutating func configureGuitar(_ reset: Bool) {
+        let wahFirst = code == 0x0402 || code == 0x0404
+        let clean = code == 0x0403 || code == 0x0404
+        let withEQ = code == 0x0401 || code == 0x0405
+        compress = !wahFirst && p[6] != 0
+        if compress {
+            dynamics.configureGS(limiter: false, a: p[3], b: p[4], c: 0, post: 0, curves: curves)
+            amount = Double(p[5]) / 127
+        } else {
+            dynamics.clear()
+        }
+        wah = wahFirst && p[code == 0x0404 ? 8 : 6] != 0
+        if wahFirst {
+            // The manual pedal has no LFO or envelope follower.
+            var wahPatch = SIMD32<UInt8>()
+            wahPatch[3] = p[3]
+            wahPatch[5] = p[4]
+            wahPatch[6] = p[5]
+            if code == 0x0404 {
+                wahPatch[7] = p[6]
+                wahPatch[8] = p[7]
+            }
+            sweep.configure(0x0121, wahPatch, gs, curves, rate, reset: reset, rate2: true)
+            if !wah { sweep.clear() }
+        }
+        distort = !clean && p[withEQ ? 11 : 13] != 0
+        if distort {
+            amp.configure(p[8], hard: p[7] == 1, model: p[9], enabled: p[10] != 0, gs, reset: reset)
+        } else {
+            amp.clear()
+        }
+        let i = withEQ ? 17 : code == 0x0403 ? 12 : 14
+        let flange = p[i] != 0
+        chorus.stage(flange: flange, preDelay: flange ? 16 : 64, speed: p[i+1], depth: p[i+2],
+                     fb: p[i+3], mix: p[i+4], rate: rate, reset: reset, mono: true, additive: true)
+        echo = !withEQ
+        if code == 0x0403 {
+            delay.stage(time: p[17], fb: p[18], hf: p[19], mix: p[20], gs, additive: true)
+        } else if echo {
+            delay.stage(time: p[19], fb: p[20], hf: 127, mix: p[21], gs, additive: true)
+        }
+    }
+
+    private mutating func guitar(_ input: Pair) -> Pair {
+        var x = input
+        if compress { x = dynamics.process(x, stereo: false) * amount }
+        if wah { x = sweep.wah(x) }
+        else if code == 0x0402 || code == 0x0404 { sweep.advance(1) }
+        if distort { x = amp.process(x.x) }
+        for i in 0..<count { x = bands[i].step(x) }
+        x = chorus.process(x)
+        return echo ? delay.process(x) : x
+    }
+
+    private mutating func configureRhodes(_ reset: Bool, _ old: SIMD32<UInt8>) {
+        sweep.configure(0x0120, p, gs, curves, rate, reset: reset, start: 5, rate2: true)
+        chorus.stage(flange: p[10] != 0, preDelay: p[12], speed: p[13], depth: p[14],
+                     fb: p[15], mix: p[16], rate: rate, reset: reset, additive: true,
+                     lowPass: p[11] >= 120 ? 0 : gs.cutoff(p[11]), updateFilter: p[11] != old[11])
+        sweepB.configure(0x0125, p, gs, curves, rate, reset: reset, start: 18, rate2: true)
+    }
+
+    private mutating func rhodes(_ input: Pair) -> Pair {
+        let x = chorus.process(sweep.phaser(input, summed: true))
+        if p[21] != 0 { return sweepB.level(x, pan: p[17] != 0) }
+        sweepB.advance(1)
+        return x
+    }
+
+    private mutating func configureKeyboard(_ reset: Bool) {
+        if reset { ring = Phase() }
+        // The ring modulator's frequency is given only as 0...127.
+        let frequency = 5 * exp2(Double(p[3]) / 12)
+        ring.set(min(frequency, rate * 0.45), rate)
+        ringMix = Double(p[4]) / 127
+        var shift = SIMD32<UInt8>()
+        shift[3] = p[10]
+        shift[4] = p[11]
+        shift[5] = 64
+        shift[7] = p[12]
+        shift[8] = 64
+        shift[0x12] = p[13]
+        pitch.configure(0x0161, shift, reset: reset)
+        sweep.configure(0x0120, p, gs, curves, rate, reset: reset, start: 14, rate2: true)
+        delay.stage(time: p[19], fb: p[20], hf: 127, mix: p[21], gs, additive: true)
+    }
+
+    private mutating func keyboard(_ input: Pair) -> Pair {
+        var x = input * (1 - ringMix + ringMix * ring.sine())
+        ring.advance(1)
+        for i in 0..<count { x = bands[i].step(x) }
+        x = pitch.process(x)
+        x = sweep.phaser(x, summed: true)
+        return delay.process(x)
     }
 }
