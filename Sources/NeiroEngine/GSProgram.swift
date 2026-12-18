@@ -94,11 +94,7 @@ struct GSProgram {
         case 0x0120: // Phaser
             first = 3
             second = 4
-            set(3, 36)
-            set(4, 16)
-            set(5, 64)
-            set(6, 16)
-            set(7, 127)
+            phaser(3)
             tone()
             set(0x16, 104)
         case 0x0121: // Auto Wah
@@ -389,6 +385,8 @@ struct GSProgram {
             midEQ(5, frequency: 72)
             rotary(10)
             set(0x16, 96)
+        case 0x1100...0x1108:
+            parallel(code)
         default: supported = false
         }
     }
@@ -466,7 +464,7 @@ extension GSProgram {
 
     private mutating func firstModulation(_ code: UInt16) {
         let flange = code == 0x020a || code == 0x1101
-        set(3, flange ? 16 : 10)
+        set(3, flange || code == 0x1102 ? 16 : 10)
         set(4, flange ? 11 : (code == 0x0209 ? 9 : 8))
         set(5, flange ? 24 : 120)
         if flange { feedback(6, 104) }
@@ -508,5 +506,70 @@ extension GSProgram {
         tone()
         let levels = SIMD16<UInt8>(80,80,80,72,72,72,80,96,88,127,127,112,0,0,0,0)
         set(0x16, Int(levels[n]))
+    }
+}
+
+extension GSProgram {
+    private mutating func phaser(_ i: Int, speed: Int = 16) {
+        set(i, 36)
+        set(i + 1, speed)
+        set(i + 2, 64)
+        set(i + 3, 16)
+        set(i + 4, 127)
+    }
+
+    private mutating func parallel(_ code: UInt16) {
+        let n = Int(code - 0x1100)
+        // Independent pans and levels for the two processors.
+        set(0x12, 64)
+        set(0x13, (3...6).contains(n) ? 96 : 127)
+        set(0x14, 64)
+        set(0x15, n == 3 ? 84 : 127)
+        set(0x16, n <= 1 ? 96 : n == 2 ? 88 : 127)
+        first = n <= 2 ? 7 : 4
+        switch n {
+        case 0...2:
+            firstModulation(code)
+        case 3...6:
+            set(3, 0, 1)
+            set(4, 48)
+            set(5, 1, 3)
+            set(6, 1, 1)
+        default: phaser(3)
+        }
+        switch n {
+        case 0, 1:
+            second = 12
+            echoStage()
+            if n == 0 { set(12, 39) }
+        case 2:
+            second = 12
+            set(8, 16)
+            set(9, 11)
+            set(10, 24)
+            feedback(11, 104)
+            set(12, 64)
+        case 3:
+            second = 9
+            set(8, 1, 1)
+            set(9, 76)
+            set(10, 3, 3)
+            set(11, 1, 1)
+        case 4, 7:
+            second = 17
+            rotary(8)
+        case 5:
+            second = 9
+            phaser(8)
+        default:
+            second = 10
+            set(8, 0, 1)
+            set(9, 0)
+            set(10, 68)
+            set(11, 62)
+            set(12, 40)
+            set(13, 72)
+            set(14, 1, 1)
+        }
     }
 }

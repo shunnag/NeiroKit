@@ -17,13 +17,13 @@ struct GSProcessor {
     private var p = SIMD32<UInt8>()
     private var gain = Pair(repeating: 1)
     private var vocal: VowelFilter
-    private var amp = GSDrive()
+    private var amp = GSDrive(), ampB = GSDrive()
     private var drive = 1.0, amount = 0.0
     private var enhancer = StereoSection()
-    private var stagePan = Pair(repeating: 1)
+    private var stagePan = Pair(repeating: 1), secondPan = Pair(repeating: 1)
     private var active = false
     private var dynamics = Dynamics()
-    private var sweep = GSSweep()
+    private var sweep = GSSweep(), sweepB = GSSweep()
     private var rotor: GSRotor
     private var chorus: GSChorus, chorusB: GSChorus
     private var delay: GSDelay
@@ -63,10 +63,12 @@ struct GSProcessor {
         postLow.clear()
         postHigh.clear()
         amp.clear()
+        ampB.clear()
         enhancer.clear()
         vocal.clear()
         dynamics.clear()
         sweep.clear()
+        sweepB.clear()
         rotor.clear()
         chorus.clear()
         chorusB.clear()
@@ -88,14 +90,22 @@ struct GSProcessor {
         case 0x0200...0x020b:
             if code >= 0x0209 { chorus.advance(frames) }
             if !endsWithDelay { chorusB.advance(frames) }
+        case 0x1100...0x1102:
+            chorus.advance(frames)
+            if code == 0x1102 { chorusB.advance(frames) }
+        case 0x1104...0x1108:
+            if code >= 0x1107 { sweep.advance(frames) }
+            if code == 0x1104 || code == 0x1107 { rotor.advance(frames) }
+            else { sweepB.advance(frames) }
         default: break
         }
     }
 
     var drained: Bool {
         for i in 0..<count where !bands[i].drained { return false }
-        return postLow.drained && postHigh.drained && amp.drained && enhancer.drained && vocal.drained && dynamics.settled &&
-            sweep.drained && rotor.drained && chorus.drained && chorusB.drained &&
+        return postLow.drained && postHigh.drained && amp.drained && ampB.drained &&
+            enhancer.drained && vocal.drained && dynamics.settled &&
+            sweep.drained && sweepB.drained && rotor.drained && chorus.drained && chorusB.drained &&
             delay.drained && room.drained &&
             pitch.drained && location.drained && loFi.drained
     }
@@ -155,6 +165,7 @@ struct GSProcessor {
             let bandIndex = SIMD8<UInt8>(0, 3, 6, 7, 9, 11, 12, 15)
             for i in 0..<8 { band(.peak, gs.cutoff(bandIndex[i] * 8), i + 3, q(p[11])) }
         case 0x020c, 0x0300: middleEQ(5)
+        case 0x1100...0x1108: return
         default:
             if p[0x13] != 0 { band(.lowShelf, corners[14], 0x13) }
             if p[0x14] != 0 { band(.highShelf, corners[52], 0x14) }
@@ -203,6 +214,8 @@ struct GSProcessor {
             amp.configure(p[3], hard: false, model: 0, enabled: false, gs, reset: reset)
             if p[4] == 0 { amp.clear() }
             rotor.configure(p, rate, reset: reset, start: 10, speed: 19)
+        case 0x1100...0x1108:
+            configureParallel(reset)
         case 0x0120, 0x0121, 0x0125, 0x0126:
             sweep.configure(code, p, gs, curves, rate, reset: reset)
         case 0x0122:
@@ -249,6 +262,8 @@ struct GSProcessor {
             if p[4] != 0 { x = amp.process(x.x) }
             for i in 0..<count { x = bands[i].step(x) }
             return SIMD2<Float>(rotor.process(x) * gain)
+        case 0x1100...0x1108:
+            x = parallel(x)
         case 0x0120: x = sweep.phaser(x)
         case 0x0121: x = sweep.wah(x)
         case 0x0122: x = rotor.process(x)
@@ -294,5 +309,54 @@ extension GSProcessor {
 
     private mutating func endPair(_ x: Pair) -> Pair {
         endsWithDelay ? delay.process(x) : chorusB.process(x)
+    }
+}
+
+// In parallel programs Part Pan is the send to the two processors.
+// Their return pans remain independent of the original part positions.
+extension GSProcessor {
+    private mutating func configureParallel(_ reset: Bool) {
+        stagePan = pan(p[0x12]) * (Double(p[0x13]) * (0.7071067811865476 / 127))
+        secondPan = pan(p[0x14]) * (Double(p[0x15]) * (0.7071067811865476 / 127))
+        if code <= 0x1102 {
+            chorus.stage(flange: code == 0x1101, preDelay: p[3], speed: p[4], depth: p[5],
+                         fb: p[6], mix: p[7], rate: rate, reset: reset, mono: true)
+        } else if code <= 0x1106 {
+            amp.configure(p[4], hard: p[3] != 0, model: p[5], enabled: p[6] != 0, gs, reset: reset)
+        } else {
+            sweep.configure(0x0120, p, gs, curves, rate, reset: reset)
+        }
+        switch code {
+        case 0x1100, 0x1101:
+            delay.stage(time: p[8], fb: p[9], hf: p[10], mix: p[12], gs)
+        case 0x1102:
+            chorusB.stage(flange: true, preDelay: p[8], speed: p[9], depth: p[10],
+                          fb: p[11], mix: p[12], rate: rate, reset: reset, mono: true)
+        case 0x1103:
+            ampB.configure(p[9], hard: p[8] != 0, model: p[10], enabled: p[11] != 0, gs, reset: reset)
+        case 0x1104, 0x1107:
+            rotor.configure(p, rate, reset: reset, start: 8, speed: 17)
+        default:
+            sweepB.configure(code == 0x1105 ? 0x0120 : 0x0121, p, gs, curves, rate, reset: reset, start: 8)
+        }
+    }
+
+    private mutating func parallel(_ x: Pair) -> Pair {
+        let left = Pair(repeating: x.x), right = Pair(repeating: x.y)
+        let a, b: Pair
+        switch code {
+        case 0x1100...0x1102: a = chorus.process(left)
+        case 0x1103...0x1106: a = amp.process(x.x)
+        default: a = sweep.phaser(left)
+        }
+        switch code {
+        case 0x1100, 0x1101: b = delay.process(right)
+        case 0x1102: b = chorusB.process(right)
+        case 0x1103: b = ampB.process(x.y)
+        case 0x1104, 0x1107: b = rotor.process(right)
+        case 0x1105: b = sweepB.phaser(right)
+        default: b = sweepB.wah(right)
+        }
+        return a * stagePan + b * secondPan
     }
 }

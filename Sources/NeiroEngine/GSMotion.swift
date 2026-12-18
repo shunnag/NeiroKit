@@ -135,23 +135,24 @@ struct GSSweep {
     }
 
     mutating func configure(_ code: UInt16, _ p: SIMD32<UInt8>, _ gs: GSCurves, _ curves: XGCurves,
-                            _ rate: Double, reset: Bool) {
+                            _ rate: Double, reset: Bool, start i: Int = 3, rate2: Bool = false) {
         if reset { phase.position = 0 }
-        phase.set(gsRate(p[code == 0x0121 ? 7 : 4]), rate)
-        depth = Double(p[5]) / 127
+        let speed = p[i + (code == 0x0121 ? 4 : 1)]
+        phase.set(rate2 ? Double(Int(speed) + 1) / 20 : gsRate(speed), rate)
+        depth = Double(p[i + 2]) / 127
         switch code {
         case 0x0120:
-            center = gs.manual(p[3])
-            resonance = 0.93 * Double(p[6]) / 127
-            mix = Double(p[7]) / 127
+            center = gs.manual(p[i])
+            resonance = 0.93 * Double(p[i + 3]) / 127
+            mix = Double(p[i + 4]) / 127
         case 0x0121:
-            bandPass = p[3] == 1
-            sense = Double(p[4]) / 127 * (p[9] == 0 ? -2 : 2)
-            center = curves.sweep[Int(p[5])].x
-            resonance = 1.5 * exp2(-Double(p[6]) * (4.0 / 127))
-            depth = Double(p[8]) / 127
+            bandPass = p[i] == 1
+            sense = Double(p[i + 1]) / 127 * (p[i + 6] == 0 ? -2 : 2)
+            center = curves.sweep[Int(p[i + 2])].x
+            resonance = 1.5 * exp2(-Double(p[i + 3]) * (4.0 / 127))
+            depth = Double(p[i + 5]) / 127
             decay = curves.peakDecay
-        default: shape = p[3]
+        default: shape = p[i]
         }
     }
 

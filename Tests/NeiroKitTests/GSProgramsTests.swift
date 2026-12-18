@@ -133,7 +133,7 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
     let x = try instrument()
     let y = try instrument()
     let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144,
-                 0x151,0x160,0x161,0x170,0x171,0x172,0x173,0x300] + Array(0x200...0x20b)
+                 0x151,0x160,0x161,0x170,0x171,0x172,0x173,0x300] + Array(0x200...0x20b) + Array(0x1100...0x1108)
     for type in types {
         x.reset()
         y.reset()
@@ -445,4 +445,36 @@ private func upwardCrossings(_ x: [Float], _ side: Int, from frame: Int = 0) -> 
     #expect(!normal.elementsEqual(play(s, data + set(19,127))))
     let c = data + set(0x1d,17) + set(0x1e,127)
     #expect(play(s,c + [0xb0,17,127]).elementsEqual(play(s, data + set(19,127))))
+}
+
+@Test func gsInsertParallelProgramsKeepInputAndOutputPansIndependent() throws {
+    let s = try instrument()
+    let left: [UInt8] = [0xb0,10,0], right: [UInt8] = [0xb0,10,127]
+    for type in 0x1100...0x1108 {
+        // Deliberately exchange returns. Moving Pan on a return must
+        // never feed the other processor.
+        let data = patch(type, edits: [(0x12,127),(0x14,1)])
+        let a = play(s, data + left)
+        let b = play(s, data + right)
+        #expect(peak(a,channel:1) > 0.0001 && peak(a) < 1e-6)
+        #expect(peak(b) > 0.0001 && peak(b,channel:1) < 1e-6)
+        let muteLeft = data + set(0x13,0), muteRight = data + set(0x15,0)
+        #expect(peak(play(s, muteLeft + left),channel:1) == 0)
+        #expect(peak(play(s, muteRight + right)) == 0)
+        #expect(peak(play(s, muteLeft + right)) == peak(b))
+        #expect(peak(play(s, muteRight + left),channel:1) == peak(a,channel:1))
+    }
+}
+
+@Test func gsInsertParallelTimingAndControllerRoutesStaySeparate() throws {
+    let s = try burst()
+    let setup = patch(0x1100, edits: [(3,60),(5,0),(7,127),(8,70),(9,64),(12,127),
+                                      (0x12,1),(0x14,127),(0x16,127)])
+    let x = play(s, setup)
+    #expect(tapPeak(x,440) > 0 && tapPeak(x,440,1) == 0)
+    #expect(tapPeak(x,880) == 0 && tapPeak(x,880,1) > 0)
+    let control = setup + set(0x1d,17) + set(0x1e,0)
+    let y = play(s, control + [0xb0,17,127])
+    #expect(tapPeak(y,440) == tapPeak(x,440))
+    #expect(tapPeak(y,880,1) == 0 && tapPeak(y,0,1) > 0)
 }
