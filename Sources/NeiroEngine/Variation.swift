@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import Darwin
 
 // Rate-independent settings. Keep times in units of 0.1 ms even at low
 // sample rates where a fractional delay may be shorter than one frame.
@@ -18,7 +19,9 @@ struct Variation {
     // change invalidates both histories before either can read it.
     let history: UnsafeMutableBufferPointer<SIMD2<Float>>
     private let rate: Double
-    private var pos = 0, filled = 0, tail = 0
+    private var pos = 0, filled = 0, tail = 0, longest = 0
+    private let smoothing: Float
+    private var repeatGain: Float = 0, repeatMix: Float = 0
     private var left = 0.0, right = 0.0, secondL = 0.0, secondR = 0.0
     private var low = SIMD2<Float>.zero
     private var shift = 0, mix = SIMD2<Float>(repeating: 1)
@@ -26,6 +29,7 @@ struct Variation {
 
     init(rate: Double, storage: Storage, maximum: Double = 1.486) throws {
         self.rate = rate
+        smoothing = Float(1 - exp(-2 * Double.pi * 5_000 / rate))
         history = try storage.buffer(repeating: .zero, count: Int(rate * maximum) + 2)
         setTimes()
     }
@@ -53,6 +57,28 @@ struct Variation {
         right = max(1, Double(settings.times[1]) * rate / 10_000)
         secondL = max(1, Double(settings.times[2]) * rate / 10_000)
         secondR = max(1, Double(settings.times[3]) * rate / 10_000)
+        updateTail(max(left, right, secondL, secondR))
+    }
+
+    // Retire a delay only after an entire tap span of silence. A fixed
+    // timeout either loses late repeats or spends CPU on zeroes. Keep
+    // any pending repeat when the time is lengthened during playback.
+    private mutating func updateTail(_ span: Double) {
+        let frames = Int(span) + 2
+        if tail > 0 { tail = max(1, tail + frames - longest) }
+        longest = frames
+    }
+
+    // The drive chains use the same ring as Variation's fixed delays.
+    // Their taps belong to the program, so don't serialize a second copy.
+    mutating func configureCompound(_ p: XGProgram) {
+        let separate = p.msb == 0x5f
+        left = max(1, Double(p[1]) * rate / 10_000)
+        right = separate ? max(1, Double(p[2]) * rate / 10_000) : left
+        secondL = separate ? max(1, Double(p[3]) * rate / 10_000) : left
+        repeatGain = Float(p[separate ? 4 : 2] - 64) / 68
+        repeatMix = Float(p[separate ? 5 : 3]) / 127
+        updateTail(max(left, right, secondL))
     }
 
     private mutating func program(_ value: Int) {
@@ -168,21 +194,35 @@ struct Variation {
         }
         low.x = low.x.plusProduct(settings.damping, loop.x - low.x)
         low.y = low.y.plusProduct(settings.damping, loop.y - low.y)
-        history[pos] = .init(input.x.plusProduct(settings.feedback.x, low.x),
-                             input.y.plusProduct(settings.feedback.y, low.y))
-        pos += 1
-        if pos == history.count { pos = 0 }
-        if filled < history.count { filled += 1 }
+        store(.init(input.x.plusProduct(settings.feedback.x, low.x),
+                    input.y.plusProduct(settings.feedback.y, low.y)))
         return output
     }
 
+    @inline(__always)
+    private mutating func store(_ signal: SIMD2<Float>) {
+        history[pos] = signal
+        pos += 1
+        if pos == history.count { pos = 0 }
+        if filled < history.count { filled += 1 }
+        if max(abs(signal.x), abs(signal.y)) > 1e-10 { tail = longest }
+        else if tail <= 1 { clear() }
+        else { tail -= 1 }
+    }
+
     mutating func wet(_ input: SIMD2<Float>) -> SIMD2<Float> {
-        if input.x != 0 || input.y != 0 { tail = Int(rate * 10) }
-        if tail == 0 { return .zero }
-        let result = delay(input)
-        tail -= 1
-        if tail == 0 { clear() }
-        return 0.5 * result
+        if tail == 0 && input == .zero { return .zero }
+        return 0.5 * delay(input)
+    }
+
+    mutating func echo(_ input: Float) -> SIMD2<Float> {
+        if tail == 0 && input == 0 { return .zero }
+        let l = tap(left, 0)
+        let r = left == right ? l : tap(right, 0)
+        let loop = left == secondL ? l : tap(secondL, 0)
+        low.x = low.x.plusProduct(smoothing, loop - low.x)
+        store(SIMD2(input.plusProduct(repeatGain, low.x), 0))
+        return SIMD2(repeating: input) + SIMD2(l, r) * repeatMix
     }
 
     mutating func control(_ value: Int) {

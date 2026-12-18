@@ -54,6 +54,7 @@ struct XGRack {
         configure(1, image.second, replace: true)
         dsp[2].configure(image.variation)
         lines[2].restore(v)
+        if image.variation.compound { lines[2].configureCompound(image.variation) }
         route()
     }
 
@@ -169,6 +170,7 @@ struct XGRack {
         }
         if address == 0x40 || p != dsp[2].program {
             dsp[2].configure(p, preserving: address != 0x40)
+            if p.compound { lines[2].configureCompound(p) }
             route()
         }
     }
@@ -204,6 +206,10 @@ struct XGRack {
             return system ? wet : lines[i].mixed(filtered, wet)
         }
         let out = dsp[i].step(x, variation: i == 2, system: system)
+        if i == 2 && dsp[i].program.compound {
+            let echo = lines[i].echo(out.x)
+            return system ? echo * 0.5 : dsp[i].mixed(x, echo)
+        }
         return system ? out * 0.5 : out
     }
 

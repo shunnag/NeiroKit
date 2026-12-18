@@ -12,14 +12,14 @@ struct XGDynamics {
 
     mutating func configure(_ p: XGProgram, _ curves: XGCurves) {
         let ratios = SIMD8<Double>(1, 1.5, 2, 3, 5, 7, 10, 20)
-        let base = p.msb == 0x49 ? 12 : 1
+        let base = p.msb == 0x49 ? 12 : (p.msb == 0x60 ? 11 : 1)
         gate = p.msb == 0x54
         attack = curves.attack[p[base]]
         release = curves.release[p[base + 1]]
         threshold = pow(10, Double(p[base + 2] - 127) / 20)
         slope = gate ? 0 : 1 / ratios[p[base + 3]] - 1
         peakDecay = curves.peakDecay
-        output = p.msb == 0x49 ? 1 : Double(p[gate ? 4 : 5]) / 64
+        output = base > 1 ? 1 : Double(p[gate ? 4 : 5]) / 64
         clear()
     }
 

@@ -102,3 +102,91 @@ private let note: [UInt8] = [0xb0, 91, 0, 93, 0, 10, 0, 0x90, 69, 124]
         #expect(equal == (direction != 3 && direction != 4))
     }
 }
+
+private func transient(_ rate: Int) throws -> Synthesizer {
+    let data = Fixture.sf2(zones: [.init(generators: [(33, -32768), (34, -32768), (53, 0)])])
+    return try Synthesizer(soundFont: Fixture.bank(data), sampleRate: rate)
+}
+
+@Test func xgDistortionDelayTapsAndFilteredFeedbackHaveIndependentTimes() throws {
+    let s = try transient(44_000)
+    for sub: UInt8 in [0, 1] {
+        let taps = param(1, 100) + param(2, 200) + param(3, 300)
+        let tone = param(5, 127) + param(8, 64) + param(9, 64)
+        let program = Wire.xgOn + fx(0x5f, sub) + tone + taps
+        s.send(program + param(4, 64) + note)
+        let direct = s.render(frames: 150)
+        #expect(peak(direct) > 0 && peak(direct) == peak(direct, channel: 1))
+        #expect(peak(s.render(frames: 290)) == 0)
+        let left = s.render(frames: 150)
+        #expect(peak(left) == peak(direct) && peak(left, channel: 1) == 0)
+        _ = s.render(frames: 290)
+        let right = s.render(frames: 150)
+        #expect(peak(right) == 0 && peak(right, channel: 1) == peak(direct))
+        #expect(s.render(frames: 2000).allSatisfy { $0 == 0 })
+
+        func repeatAt(_ level: Int) -> [Float] {
+            s.send(program + param(4, level) + note)
+            _ = s.render(frames: 1760)
+            return s.render(frames: 150)
+        }
+        let positive = repeatAt(94)
+        #expect(peak(positive) > 0.001 && peak(positive) < peak(direct))
+        #expect(repeatAt(34).elementsEqual(positive.map { -$0 }))
+    }
+}
+
+@Test func xgCompoundChainsKeepTheirPreDelayEditsAndRespectDryWet() throws {
+    let s = try Fixture.synth()
+    s.send(Wire.xgOn + note)
+    let dry = s.render(frames: 4096)
+    var patches: Set<[Float]> = []
+    for type: UInt8 in [0x5f, 0x60, 0x61] {
+        for low: UInt8 in [0, 1] {
+            let setting = Wire.xgOn + fx(type, low) + param(1, 170) + param(type == 0x5f ? 5 : 3, 97)
+            s.send(setting)
+            let image = try s.snapshot()
+            s.send(param(1, 14861) + param(1, 0) + param(10, 0))
+            #expect(try s.snapshot() == image)
+            s.send(note)
+            let y = s.render(frames: 4096)
+            #expect(y.allSatisfy { $0.isFinite } && peak(y) > 0.001)
+            patches.insert(y)
+            try s.restore(image)
+            s.send(note)
+            #expect([301, 811, 12, 1, 2971].flatMap { s.render(frames: $0) }.elementsEqual(y))
+            s.send(setting + param(10, 1) + note)
+            #expect(s.render(frames: 4096).elementsEqual(dry))
+            s.send(setting + param(type == 0x5f ? 7 : 5, 0) + note)
+            #expect(s.render(frames: 4096).allSatisfy { $0 == 0 })
+            if type == 0x60 {
+                s.send(setting + param(13, 79) + param(14, 7) + note)
+                #expect(!s.render(frames: 4096).elementsEqual(y))
+            } else if type == 0x61 {
+                s.send(setting + param(12, 90) + note)
+                #expect(!s.render(frames: 4096).elementsEqual(y))
+            }
+        }
+    }
+    #expect(patches.count == 6)
+}
+
+@Test func xgLongRepeatsCanOutlastTenSecondsButNotAProgramChange() throws {
+    let s = try transient(8000)
+    for type: UInt8 in [5, 0x5f, 0x60, 0x61] {
+        var setup = Wire.xgOn + fx(type) + param(1, 14860)
+        if type == 5 {
+            setup += param(2, 14860) + param(4, 14860) + param(5, 122) + param(6, 0)
+        } else if type == 0x5f {
+            setup += param(2, 14860) + param(3, 14860) + param(4, 122)
+        } else {
+            setup += param(2, 122)
+        }
+        s.send(setup + note)
+        _ = s.render(frames: 7 * 11_888)
+        let late = s.render(frames: 300)
+        #expect(peak(late) > 0.0001)
+        s.send(fx(0x5f) + fx(type))
+        #expect(s.render(frames: 12_000).allSatisfy { $0 == 0 })
+    }
+}

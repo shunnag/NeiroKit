@@ -92,7 +92,7 @@ struct XGProcessor {
         let keep = preserving && patch.msb == old.msb && patch.lsb == old.lsb && patch.part == old.part
         program = patch
         if keep && patch.values == old.values { return }
-        if !keep || !(spatial || moving || patch.msb == 0x5d || patch.msb == 0x5e) || (patch.msb == 0x48 && old[11] != patch[11]) { clear() }
+        if !keep || !(spatial || moving || (0x5d...0x61).contains(patch.msb)) || (patch.msb == 0x48 && old[11] != patch[11]) { clear() }
         shift = 0
         useLow = false
         useMid = false
@@ -142,8 +142,22 @@ struct XGProcessor {
             }
         case 0x5d:
             talking.configure(p, corners, motion.curves, sounding: tail != 0)
-        case 0x5e:
-            lofi.configure(p, corners)
+        case 0x5e...0x61:
+            if p.msb == 0x5e {
+                lofi.configure(p, corners)
+            } else {
+                let base = p.msb == 0x5f ? 6 : 4
+                if !keep || old[base] != p[base] || old[base + 1] != p[base + 1] ||
+                    old[base + 2] != p[base + 2] || old[base + 3] != p[base + 3] {
+                    wahDrive.configure(corners, drive: p[base], soft: p.lsb == 1, bass: p[base + 2],
+                                       presence: p[base + 3], volume: p[base + 1])
+                }
+                if p.msb == 0x60 && (!keep || old[11] != p[11] || old[12] != p[12] ||
+                                     old[13] != p[13] || old[14] != p[14]) {
+                    dynamics.configure(p, motion.curves)
+                }
+                if p.msb == 0x61 { touch.configure(p[11], p[12], p[13], p[14] - 52, motion.curves) }
+            }
             dry = min(1, Double(127 - p[10]) / 63)
             wet = min(1, Double(p[10] - 1) / 63)
         case 0x51:
@@ -201,7 +215,7 @@ struct XGProcessor {
         case 0x4e: motion.cutoff(max(0, min(127, p[3] + shift)))
         case 0x52: touch.offset = max(0, min(127, p[2] + shift))
         case 0x51: high = StereoSection(.highPass, corner: corners[min(58, max(28, v))])
-        case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58, 0x5e:
+        case 1...4, 9...11, 0x10...0x14, 0x41...0x44, 0x48, 0x50, 0x57...0x58, 0x5e...0x61:
             let u = max(1, min(127, p[10] + shift))
             dry = min(1, Double(127 - u) / 63)
             wet = min(1, Double(u - 1) / 63)
@@ -236,6 +250,16 @@ struct XGProcessor {
         return result
     }
 
+    func mixed(_ input: SIMD2<Float>, _ effect: SIMD2<Float>) -> SIMD2<Float> {
+        effect * Float(wet) + input * Float(dry)
+    }
+
+    private mutating func gate(_ mono: Double) -> Double {
+        envelope = max(abs(mono), envelope * release)
+        let k = ((envelope - 0.00001) * 10_000).clamped(0, 1)
+        return mono * (k * k * (3 - 2 * k))
+    }
+
     mutating func step(_ input: SIMD2<Float>, variation: Bool, system: Bool) -> SIMD2<Float> {
         if spatial {
             let y = space.process(input)
@@ -265,6 +289,14 @@ struct XGProcessor {
             let y = motion.rotor(SIMD2(bass, horn))
             if tail == 0 { clear(restart: false) }
             return .init(Float(y.x), Float(y.y))
+        case 0x5f...0x61:
+            let mono = SIMD2<Double>(repeating: 0.5 * (pair.x + pair.y))
+            switch program.msb {
+            case 0x60: out = dynamics.process(mono, stereo: false)
+            case 0x61: out = touch.process(mono, motion.curves)
+            default: out = .init(repeating: gate(mono.x))
+            }
+            out = wahDrive.process(out)
         case 0x5d:
             out = talking.process(pair)
         case 0x5e:
@@ -290,9 +322,7 @@ struct XGProcessor {
                 if program.lsb == 1 {
                     mono = dynamics.process(pair, stereo: false).x
                 } else if variation {
-                    envelope = max(abs(mono), envelope * release)
-                    let gate = ((envelope - 0.00001) * 10_000).clamped(0, 1)
-                    mono *= gate * gate * (3 - 2 * gate)
+                    mono = gate(mono)
                 }
                 mono = drive.sample(mono * amount, edge: edge) * level
             }
