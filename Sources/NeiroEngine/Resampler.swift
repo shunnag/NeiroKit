@@ -244,24 +244,33 @@ struct Resampler {
                     let p1 = p + step, p2 = p1 + step, p3 = p2 + step
                     if p >= high || p3 < low {
                         let b = window(p1), c = window(p2), d = window(p3)
-                        var va: Float = 0, vb: Float = 0, vc: Float = 0, vd: Float = 0
-                        for k in 0..<32 {
-                            va = va.plusProduct(a.1[k], a.0[k])
-                            vb = vb.plusProduct(b.1[k], b.0[k])
-                            vc = vc.plusProduct(c.1[k], c.0[k])
-                            vd = vd.plusProduct(d.1[k], d.0[k])
+                        // Each lane computes one sample. Transpose four
+                        // taps at a time to preserve scalar accumulation
+                        // order. Only skip leading zeros common to all four
+                        // windows before the first wrap.
+                        var sum = SIMD4<Float>.zero
+                        let skip = wrapped ? 0 : max(0, begin + 15 - Int(p3))
+                        var k = skip & ~3
+                        while k < 32 {
+                            let s = simd_transpose(simd_float4x4(.read(a.0 + k), .read(b.0 + k),
+                                                               .read(c.0 + k), .read(d.0 + k))).columns
+                            let w = simd_transpose(simd_float4x4(.read(a.1 + k), .read(b.1 + k),
+                                                               .read(c.1 + k), .read(d.1 + k))).columns
+                            sum = sum.plusProduct(w.0, s.0)
+                            sum = sum.plusProduct(w.1, s.1)
+                            sum = sum.plusProduct(w.2, s.2)
+                            sum = sum.plusProduct(w.3, s.3)
+                            k &+= 4
                         }
-                        output[i] = va
-                        output[i &+ 1] = vb
-                        output[i &+ 2] = vc
-                        output[i &+ 3] = vd
+                        UnsafeMutableRawPointer(output + i).storeBytes(of: sum, as: SIMD4<Float>.self)
                         i &+= 4
                         p = p3 + step
                         continue
                     }
                 }
                 var sum: Float = 0
-                for k in 0..<32 { sum = sum.plusProduct(a.1[k], a.0[k]) }
+                let skip = wrapped ? 0 : max(0, begin + 15 - Int(p))
+                for k in skip..<32 { sum = sum.plusProduct(a.1[k], a.0[k]) }
                 output[i] = sum
             }
             i &+= 1

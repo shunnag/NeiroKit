@@ -45,6 +45,10 @@ struct Envelope {
     var level: Float = 0, target: Float = 0, delta: Float = 0, multiplier: Float = 1
     var isVolume = false
 
+    // The two call sites select different fixed sets of generators.
+    // Keep the indices constant so accessing a SIMD64 lane does not
+    // spill the entire vector for every stage.
+    @inline(__always)
     mutating func start(_ rate: Double, _ g: borrowing Generators, _ key: Int, volume: Bool) {
         let first = (volume ? Generator.volDelay : Generator.modDelay).rawValue
         isVolume = volume

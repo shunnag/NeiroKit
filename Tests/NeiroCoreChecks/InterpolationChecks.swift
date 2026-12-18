@@ -19,7 +19,12 @@ enum InterpolationChecks {
         defer { withExtendedLifetime(storage) {} }
         let decoded = try! storage.allocate(Float.self, count: 128)
         for i in 0..<128 { decoded[i] = bank.sample(first, first.begin + i) }
-        let block = try! storage.allocate(Float.self, count: 64)
+        // Offset by a float to exercise unaligned vector stores. Keep a
+        // guard sample on both sides of variable-length output blocks.
+        let buffer = try! storage.allocate(Float.self, count: 66)
+        buffer.initialize(repeating: 0, count: 66)
+        let block = buffer + 1
+        buffer[0] = 123
         let scratch = try! storage.allocate(Float.self, count: 96)
         var plain = Unfiltered()
         var filter = Resampler(Tables.shared!.kernels)
@@ -81,10 +86,12 @@ enum InterpolationChecks {
                                 filter.setStride(step)
                                 let positions = [begin, begin + 0.9999, begin + 14.9, end - 29.1, end - 15.25, end - 0.04]
                                 for position in positions where position >= begin && position < end {
-                                    for count in [4, 5, 8, 15, 16, 17, 32, 63, 64] {
+                                    for count in [1, 2, 3, 4, 5, 7, 8, 13, 15, 16, 17, 19, 32, 47, 63, 64] {
+                                        block[count] = 456
                                         var cursor = position, processor = Counting()
                                         let success = filter.span(bank, r, &cursor, step, loop, wrapped, block, count,
                                                                   scratch: scratch, processor: &processor)
+                                        precondition(buffer[0] == 123 && block[count] == 456)
                                         if !success {
                                             precondition(cursor == position && processor.count == 0)
                                             scalar += 1
@@ -94,7 +101,7 @@ enum InterpolationChecks {
                                         for i in 0..<count {
                                             precondition(p < end)
                                             let one = filter.sample(bank, r, p, loop, wrapped)
-                                            precondition(one.isFinite && one * Float(i + 1) == block[i])
+                                            precondition(one.isFinite && (one * Float(i + 1)).bitPattern == block[i].bitPattern)
                                             p += step
                                             verified += 1
                                         }
