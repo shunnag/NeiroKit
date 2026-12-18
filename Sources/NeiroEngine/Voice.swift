@@ -11,6 +11,9 @@ struct Voice {
     var note: UInt64 = 0, age: UInt64 = 0
     var channel = 0, key = 0, pitchKey = 0, velocity = 0
     var pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false
+    // Set at a control tick. Merely entering sustain between two ticks
+    // does not mean the final value has reached the filter yet.
+    var envelopeHeld = false
     var sampleMode: UInt8 = 0
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
@@ -48,6 +51,8 @@ struct Voice {
         // Release starts at the current modulation, even mid-attack.
         modulation.level = modulationValue(modulation.level)
         modulation.finish()
+        envelopeHeld = false
+        if pitchEnv != 0 || filterEnv != 0 { steady = false }
     }
 
     var releasing: Bool { volume.stage == .release || volume.stage == .done }
@@ -287,7 +292,11 @@ struct Voice {
         stride = stepForPitch(rate, pitch)
         controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
         controlMod = mod
-        steady = !usesLFO && pitchVibrato == 0 && pitchEnv == 0 && filterEnv == 0 && age >= glideFrames
+        // A sustaining or finished mod envelope is constant until an
+        // event changes its routes or releases the voice.
+        envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
+        let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
+        steady = !usesLFO && pitchVibrato == 0 && fixedEnvelope && age >= glideFrames
         if audible { prepareOutput(rate) }
         dirtied = false
     }

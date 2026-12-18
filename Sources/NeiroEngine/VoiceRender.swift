@@ -60,13 +60,17 @@ extension Voice {
         // ends the request, so cached pitch steps cannot pass a controller.
         var steps = SIMD4<Double>()
         let vibratoOnly = frames >= 17 && frames <= 64 && region != nil && pitchVibrato != 0 &&
-            pitchLFO == 0 && pitchEnv == 0 && filterEnv == 0 && filterLFO == 0 && volumeLFO == 0 &&
+            pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
+            filterLFO == 0 && volumeLFO == 0 &&
             age >= glideFrames && fadeFrame == fadeLength
         if vibratoOnly {
+            // Keep the normal pitch evaluation order. Rounding the route
+            // before the vibrato is added changes long-running phase.
+            let offset = Double(pitchEnv * modulation.level)
             var i = (16 - Int(age & 15)) & 15
             if i == 0 && dirtied { i = 16 }
             while i < frames {
-                let pitch = cents + Double(pitchVibrato * vibrato.value(age &+ UInt64(i)))
+                let pitch = cents + Double(pitchVibrato * vibrato.value(age &+ UInt64(i))) + offset
                 steps[i / 16] = stepForPitch(rate, pitch)
                 i += 16
             }

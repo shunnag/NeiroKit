@@ -81,3 +81,44 @@ private func pitchAt(_ samples: [Float], _ center: Int) -> Double {
         verify(a, b, frame: i, envelope: start * (1 - Double(i) / 44000))
     }
 }
+
+@Test func heldModulationResumesAtReleaseAndTracksVibratoWithoutRoundingChanges() throws {
+    // Re-sending the central pitch bend on each scheduled control tick
+    // forces reevaluation without changing the instrument's pitch. This
+    // catches a stale sustain value even if it survives every block size.
+    for rate in [44_100, 96_000] {
+        for (pitch, cutoff) in [(0, 2800), (703, 0), (-521, 3700)] {
+            let gen: [Fixture.Generator] = [
+                (7, pitch), (8, 8373), (9, 53), (11, cutoff), (23, -32768),
+                (25, -32768), (26, -10_000), (27, -32768), (28, -9_200), (29, 317),
+                (30, -7_500), (33, -32768), (34, -32768), (38, -5_600), (54, 1), (53, 0)
+            ]
+            let bank = try Fixture.bank(Fixture.sf2(depth: 24, cycles: 3,
+                                                      zones: [.init(generators: gen)]))
+            let raw = try Synthesizer(soundFont: bank, sampleRate: rate)
+            let ready = try bank.preparing([.init(bank: 0, program: 0)])
+            let cached = try Synthesizer(soundFont: ready, sampleRate: rate)
+            var frame = 0
+            func play(_ bytes: [UInt8], _ frames: Int) {
+                raw.send(bytes)
+                cached.send(bytes)
+                let expected = cached.render(frames: frames)
+                var actual: [Float] = []
+                while actual.count < 2 * frames {
+                    if frame % 16 == 0 { raw.send([0xe0, 0, 64]) }
+                    let count = min(16 - frame % 16, frames - actual.count / 2)
+                    actual += raw.render(frames: count)
+                    frame += count
+                }
+                #expect(expected.elementsEqual(actual))
+            }
+            play([0x90, 64, 109], 971)
+            play([0xb0, 1, 86], 823)
+            play([0xd0, 72], 335)
+            play([0xb0, 64, 127, 11, 91, 0x80, 64, 0], 207)
+            play([0xb0, 1, 0, 0xd0, 0], 405)
+            play([0xb0, 64, 0], rate / 20)
+            #expect(cached.activeVoices == 0)
+        }
+    }
+}

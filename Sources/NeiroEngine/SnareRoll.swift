@@ -56,6 +56,7 @@ extension Voice {
                 wrapped = false
                 volume.strike(after: 0)
                 modulation.strike(after: Int(roll.modulationDelay))
+                envelopeHeld = false
                 filter = Filter()
                 dirtied = true
             }
