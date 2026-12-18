@@ -22,6 +22,7 @@ enum EffectAliases {
         case 32...36: (xg - 31, 122)
         case 48...52: (xg - 47, 123)
         case 65...67: (xg - 63, 124)
+        case 68: (7, 124)
         case 69: (5, 124)
         case 70: (1, 124)
         case 80...88: (xg - 79, 125)
@@ -66,6 +67,7 @@ enum EffectAliases {
         case 65: ["doorcreaking", "creaking", "doorsqueak"].contains(key)
         case 66: key == "door" || key == "doorslam"
         case 67: key == "scratch" || key == "scratchcut"
+        case 68: key == "scratch2" || key == "scratchsplit"
         case 69: key == "windchimes" || key == "windchime"
         case 70: key == "telephone2" || key == "telephonering2"
         case 80: key == "carengine" || key == "carengineignition"

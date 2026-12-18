@@ -336,7 +336,11 @@ struct ToneMap {
             if mixed && !lite && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
             if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
-            if bank.layout.gsEffects & (1 << pc) != 0, let address = EffectAliases.gsAddress(pc),
+            // SC-55 sets have only one scratch. Use the same variant for
+            // Scratch Split only if the original bank lacked Scratch 2.
+            let mask = bank.layout.gsEffects
+            let effect = pc == 68 && mask & (1 << 68) == 0 ? 67 : pc
+            if mask & (1 << effect) != 0, let address = EffectAliases.gsAddress(effect),
                let p = bank.find(address.bank, address.program) {
                 return Choice(p, Resolution.fallback, 0, Reason.missing)
             }

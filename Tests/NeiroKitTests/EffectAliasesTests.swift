@@ -16,7 +16,7 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
         (48, 1, 123, "Dog"), (49, 2, 123, "Horse-Gallop"), (50, 3, 123, "Bird  2"),
         (51, 4, 123, "Kitty"), (52, 5, 123, "Growl"),
         (65, 2, 124, "Door Creaking"), (66, 3, 124, "Door Slam"), (67, 4, 124, "Scratch"),
-        (69, 5, 124, "Wind Chimes"), (70, 1, 124, "Telephone 2"),
+        (68, 7, 124, "Scratch 2"), (69, 5, 124, "Wind Chimes"), (70, 1, 124, "Telephone 2"),
         (80, 1, 125, "Car-Engine"), (81, 2, 125, "Car-Stop"), (82, 3, 125, "Car-Pass"),
         (83, 4, 125, "Car-Crash"), (84, 5, 125, "Siren"), (85, 6, 125, "Train"),
         (86, 7, 125, "Jet Plane"), (87, 8, 125, "StarShip"), (88, 9, 125, "Burst Noise"),
@@ -111,4 +111,28 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
     without.send(Wire.xgOn + Wire.select(64, 0, 85) + [0x90, 69, 100])
     #expect(without.selection()?.resolution == .silent)
     #expect(without.render(frames: 512).allSatisfy { $0 == 0 })
+}
+
+@Test func effectAliasesKeepScratchVariantsSeparateWhenAvailable() throws {
+    let first = SoundFontAddress(bank: 4, program: 124)
+    let second = SoundFontAddress(bank: 7, program: 124)
+    let one = Wire.patch(4, 124, "Scratch")
+    for bank in [try effectBank([one]), try effectBank([one, Wire.patch(7, 124, "Tape Rewind")])] {
+        for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+            let s = try Synthesizer(soundFont: bank, configuration: .init(profile: profile))
+            s.send(Wire.select(64, 0, 68))
+            #expect(s.selection()?.target == first)
+            #expect(s.selection()?.resolution == .fallback)
+            #expect(s.selection()?.program == 68)
+        }
+    }
+    let both = try effectBank([one, Wire.patch(7, 124, "007:124 Scratch 2")])
+    let s = try Synthesizer(soundFont: both)
+    s.send(Wire.xgOn + Wire.select(64, 0, 67))
+    #expect(s.selection()?.target == first)
+    s.send([0xc0, 68])
+    #expect(s.selection()?.target == second)
+    let subset = try Synthesizer(soundFont: both.preparing([first]))
+    subset.send(Wire.xgOn + Wire.select(64, 0, 68))
+    #expect(subset.selection()?.resolution == .silent)
 }
