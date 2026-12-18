@@ -118,7 +118,6 @@ struct Voice {
         switch route {
         case .velocity: value = attenuation[velocity]
         case .volume, .expression: value = attenuation[ch.cc[Int(m.source & 127)]]
-        case .pan: value = source(m.source, ch) * 0.5
         default: value = source(m.source, ch) * source(m.amountSource, ch)
         }
         if route == .wheel && ch.usesGS { return input.plusProduct(value, 10) }
@@ -151,7 +150,6 @@ struct Voice {
             var value = source(m.source, ch) * source(m.amountSource, ch)
             if m.transform == 2 { value = abs(value) }
             let i = Int(m.destination)
-            if m.source == 0x028a && i == Generator.pan.rawValue { value *= 0.5 }
             g.values[i] = g.values[i].plusProduct(value, Float(m.amount))
         }
         return g

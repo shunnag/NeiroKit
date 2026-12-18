@@ -48,7 +48,9 @@ struct Modulator {
             case .pressure: .route(0x000d, .vibLFOPitch, 50)
             case .wheel: .route(0x0081, .vibLFOPitch, 50)
             case .volume: .route(0x0587, .attenuation, 960)
-            case .pan: .route(0x028a, .pan, 1000)
+            // The built-in CC10 response spans -500...+500 pan units.
+            // An explicit bank route can move a stereo pair twice as far.
+            case .pan: .route(0x028a, .pan, 500)
             case .expression: .route(0x058b, .attenuation, 960)
             case .reverb: .route(0x00db, .reverb, 200)
             case .chorus: .route(0x00dd, .chorus, 200)
