@@ -29,7 +29,7 @@ on 0.12.0. Which parts retain their voices can change the PCM hashes.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
---compare checks PCM against the local Git tag 0.11.0, including effects.
+--compare checks PCM against the local Git tag 0.12.0, including effects.
 With --live-cpu or --xg-cpu, --compare-timing checks the workload and every
 onset against 0.10.0. It shows both PCM hashes, allowing differences such as
 the SF2 modulation envelope correction in 0.11.0.
@@ -101,9 +101,8 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.11.0
-    if [[ $saturation == yes ]]; then tag=0.12.0
-    elif [[ $timing == yes ]]; then tag=0.10.0; fi
+    tag=0.12.0
+    if [[ $timing == yes && $saturation == no ]]; then tag=0.10.0; fi
     git archive "refs/tags/$tag" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
