@@ -55,6 +55,13 @@ struct StereoSection {
 
     mutating func clear() { z1 = .zero; z2 = .zero }
 
+    // Check both delays in both channels. A zero crossing at the output
+    // alone says nothing about the next sample. This threshold is many
+    // orders below even the smallest subnormal Float32 sample.
+    var drained: Bool {
+        abs(z1.x) < 1e-80 && abs(z1.y) < 1e-80 && abs(z2.x) < 1e-80 && abs(z2.y) < 1e-80
+    }
+
     @inline(__always)
     mutating func step(_ x: SIMD2<Double>) -> SIMD2<Double> {
         let y = z1.plusProduct(x, .init(repeating: b0))
@@ -226,6 +233,11 @@ struct Equalizer {
         }
     }
 
+    private var drained: Bool {
+        for j in 0..<count where !bands[j].drained { return false }
+        return true
+    }
+
     mutating func apply(_ mix: Mix, _ frames: Int) {
         // No extra frames of latency. A GS part contributes either to the
         // selected dry bus or to the unfiltered bus, never both. XG uses
@@ -234,8 +246,15 @@ struct Equalizer {
         let lifetime = Int(rate * 6)
         for i in 0..<frames {
             var x = SIMD2(Double(l[i]), Double(r[i]))
-            if x != .zero { tail = lifetime }
-            if tail == 0 { continue }
+            if x != .zero {
+                tail = lifetime
+            } else if tail == 0 {
+                continue
+            } else if tail & 127 == 0 && drained {
+                // Periodic in sample time, independent of callback size.
+                clear()
+                continue
+            }
             for j in 0..<count { x = bands[j].step(x) }
             if master {
                 l[i] = Float(x.x)

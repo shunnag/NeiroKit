@@ -147,3 +147,32 @@ private func power(_ a: [Float]) -> Double {
         }
     }
 }
+
+@Test func quietEqualizersStopWithoutTruncatingLongRingingOrChangingTheNextAttack() throws {
+    for p in [MIDIProfile.xg, .sc88Pro] {
+        let eq = p == .xg ? xgEQ(0, 3) : gsEQ(1, 76) + gsEQ(3, 56)
+        let a = try eqSynth(p, rate: 48_000), b = try eqSynth(p, rate: 48_000)
+        for s in [a, b] {
+            s.send(eq + tone())
+            _ = s.render(frames: 4800)
+            s.send([0x80, 69, 0])
+        }
+        let tail = a.render(frames: 96_000)
+        let split = [31, 196, 1537, 47_417, 46_819].flatMap { b.render(frames: $0) }
+        #expect(tail.elementsEqual(split))
+        #expect(peak(tail) > 0)
+        #expect(tail.suffix(4096).allSatisfy { $0 == 0 })
+        a.send(tone())
+        b.send(tone())
+        #expect(a.render(frames: 1000).elementsEqual(b.render(frames: 1000)))
+    }
+
+    // A 32 Hz peak with Q = 12 can ring long after the last sample.
+    let slow = try eqSynth(.xg, rate: 48_000)
+    slow.send(xgEQ(1, 76) + xgEQ(2, 4) + xgEQ(3, 120) + xgEQ(4, 1) + tone(33))
+    _ = slow.render(frames: 4301)
+    slow.send([0x80, 33, 0])
+    _ = slow.render(frames: 96_000)
+    #expect(slow.activeVoices == 0)
+    #expect(peak(slow.render(frames: 4800)) > 0)
+}
