@@ -10,7 +10,7 @@ struct XGProcessor {
     private var useLow = false, useMid = false, useHigh = false
     private var cabinet = StereoSection(), useCabinet = false
     private var drive = DriveCurve()
-    private var dynamics = XGDynamics()
+    private var dynamics = Dynamics()
     private var talking: VowelFilter
     private var lofi: XGLoFi
     private var touch = XGTouch(), wahDrive = XGDriveStage()

@@ -103,6 +103,7 @@ struct Synth: BitwiseCopyable {
             modules[1].effects.clear()
             skipping = true
         }
+        modules[0].effects.insertion.advance(frames)
         for i in 0..<voices.limit where voices.slots[i].region != nil {
             voices.slots[i].advance(frames, rate)
         }
@@ -124,6 +125,7 @@ struct Synth: BitwiseCopyable {
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
             if silent {
+                modules[0].effects.insertion.advance(frames - offset)
                 if applyXG { modules[0].effects.xg.skip(frames - offset) }
                 modules[0].effects.system.skip(frames - offset)
                 if !add {
@@ -169,7 +171,10 @@ struct Synth: BitwiseCopyable {
                         modules[b].effects.eq.apply(mix, count)
                     }
                 }
-                else { modules[b].effects.system.skip(count) }
+                else {
+                    modules[b].effects.insertion.advance(count)
+                    modules[b].effects.system.skip(count)
+                }
                 if add || b > 0 {
                     for i in 0..<count {
                         outL[stride * i] = outL[stride * i].plusProduct(mix.left[i], l)

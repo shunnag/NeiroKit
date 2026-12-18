@@ -7,6 +7,7 @@ struct GSProgram {
     private(set) var initial = SIMD32<UInt8>()
     private var minimum = SIMD32<UInt8>()
     private var maximum = SIMD32<UInt8>()
+    private var feedbackField = 0
     private(set) var first = 0, second = 0
     private(set) var mono = false
     private(set) var supported = true
@@ -15,6 +16,14 @@ struct GSProgram {
         initial[address] = UInt8(value)
         minimum[address] = UInt8(low)
         maximum[address] = UInt8(high)
+    }
+
+    // The effect list quotes 0F...71, but the controller examples on
+    // p.94 explicitly set 00 and 7F. Preserve the raw byte and saturate
+    // at ±98% after applying the controller, not before.
+    private mutating func feedback(_ address: Int, _ value: Int) {
+        feedbackField = address
+        set(address, value)
     }
 
     private mutating func gain(_ address: Int, _ decibels: Int = 0) {
@@ -82,6 +91,141 @@ struct GSProgram {
             tone(0, hard ? -8 : 0)
             pan()
             set(0x16, hard ? 84 : 96)
+        case 0x0120: // Phaser
+            first = 3
+            second = 4
+            set(3, 36)
+            set(4, 16)
+            set(5, 64)
+            set(6, 16)
+            set(7, 127)
+            tone()
+            set(0x16, 104)
+        case 0x0121: // Auto Wah
+            first = 5
+            second = 7
+            set(3, 0, 1)
+            set(4, 0)
+            set(5, 68)
+            set(6, 62)
+            set(7, 40)
+            set(8, 72)
+            set(9, 1, 1)
+            tone()
+            pan()
+            set(0x16, 96)
+        case 0x0122: // Rotary
+            first = 13
+            second = 0x16
+            set(3, 6)
+            set(4, 113)
+            set(5, 24)
+            set(6, 127)
+            set(7, 17)
+            set(8, 120)
+            set(9, 88)
+            set(10, 64)
+            set(11, 96)
+            set(13, 0)
+            tone()
+            set(0x16, 127)
+        case 0x0123: // Stereo Flanger
+            first = 6
+            second = 8
+            set(3, 0, 2)
+            set(4, 127)
+            set(5, 16)
+            set(6, 11)
+            set(7, 24)
+            feedback(8, 104)
+            set(9, 90, 90)
+            set(0x12, 64)
+            tone()
+            set(0x16, 104)
+        case 0x0124: // Step Flanger
+            first = 6
+            second = 8
+            set(3, 10)
+            set(4, 5)
+            set(5, 95)
+            feedback(6, 79)
+            set(7, 90, 90)
+            set(8, 54)
+            set(0x12, 64)
+            tone()
+            set(0x16, 96)
+        case 0x0125, 0x0126: // Tremolo, Auto Pan
+            first = 4
+            second = 5
+            set(3, 0, 4)
+            set(4, 60)
+            set(5, 96)
+            tone()
+            set(0x16, 127)
+        case 0x0130, 0x0131: // Compressor, Limiter
+            first = 0x15
+            second = 0x16
+            if code == 0x0130 {
+                set(3, 72)
+                set(4, 100)
+                set(5, 0, 3)
+            } else {
+                set(3, 85)
+                set(4, 3, 3)
+                set(5, 16)
+                set(6, 0, 3)
+            }
+            tone()
+            pan()
+            set(0x16, code == 0x0130 ? 104 : 127)
+        case 0x0140: // Hexa Chorus
+            first = 4
+            second = 0x12
+            set(3, 24)
+            set(4, 8)
+            set(5, 64)
+            set(6, 5, 20)
+            set(7, 66, 84, low: 44)
+            set(8, 16, 20)
+            set(0x12, 64)
+            tone()
+            set(0x16, 112)
+        case 0x0141: // Tremolo Chorus
+            first = 7
+            second = 0x12
+            set(3, 16)
+            set(4, 8)
+            set(5, 40)
+            set(6, 40, 90)
+            set(7, 60)
+            set(8, 96)
+            set(0x12, 64)
+            tone()
+            set(0x16, 127)
+        case 0x0142: // Stereo Chorus
+            first = 6
+            second = 0x12
+            set(3, 0, 2)
+            set(4, 127)
+            set(5, 10)
+            set(6, 8)
+            set(7, 111)
+            set(9, 90, 90)
+            set(0x12, 64)
+            tone()
+            set(0x16, 104)
+        case 0x0143, 0x0144: // Space D, 3D Chorus
+            first = 4
+            second = 0x12
+            let space = code == 0x0143
+            set(3, space ? 32 : 10)
+            set(4, 8)
+            set(5, space ? 64 : 72)
+            if space { set(6, 90, 90) }
+            else { set(0x11, 0, 1) }
+            set(0x12, 64)
+            tone()
+            set(0x16, space ? 96 : 80)
         case 0x0156: // Gate Reverb
             first = 0x12
             second = 0x16
@@ -129,6 +273,8 @@ struct GSProgram {
         let lo = Int(minimum[target]), hi = Int(maximum[target])
         let scaled = raw * depth * (hi - lo)
         let delta = (scaled + (scaled < 0 ? -denominator : denominator) / 2) / denominator
-        p[target] = UInt8(min(hi, max(lo, Int(p[target]) + delta)))
+        let inverted = target == feedbackField && depth < 0 && p[target] == 127
+        let start = inverted ? 128 : Int(p[target])
+        p[target] = UInt8(min(hi, max(lo, start + delta)))
     }
 }

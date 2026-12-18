@@ -128,3 +128,113 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
         }
     }
 }
+
+@Test func gsInsertMovingEffectsKeepTimeThroughSilenceAndSplitRendering() throws {
+    let x = try instrument()
+    let y = try instrument()
+    let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144]
+    for type in types {
+        x.reset()
+        y.reset()
+        let setup = patch(type)
+        x.send(setup)
+        y.send(setup)
+        x.advance(frames: 521)
+        _ = y.render(frames: 521)
+        if type == 0x122 {
+            x.send(set(13,127))
+            y.send(set(13,127))
+        }
+        x.advance(frames: 39317)
+        for frames in [13,66,5407,79,33752] { _ = y.render(frames: frames) }
+        x.send(note)
+        y.send(note)
+        let whole = x.render(frames: 19072)
+        var chunks: [Float] = []
+        for frames in [1,7,33,4000,86,651,1837,12457] { chunks += y.render(frames: frames) }
+        #expect(whole.allSatisfy { $0.isFinite })
+        #expect(peak(whole) + peak(whole,channel: 1) > 0)
+        #expect(whole.elementsEqual(chunks), "GS type \(type)")
+    }
+}
+
+@Test func gsInsertTremoloAndPanRespectWaveformDepthAndClock() throws {
+    let s = try instrument()
+    // 0x63 is 5 Hz, or 4,400 frames per half period at 44 kHz.
+    let depth: [(UInt8, UInt8)] = [(3,1), (4,99), (5,127)]
+    let trem = play(s, patch(0x125, edits: depth), 9400)
+    let pan = play(s, patch(0x126, edits: depth), 9400)
+    func audible(_ audio: [Float], _ start: Int, _ channel: Int) -> Bool {
+        peak(Array(audio[(start*2)..<(start*2+600)]), channel: channel) > 0.001
+    }
+    for offset in [500,5000,9000] {
+        let first = offset != 5000
+        #expect(audible(trem, offset, 0) == first)
+        #expect(audible(trem, offset, 1) == first)
+        #expect(audible(pan, offset, 0) == !first)
+        #expect(audible(pan, offset, 1) == first)
+    }
+    let dry = play(s, [])
+    #expect(play(s, patch(0x125, edits: [(5,0)])).elementsEqual(dry))
+    let slow = play(s, patch(0x125, edits: [(4,0), (5,127)]))
+    let fast = play(s, patch(0x125, edits: [(4,127), (5,127)]))
+    #expect(peak(fast) > 5 * peak(slow))
+    for shape: UInt8 in 1...4 {
+        let settings = patch(0x126)
+        let a = play(s, settings + set(3,shape-1))
+        let b = play(s, settings + set(3,shape))
+        #expect(!a.elementsEqual(b))
+    }
+}
+
+@Test func gsInsertModulatedDelayChecksPreDelayWetDryAndStereoWidth() throws {
+    let s = try instrument()
+    let tests: [(Int, UInt8, UInt8)] = [(0x123,5,7), (0x124,3,5), (0x140,3,5), (0x141,3,5),
+                                        (0x142,5,7), (0x143,3,5), (0x144,3,5)]
+    for (type, time, depth) in tests {
+        var edits: [(UInt8,UInt8)] = [(time,60), (depth,0), (0x12,127), (0x16,127)]
+        if type == 0x140 { edits += [(6,0),(7,64)] }
+        let setup = patch(type, edits: edits)
+        let wet = play(s, setup)
+        // No modulation, no signal before the 10 ms tap.
+        #expect(wet.prefix(880).allSatisfy { $0 == 0 })
+        #expect(peak(wet) > 0)
+        let dry = play(s, [])
+        #expect(play(s, setup + set(0x12,0)).elementsEqual(dry))
+    }
+    let stereo = patch(0x142, edits: [(9,0), (0x12,127)])
+    let mono = play(s, stereo)
+    #expect(stride(from: 2, to: mono.count, by: 2).allSatisfy { mono[$0] == mono[$0+1] })
+    let wide = play(s, stereo + set(9,90))
+    #expect(stride(from: 2, to: wide.count, by: 2).contains { abs(wide[$0] - wide[$0+1]) > 0.01 })
+}
+
+@Test func gsInsertLimiterAndCompressorUseEnvelopeAndPostGain() throws {
+    let s = try instrument()
+    let limited = patch(0x131, edits: [(3,0), (4,3), (5,127)])
+    let unity = patch(0x131, edits: [(3,127), (4,3), (5,127)])
+    let dry = play(s, unity)
+    let wet = play(s, limited)
+    #expect(peak(wet) < 0.5 * peak(dry))
+    let ratio = peak(play(s, limited + set(6,1))) / peak(wet)
+    #expect(abs(ratio - 1.9953) < 0.001)
+    let soft = play(s, limited + set(4,0))
+    #expect(peak(soft) > peak(wet))
+    let low = play(s, patch(0x130, edits: [(4,0)]))
+    let high = play(s, patch(0x130, edits: [(4,127)]))
+    #expect(!low.elementsEqual(high))
+}
+
+@Test func gsInsertFeedbackMatchesRolandsPositiveAndInvertedCC17Examples() throws {
+    let s = try instrument()
+    let flange = patch(0x123)
+    let positive = flange + set(8,0) + set(0x1d,17) + set(0x1e,127)
+    let negative = flange + set(8,127) + set(0x1d,17) + set(0x1e,0)
+    for cc: UInt8 in [0,15,16,62,63,64,65,66,112,113,127] {
+        let value = min(113, max(cc,15))
+        let up = play(s, flange + set(8,value))
+        let down = play(s, flange + set(8,128-value))
+        #expect(play(s, positive + [0xb0,17,cc]).elementsEqual(up))
+        #expect(play(s, negative + [0xb0,17,cc]).elementsEqual(down))
+    }
+}

@@ -40,15 +40,7 @@ struct GSInsertionSettings: Equatable {
     }
 
     // Pre Delay Time table, in tenths of a millisecond.
-    var preDelay: Int {
-        let v = Int(parameters[4])
-        switch v {
-        case ...50: return v
-        case ...60: return 50 + 5 * (v - 50)
-        case ...100: return 100 + 10 * (v - 60)
-        default: return min(1000, 500 + 20 * (v - 100))
-        }
-    }
+    var preDelay: Int { gsPreDelay(parameters[4]) }
 }
 
 // First-order digital shelving filter. The pole and zero are symmetric
@@ -179,7 +171,7 @@ struct GSInsertion {
         let p = settings.active(spec)
         sends = SIMD3(Float(p[0x17]), Float(p[0x18]), Float(p[0x19])) / 127
         if settings.program != GSInsertionSettings.gate {
-            dsp.pointee.configure(settings.program, p, reset: reset)
+            dsp.pointee.configure(settings.program, p, mono: spec.mono, reset: reset)
             return
         }
         let balance = Float(p[0x12]) / 127
@@ -252,6 +244,12 @@ struct GSInsertion {
 }
 
 extension GSInsertion {
+    func advance(_ frames: Int) {
+        if settings.program != 0 && settings.program != GSInsertionSettings.gate {
+            dsp.pointee.advance(frames)
+        }
+    }
+
     private mutating func processPatch(_ mix: Mix, _ frames: Int, _ useEQ: Bool, _ bands: SIMD4<UInt8>) {
         let mono = spec.mono
         if mono { dsp.pointee.postEQ(useEQ ? bands : .init(0, 64, 0, 64)) }
@@ -259,7 +257,10 @@ extension GSInsertion {
         for i in 0..<frames {
             let pair = SIMD2(mix.insertL[i], mix.insertR[i])
             if pair != .zero { tail = 128 }
-            if tail == 0 { continue }
+            if tail == 0 {
+                dsp.pointee.advance(1)
+                continue
+            }
             let output = dsp.pointee.process(pair)
             let send = sends * ((output.x + output.y) * 0.70710677)
             mix.room[i] += send.x

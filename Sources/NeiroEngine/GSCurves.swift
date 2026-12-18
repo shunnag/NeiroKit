@@ -34,3 +34,26 @@ struct GSCurves {
     func cutoff(_ n: UInt8) -> Double { values[24 + Int(n >> 3)] }
     func manual(_ n: UInt8) -> Double { values[40 + Int(n)] }
 }
+
+// Effect data table 6. MIDI 00...63 uses 0.05 Hz steps, 64...77
+// uses 0.1 Hz steps, then 0.5 Hz up to 10 Hz (hexadecimal ranges).
+func gsRate(_ value: UInt8) -> Double {
+    let n = Int(value)
+    if n < 100 { return Double(n + 1) / 20 }
+    if n < 120 { return 5 + Double(n - 99) / 10 }
+    return min(10, 7 + Double(n - 119) * 0.5)
+}
+
+func gsPreDelay(_ value: UInt8) -> Int {
+    let v = Int(value)
+    switch v {
+    case ...50: return v
+    case ...60: return 50 + 5 * (v - 50)
+    case ...100: return 100 + 10 * (v - 60)
+    default: return min(1000, 500 + 20 * (v - 100))
+    }
+}
+
+func gsFeedback(_ value: UInt8) -> Double {
+    Double(min(49, max(-49, Int(value) - 64))) * 0.02
+}

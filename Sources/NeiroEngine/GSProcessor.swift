@@ -22,6 +22,10 @@ struct GSProcessor {
     private var enhancer = StereoSection()
     private var cabinet = StereoSection(), speaker = StereoSection()
     private var active = false
+    private var dynamics = Dynamics()
+    private var sweep = GSSweep()
+    private var rotor: GSRotor
+    private var chorus: GSChorus
 
     init(_ rate: Double, _ corners: FilterCorners, _ curves: XGCurves,
          _ history: UnsafeMutableBufferPointer<SIMD2<Float>>, _ storage: Storage) throws {
@@ -31,6 +35,8 @@ struct GSProcessor {
         gs = try GSCurves(rate, storage)
         bands = try storage.buffer(repeating: StereoSection(), count: 8)
         vocal = VowelFilter(rate)
+        rotor = GSRotor(rate, history)
+        chorus = GSChorus(history)
     }
 
     mutating func clear() {
@@ -43,12 +49,26 @@ struct GSProcessor {
         cabinet.clear()
         enhancer.clear()
         vocal.clear()
+        dynamics.clear()
+        sweep.clear()
+        rotor.clear()
+        chorus.clear()
+    }
+
+    mutating func advance(_ frames: Int) {
+        switch code {
+        case 0x0120, 0x0121, 0x0125, 0x0126: sweep.advance(frames)
+        case 0x0122: rotor.advance(frames)
+        case 0x0123, 0x0124, 0x0140...0x0144: chorus.advance(frames)
+        default: break
+        }
     }
 
     var drained: Bool {
         for i in 0..<count where !bands[i].drained { return false }
         return postLow.drained && postHigh.drained && clip.drained && speaker.drained &&
-            cabinet.drained && enhancer.drained && vocal.drained
+            cabinet.drained && enhancer.drained && vocal.drained && dynamics.settled &&
+            sweep.drained && rotor.drained && chorus.drained
     }
 
     // Mono insertion returns bypass master pan. They need their own delays
@@ -114,11 +134,10 @@ struct GSProcessor {
         return Pair(sqrt(1 - x), sqrt(1 + x))
     }
 
-    mutating func configure(_ code: UInt16, _ parameters: SIMD32<UInt8>, reset: Bool) {
+    mutating func configure(_ code: UInt16, _ parameters: SIMD32<UInt8>, mono: Bool, reset: Bool) {
         let old = p
         self.code = code
         p = parameters
-        let mono = code == 0x0101 || code == 0x0103 || code == 0x0110 || code == 0x0111
         gain = (mono ? pan(p[0x15]) : .init(repeating: 1)) * (Double(p[0x16]) / 127)
         var updateTone = reset
         if code == 0x0100 || code == 0x0101 {
@@ -142,6 +161,15 @@ struct GSProcessor {
                 cabinet = StereoSection(.highPass, corner: gs.amp(p[4], high: false), q: 0.88)
                 speaker = StereoSection(.lowPass, corner: gs.amp(p[4], high: true), q: 0.8)
             }
+        case 0x0120, 0x0121, 0x0125, 0x0126:
+            sweep.configure(code, p, gs, curves, rate, reset: reset)
+        case 0x0122:
+            rotor.configure(p, rate, reset: reset)
+        case 0x0123, 0x0124, 0x0140...0x0144:
+            chorus.configure(code, p, gs, rate, reset: reset)
+        case 0x0130, 0x0131:
+            dynamics.configureGS(limiter: code == 0x0131, a: p[3], b: p[4], c: p[5],
+                                 post: p[code == 0x0131 ? 6 : 5], curves: curves)
         default: break
         }
     }
@@ -161,6 +189,12 @@ struct GSProcessor {
             let y = clip.sample(x.x * drive, edge: code == 0x0111 ? 1 : 0.1)
             x = Pair(repeating: y / sqrt(drive))
             if p[5] != 0 { x = speaker.step(cabinet.step(x)) }
+        case 0x0120: x = sweep.phaser(x)
+        case 0x0121: x = sweep.wah(x)
+        case 0x0122: x = rotor.process(x)
+        case 0x0123, 0x0124, 0x0140...0x0144: x = chorus.process(x)
+        case 0x0125, 0x0126: x = sweep.level(x, pan: code == 0x0126)
+        case 0x0130, 0x0131: x = dynamics.process(x, stereo: false)
         default: break
         }
         for i in 0..<count { x = bands[i].step(x) }

@@ -192,6 +192,7 @@ struct Effects {
         let processSends = mix.sends != 0 || tail > 0 || insertion.hasTail
         let gsEQ = eq.active && !eq.master
         if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames, equalize: gsEQ, bands: eq.settings.gs) }
+        else { insertion.advance(frames) }
         if gsEQ { eq.apply(mix, frames) }
         if !processSends { return }
         let s = settings
