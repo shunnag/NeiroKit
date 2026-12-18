@@ -1,4 +1,4 @@
-# GS・XG・MT-32 の音色設定
+# GM・GS・XG・XGlite・MT-32 の音色設定
 
 [使い方](../README.md) · [JSON の例](../Examples/Mappings/Custom.json) · [Swift API](../Sources/NeiroKit/MIDIConfiguration.swift) · [C API](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](../Examples/NP2A/)
 
@@ -25,8 +25,10 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 | `sc88`、`sc88Pro` | 対応する GS マップを既定に設定。未定義の指定では直前の音色を維持 |
 | `mt32` | MT-32、CM-32L と CM-64 の LA 部。専用バンク 127 を優先し、ない音色は GM で近似 |
 | `xg` | XG の通常音色、効果音、効果音キット、ドラムを分けて解決 |
+| `xgLite` | PSR-E373 の XGlite 339音色と22キット |
+| `xgLiteExtended` | PSR-E473 の XGlite 458音色と28キット |
 
-バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。GM System On や XG System On を受けるとそのモードに移ります。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
+バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。GM System On や XG System On を受けるとそのモードに移ります。XGlite での扱いは[下記](#xglite)を参照してください。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
 
 ### MT-32・CM-32L・CM-64
 
@@ -77,6 +79,22 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。通常のドラムパートになっているチャンネル 10 は CC0 と CC32 を受け付けません。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
 
 併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら MU80 の音色表も参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。
+
+### XGlite
+
+XGlite は受信する機種によって収録音色が異なります。XG System On だけでは機種を特定できません。NeiroPlayer の音色設定、Swift の `MIDIConfiguration(profile: .xgLite)`、C の `NEIRO_XG_LITE` または `NEIRO_XG_LITE_EXTENDED`、CLI の `--profile xgLite` または `--profile xgLiteExtended` で指定します。
+
+| プロファイル | 通常音色 | 効果音 | ドラムキット | 効果音キット |
+|---|---:|---:|---:|---:|
+| [PSR-E373 の音色表](https://data.yamaha.com/files/download/other_assets/3/1334923/psre373_en_om_c0.pdf#page=71) に基づく `xgLite` | 298 | 41 | 11 | 11 |
+| [PSR-E473 の音色表](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=7) に基づく `xgLiteExtended` | 417 | 41 | 15 | 13 |
+
+- 通常音色の LSB 0 では、別の表に掲載された基本音色を含めて GM の128プログラムを選べます。上の表は XGlite 欄とキット欄の件数です。キットの集合には両機種で入れ替わる番号があります。
+- バンクやプログラムの欠番には上記の XG と同じ代替規則を使います。一般の SF2 でも各機種の音色番号を照合します。`mappings` の `map` に選択中のプロファイルを指定すると、その割り当てが先になります。アドレスが有効でも実際の音色は手元の SF2 に依存します。
+- 受信は両方とも [PSR-E373 MIDI Reference](https://data.yamaha.com/files/download/other_assets/4/1331764/psre373_en_fr_es_de_ja_mr_a0.pdf#page=2) のチャートを基準としています。ポートごとに16チャンネルです。既定で10チャンネルはドラムです。XGlite ではこのパートもバンク選択を受け付けます。
+- CC0・1・5〜7・10・11・32・38・64・65・71〜74・82〜84・91・93・96・97・100・101、チャンネルモードを受信します。CC82・83 の発音への影響は SF2 のモジュレーターに依存します。CC126・127 は即時消音です。アフタータッチ、NRPN、CC94、XG 専用のパート編集、Variation 設定は無視します。Local Control に相当する内蔵鍵盤はありません。
+- XGlite で GM System On を受けると、調律と音色表を維持して音量・パート・効果を初期化します。XG System On は設定した XGlite の音色表に戻ります。Master Volume は MSB を使います。Yamaha Master Tuning (`F0 43 1n 27 30 00 00 mm ll cc F7`) は [ヤマハの換算式](https://data.yamaha.com/files/download/other_assets/0/318130/QY100E2.pdf#page=49) を使い、`mm` と `ll` の下位4ビットを連結した値128を中心に調律します。
+- リバーブとコーラスのタイプは同リファレンス3ページの表に従います。該当する LSB がない場合は最寄りの値、同距離なら小さい方を選びます。DSP は NeiroKit の近似です。鍵盤のパネル専用音色、自動伴奏、機種固有の奏法は含みません。
 
 ## 割り当てと確認
 

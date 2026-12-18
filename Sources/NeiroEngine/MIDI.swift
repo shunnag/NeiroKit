@@ -78,7 +78,7 @@ extension Synth {
             return
         case 10: ch.pointee.randomPan = false
         case 71...74:
-            if mode(part) == Profile.xg {
+            if Profile.isXG(mode(part)) {
                 let target: Modify = switch cc {
                 case 71: .resonance
                 case 72: .releaseTime
@@ -120,7 +120,7 @@ extension Synth {
                 if status & 0x10 != 0 && b != 0 { noteOn(part, a, b) }
                 else { noteOff(part, a) }
             case 0xa0:
-                if mode(part) == Profile.xg && ch.pointee.drum != nil { continue }
+                if Profile.isXG(mode(part)) && ch.pointee.drum != nil { continue }
                 if ch.pointee.receive[.polyPressure] {
                     ch.pointee.pressure[a] = b
                     update(part, changes)
@@ -129,7 +129,15 @@ extension Synth {
                 if !ch.pointee.allows(a) { continue }
                 if mode(part) == Profile.mt32 && a < 120 && a != 1 && a != 6 && a != 7 &&
                     a != 10 && a != 11 && a != 64 && a != 100 && a != 101 { continue }
-                if mode(part) == Profile.xg {
+                let profile = mode(part)
+                if Profile.isLite(profile) {
+                    if !XGLite.controller(a) { continue }
+                    // The portable-keyboard chart specifies All Sound Off for
+                    // CC126/127. It does not switch the channel to mono.
+                    controllers(part, a >= 126 ? 120 : a, b, changes)
+                    continue
+                }
+                if profile == Profile.xg {
                     if ch.pointee.drum != nil && (a == 67 || a == 84) { continue }
                     if (a == 0 || a == 32) && part % 16 == 9 && ch.pointee.rhythm != 0 { continue }
                 }
@@ -154,7 +162,7 @@ extension Synth {
     mutating func write(_ port: Int, _ byte: UInt8) {
         let s = streams + port
         if byte >= 0xf8 {
-            if byte == 0xff { reset() }
+            if byte == 0xff && !Profile.isLite(modules[dual ? port : 0].profile) { reset() }
             return // Realtime bytes may interrupt a channel message or SysEx.
         }
         if byte & 0x80 != 0 {

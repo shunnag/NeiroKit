@@ -41,7 +41,12 @@ extension Synth {
                 ch.receive[.nonRegistered] = false
             } else if profile != Profile.auto {
                 ch.cc[91] = 40
-                if profile == Profile.xg {
+                if Profile.isXG(profile) {
+                    if Profile.isLite(profile) {
+                        ch.receive[.polyPressure] = false
+                        ch.receive[.channelPressure] = false
+                        ch.receive[.nonRegistered] = false
+                    }
                     // MU80 Multi mode starts A10 on DrumS1 and B10 on DrumS3.
                     ch.assignment = .single
                     if ch.rhythm != 0 {
@@ -78,7 +83,7 @@ extension Synth {
         var ch = channels[part], program = program
         let profile = mode(part), msb = ch.cc[0], lsb = ch.cc[32]
         var map = profile, kind = ch.rhythm == 0 ? Kind.melodic : Kind.drum
-        if profile == Profile.xg {
+        if Profile.isXG(profile) {
             // Kits, effects and melodic variations have separate namespaces.
             kind = switch msb {
             case 0: Kind.melodic
@@ -117,7 +122,7 @@ extension Synth {
         ch.preset = choice.preset
         ch.tone = address
         ch.program = program
-        if kind == Kind.melodic && profile == Profile.xg && choice.preset != nil {
+        if kind == Kind.melodic && Profile.isXG(profile) && choice.preset != nil {
             ch.lastLSB = choice.variation
         }
         ch.drum = nil
@@ -128,7 +133,7 @@ extension Synth {
                 ch.kitProgram = program
             }
             let kit: Kit
-            if profile == Profile.xg {
+            if Profile.isXG(profile) {
                 if ch.rhythm == 0 { ch.rhythm = 1 }
                 kit = ch.rhythm >= 2 ? sharedDrums + (ch.rhythm - 2) : localDrums + part
             } else {
@@ -141,7 +146,7 @@ extension Synth {
                 kit.pointee.preset = ch.preset
             }
             kit.pointee.tone = ch.preset != nil ? address : ToneAddress()
-            if profile != Profile.xg {
+            if !Profile.isXG(profile) {
                 for i in 0..<32 where i != part && channels[i].drum == kit {
                     channels[i].preset = ch.preset
                     channels[i].lastKit = ch.preset
@@ -152,14 +157,14 @@ extension Synth {
                     channels[i].selection = ch.selection
                 }
             }
-        } else if profile == Profile.xg {
+        } else if Profile.isXG(profile) {
             ch.rhythm = 0
         }
         channels[part] = ch
     }
 
     func setRhythm(_ part: Int, _ rhythm: Int) {
-        if mode(part) == Profile.xg {
+        if Profile.isXG(mode(part)) {
             if rhythm > 5 { return }
             if rhythm >= 2 {
                 let target = sharedDrums + (rhythm - 2)
@@ -198,7 +203,7 @@ extension Synth {
 
     func select(_ part: Int, _ p: Tone) {
         let b = p.pointee.bank, program = p.pointee.program, profile = mode(part)
-        let xg = profile == Profile.xg
+        let xg = Profile.isXG(profile)
         var ch = channels[part]
         ch.preset = p
         ch.tone = ToneAddress(source: .direct, bank: b, program: program)

@@ -7,6 +7,11 @@ enum Profile {
     static let sc55 = Int(NEIRO_SC55.rawValue), map55 = Int(NEIRO_SC55_MAP.rawValue)
     static let sc88 = Int(NEIRO_SC88.rawValue), pro = Int(NEIRO_SC88_PRO.rawValue)
     static let xg = Int(NEIRO_XG.rawValue), mt32 = Int(NEIRO_MT32.rawValue)
+    static let lite = Int(NEIRO_XG_LITE.rawValue), liteExtended = Int(NEIRO_XG_LITE_EXTENDED.rawValue)
+    static let last = liteExtended
+
+    static func isLite(_ p: Int) -> Bool { p == lite || p == liteExtended }
+    static func isXG(_ p: Int) -> Bool { p == xg || isLite(p) }
 }
 
 enum Kind {
@@ -32,7 +37,7 @@ struct Request {
 
     var variation: Int {
         if kind == Kind.drum || kind == Kind.sfxKit || map == Profile.mt32 { return 0 }
-        return map == Profile.xg ? lsb : msb
+        return Profile.isXG(map) ? lsb : msb
     }
 }
 
@@ -132,8 +137,8 @@ struct ToneMap {
         for i in 0..<count {
             let r = source![i]
             let map = Int(r.map), kind = Int(r.kind), variation = Int(r.variation), pc = Int(r.program)
-            guard map <= Profile.mt32, kind <= Kind.sfxKit, variation <= 127, pc <= 127, r.silent <= 1,
-                  kind < Kind.sfx || map == Profile.xg,
+            guard map <= Profile.last, kind <= Kind.sfxKit, variation <= 127, pc <= 127, r.silent <= 1,
+                  kind < Kind.sfx || Profile.isXG(map),
                   map != Profile.mt32 || (variation == 0 && (kind != Kind.drum || pc == 0)),
                   variation == 0 || (kind != Kind.drum && kind != Kind.sfxKit && map != Profile.gm) else {
                 throw Failure(NEIRO_ERROR_RULE, "Invalid MIDI mapping address", rule: i)
@@ -233,7 +238,7 @@ struct ToneMap {
         return basic(pc, reason)
     }
 
-    private func xgKit(_ pc: Int) -> Choice {
+    private func xgKit(_ pc: Int, _ lite: Bool) -> Choice {
         if let kit = bank.find(127 << 7, pc) { return Choice(kit, Resolution.exact) }
         // Some combined banks place eight XG kits after their GS kits.
         let alias = switch pc {
@@ -250,7 +255,7 @@ struct ToneMap {
         if alias >= 0, let kit = bank.find(128, alias), kit.pointee.label.xg {
             return Choice(kit, Resolution.alias)
         }
-        if mixed && pc != 1 && alias < 0 { return .retain(Reason.program) }
+        if mixed && !lite && pc != 1 && alias < 0 { return .retain(Reason.program) }
         guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }
         return Choice(kit, Resolution.exact)
     }
@@ -258,7 +263,14 @@ struct ToneMap {
     private func xg(_ r: Request, _ previousLSB: Int) -> Choice {
         let pc = r.program
         var b = r.lsb
-        if r.kind == Kind.drum { return xgKit(pc) }
+        let lite = Profile.isLite(r.map)
+        if lite && r.kind != Kind.melodic {
+            if r.kind == Kind.sfx && b != 0 { return .silent(Reason.bank) }
+            if !XGLite.accepts(r.map, r.kind, pc) {
+                return r.kind == Kind.drum ? .retain(Reason.program) : .silent(Reason.program)
+            }
+        }
+        if r.kind == Kind.drum { return xgKit(pc, lite) }
         if r.kind == Kind.sfxKit {
             if let kit = bank.find(126 << 7, pc) { return Choice(kit, Resolution.exact) }
             guard let p = bank.find(126, pc) else { return .silent(Reason.missing) }
@@ -268,25 +280,26 @@ struct ToneMap {
         if r.kind == Kind.sfx {
             if let p = bank.find((64 << 7) | b, pc) { return Choice(p, Resolution.exact, b) }
             if b != 0 { return .silent(Reason.bank) }
-            if mixed && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
+            if mixed && !lite && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
             if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
             return .silent(Reason.missing)
         }
-        var variations = Programs.mu80(b)
+        let listed = mixed || lite
+        var variations = lite ? XGLite.programs(r.map, b) : Programs.mu80(b)
         var reason: UInt8 = 0
-        if b != 0 && (mixed ? variations == 0 : bank.layout.melodicBanks & (1 << b) == 0) {
+        if b != 0 && (listed ? variations == 0 : bank.layout.melodicBanks & (1 << b) == 0) {
             b = previousLSB
-            variations = Programs.mu80(b)
+            variations = lite ? XGLite.programs(r.map, b) : Programs.mu80(b)
             reason = Reason.bank
             if let rule = lookup(r, b) { return Choice(rule.preset, Resolution.rule, b, reason) }
         }
         let p = bank.find(b, pc)
-        if b == 64 && pc == 33 && bank.layout.effectAtBass,
+        if b == 64 && pc == 33 && (!lite || variations & (1 << pc) != 0) && bank.layout.effectAtBass,
            let bass = bank.find(2, pc), bass.pointee.label.jazzBass {
             return Choice(bass, Resolution.alias, b, reason)
         }
-        if mixed && variations & (1 << pc) == 0 {
+        if listed && variations & (1 << pc) == 0 {
             if reason == 0 { reason = Reason.program }
         } else if b != 0, let p, p.pointee.label.effect ||
                     (mixed && p.pointee.label.numbered && gsTone(Profile.pro, b, pc)) {
@@ -306,7 +319,7 @@ struct ToneMap {
         let gsMap = (Profile.sc55...Profile.pro).contains(r.map)
         if gsMap && r.kind == Kind.drum && r.msb != 0 { return .retain(Reason.drum) }
         if let rule = lookup(r, r.variation) { return Choice(rule.preset, Resolution.rule, r.variation) }
-        if r.map == Profile.xg { return xg(r, previousLSB) }
+        if Profile.isXG(r.map) { return xg(r, previousLSB) }
         if gsMap { return gs(r) }
         if r.kind == Kind.drum {
             let kit = r.map == Profile.mt32 ? 127 : r.program

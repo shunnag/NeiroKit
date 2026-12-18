@@ -14,6 +14,8 @@ extension MIDIProfile {
         case .sc88: "GS・SC-88"
         case .sc88Pro: "GS・SC-88Pro"
         case .xg: "XG"
+        case .xgLite: "XGlite（339音色）"
+        case .xgLiteExtended: "XGlite（458音色）"
         case .mt32: "MT-32・CM-32L"
         @unknown default: rawValue
         }
@@ -239,16 +241,16 @@ private struct RuleEditor: View {
                     ForEach(MIDIProfile.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .onChange(of: map) { _, value in
-                    if value != .xg && (kind == .sfx || kind == .sfxKit) { kind = .melodic }
+                    if !value.isXG && (kind == .sfx || kind == .sfxKit) { kind = .melodic }
                 }
                 Picker("種類", selection: $kind) {
                     ForEach(MIDIToneKind.allCases, id: \.self) { type in
-                        if map == .xg || type == .melodic || type == .drum { Text(type.title).tag(type) }
+                        if map.isXG || type == .melodic || type == .drum { Text(type.title).tag(type) }
                     }
                 }
             }
             HStack {
-                Text(map == .xg ? "CC32" : "CC0")
+                Text(map.isXG ? "CC32" : "CC0")
                 TextField("0", text: hasBank ? $variation : .constant("0")).frame(width: 44).disabled(!hasBank)
                 Text("PC")
                 TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)

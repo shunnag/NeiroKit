@@ -36,8 +36,8 @@ extension Synth {
                 break
             }
         } else if let kit = ch.pointee.drum, (0x14...0x1f).contains(msb) {
-            if mode(part) == Profile.xg && ch.pointee.rhythm < 2 { return }
-            if mode(part) != Profile.xg && (msb < 0x18 || msb == 0x19) { return }
+            if Profile.isXG(mode(part)) && ch.pointee.rhythm < 2 { return }
+            if !Profile.isXG(mode(part)) && (msb < 0x18 || msb == 0x19) { return }
             let parameters = SIMD16<UInt8>(11, 12, 13, 14, 0, 1, 2, 255, 4, 5, 6, 7, 0, 0, 0, 0)
             drumParameter(kit, lsb, Int(parameters[msb - 0x14]), value)
         }

@@ -70,7 +70,10 @@ enum NeiroProfile {
     /* SF2 approximation of MT-32 and the LA section of CM-32L/CM-64.
      * Parts 1..8 and rhythm occupy zero-based slots 1..9 on each port.
      * Initial receive channels are 2..10. No ROM or timbre upload support. */
-    NEIRO_MT32 = 7
+    NEIRO_MT32 = 7,
+    /* XGlite voice lists (339 / 458), plus GM base programs and the
+     * corresponding drum and SFX kits. Both use the same receiver. */
+    NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9
 };
 enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT

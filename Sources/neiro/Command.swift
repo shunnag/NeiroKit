@@ -14,7 +14,7 @@ struct Command {
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
 
     Playback, probe and resolve accept --map <config.json> and --profile <name>.
-    Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32.
+    Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
 
     Make-test-bank writes an original sine fixture and never replaces an existing file.

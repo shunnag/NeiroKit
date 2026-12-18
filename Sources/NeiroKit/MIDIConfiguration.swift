@@ -3,13 +3,20 @@ import Foundation
 internal import NeiroCore
 
 /// Initial interpretation for a stream without a mode message. A GS Reset
-/// selects the preferred GS model (SC-88Pro by default). GM and XG System On
-/// switch to their respective modes regardless of the initial profile.
+/// selects the preferred GS model (SC-88Pro by default). An explicitly
+/// selected XGlite receiver keeps its voice map on GM and XG System On.
 public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
     case automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg
     /// SF2 approximation. MT-32, CM-32L and the LA section of CM-64.
     /// Channels 2 through 9 initially receive tones and channel 10 receives rhythm.
     case mt32
+    /// XGlite addresses in the PSR-E373 voice list, plus GM base programs.
+    case xgLite
+    /// The larger PSR-E473 XGlite voice list with the same MIDI receiver.
+    case xgLiteExtended
+
+    /// Uses CC32 for melodic variations and supports SFX and SFX-kit mappings.
+    public var isXG: Bool { self == .xg || self == .xgLite || self == .xgLiteExtended }
 }
 
 /// Melodic variation and percussion programs occupy separate namespaces.
@@ -118,7 +125,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
             let isKit = rule.kind == .drum || rule.kind == .sfxKit
             let isEffect = rule.kind == .sfx || rule.kind == .sfxKit
             guard rule.variation < 128, rule.program < 128,
-                  !isEffect || rule.map == .xg,
+                  !isEffect || rule.map.isXG,
                   !(isKit || rule.map == .gm || rule.map == .mt32) || rule.variation == 0,
                   !(rule.map == .mt32 && isKit) || rule.program == 0 else {
                 throw NeiroError.invalidMapping("Invalid MIDI address in rule \(i + 1).")

@@ -118,7 +118,7 @@ struct SnapshotCodec {
 
     mutating func module(_ m: inout ModuleState) throws {
         let start = position
-        try byte(&m.profile, 0, Profile.mt32)
+        try byte(&m.profile, 0, extended ? Profile.last : Profile.mt32)
         try number(&m.master)
         try number(&m.attenuation)
         try number(&m.pan, -1, 1)
@@ -203,7 +203,7 @@ struct SnapshotCodec {
         try byte(&source, 0, 2)
         address.source = ToneAddress.Source(rawValue: source)!
         var r = address.request
-        try byte(&r.map, 0, Profile.mt32)
+        try byte(&r.map, 0, extended ? Profile.last : Profile.mt32)
         try byte(&r.kind, 0, Kind.sfxKit)
         try byte(&r.msb)
         try byte(&r.lsb)
@@ -212,7 +212,7 @@ struct SnapshotCodec {
         try word(&address.bank)
         try word(&address.program)
         try require(address.source == .direct || (address.bank == 0 && address.program == 0))
-        try require(r.kind < Kind.sfx || r.map == Profile.xg)
+        try require(r.kind < Kind.sfx || Profile.isXG(r.map))
         if address.source != .midi {
             try require(r.map == 0 && r.kind == 0 && r.msb == 0 && r.lsb == 0 &&
                         r.program == 0 && address.previousLSB == 0)
@@ -229,7 +229,7 @@ struct SnapshotCodec {
         try require(ch.receive.mask >> Receive.count.rawValue == 0)
         try byte(&ch.input)
         try byte(&ch.aftertouch)
-        try byte(&ch.selection.map, 0, Profile.mt32)
+        try byte(&ch.selection.map, 0, extended ? Profile.last : Profile.mt32)
         try byte(&ch.selection.kind, 0, Kind.sfxKit)
         try byte(&ch.selection.msb)
         try byte(&ch.selection.lsb)
@@ -239,7 +239,7 @@ struct SnapshotCodec {
         try tone(&ch.tone)
         try tone(&ch.kitTone)
         try byte(&ch.program, 0, 255)
-        try byte(&ch.rhythm, 0, profile == Profile.xg ? 5 : 2)
+        try byte(&ch.rhythm, 0, Profile.isXG(profile) ? 5 : 2)
         try byte(&ch.mapZero, 1, 3)
         try byte(&ch.lastLSB)
         try byte(&ch.kitProgram)

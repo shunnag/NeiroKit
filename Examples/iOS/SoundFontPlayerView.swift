@@ -57,6 +57,8 @@ struct SoundFontPlayerView: View {
                         Text("GS · SC-88").tag(MIDIProfile.sc88)
                         Text("GS · SC-88Pro").tag(MIDIProfile.sc88Pro)
                         Text("XG").tag(MIDIProfile.xg)
+                        Text("XGlite · 339").tag(MIDIProfile.xgLite)
+                        Text("XGlite · 458").tag(MIDIProfile.xgLiteExtended)
                         Text("MT-32 / CM-32L").tag(MIDIProfile.mt32)
                     }
                     .disabled(player.state == .playing || player.state == .paused)

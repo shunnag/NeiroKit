@@ -82,7 +82,7 @@ struct Synth: BitwiseCopyable {
 
     mutating func configure(_ profile: UInt32, _ device: UInt32,
                             _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int) throws {
-        if profile > Profile.mt32 { throw Failure(NEIRO_ERROR_PROFILE, "Unknown MIDI profile") }
+        if profile > Profile.last { throw Failure(NEIRO_ERROR_PROFILE, "Unknown MIDI profile") }
         if device > 15 { throw Failure(NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15") }
         let next = Storage()
         try mapping.configure(rules, count, storage: next)

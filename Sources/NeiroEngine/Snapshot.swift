@@ -63,8 +63,12 @@ private struct Snapshot {
         try codec.require(codec.position == SnapshotCodec.legacySize)
         if codec.extended {
             try codec.insertion(&insertion)
-            try codec.require(insertion != GSInsertionSettings())
-            try codec.require(modules[0].profile == Profile.auto || modules[0].profile == Profile.pro)
+            if Profile.isLite(modules[0].profile) {
+                try codec.require(!dual && insertion == GSInsertionSettings())
+            } else {
+                try codec.require(insertion != GSInsertionSettings())
+                try codec.require(modules[0].profile == Profile.auto || modules[0].profile == Profile.pro)
+            }
             try codec.require(modules[0].variation == VariationSettings())
             try codec.require(!dual || insertion.parts >> 16 == 0)
         }
@@ -121,7 +125,7 @@ private struct Snapshot {
             if ch.pointee.selection.resolution == Resolution.retained || ch.pointee.tone.source == .none { continue }
             if ch.pointee.tone.source == .midi {
                 let r = ch.pointee.tone.request
-                if r.map == Profile.xg && r.kind == Kind.melodic && choice.preset != nil {
+                if Profile.isXG(r.map) && r.kind == Kind.melodic && choice.preset != nil {
                     ch.pointee.lastLSB = choice.variation
                 }
                 if r.kind == Kind.drum && r.program != ch.pointee.selection.program {
@@ -168,8 +172,10 @@ private struct Snapshot {
 @_cdecl("neiro_synth_snapshot_size")
 public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
-    let settings = Instrument(handle).pointee.modules[0].effects.insertion.settings
-    return settings == GSInsertionSettings() ? SnapshotCodec.legacySize : SnapshotCodec.extendedSize
+    let module = Instrument(handle).pointee.modules
+    if Profile.isLite(module[0].profile) { return SnapshotCodec.extendedSize }
+    return module[0].effects.insertion.settings == GSInsertionSettings()
+        ? SnapshotCodec.legacySize : SnapshotCodec.extendedSize
 }
 
 @_cdecl("neiro_synth_snapshot")

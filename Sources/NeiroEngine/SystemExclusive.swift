@@ -42,12 +42,32 @@ extension Synth {
         let s = Payload(bytes: UnsafePointer(streams[port].sysex), count: streams[port].length)
         let n = s.count, id = 0x10 + device
         if n < 4 { return }
+        let bus = dual ? port : 0, profile = modules[bus].profile
         if (s[0] == 0x7e || s[0] == 0x7f) && (s[1] == 0x7f || s[1] == id) {
             if s[0] == 0x7e && n == 4 && s[2] == 9 && (s[3] == 1 || s[3] == 3) {
-                initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
+                if s[3] == 1 && Profile.isLite(profile) {
+                    // On these keyboards GM System On resets the 16 receive
+                    // channels but preserves MIDI Master Tuning.
+                    let pitch = modules[bus].tuning
+                    initialize(port, profile, keepDefaults: true)
+                    modules[bus].tuning = pitch
+                    tune(port)
+                } else {
+                    initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
+                }
             } else if s[0] == 0x7f && n == 6 && s[2] == 4 && s[3] == 1 {
-                modules[dual ? port : 0].master = Float((s[5] << 7) | s[4]) / 16_383
+                modules[bus].master = Profile.isLite(profile) ? Float(s[5]) / 127 :
+                    Float((s[5] << 7) | s[4]) / 16_383
             }
+            return
+        }
+        // Yamaha MIDI Master Tuning. Device nibble and checksum are
+        // deliberately ignored. Only the low nibbles of mm and ll are used.
+        if n == 9 && s[0] == 0x43 && s[1] & 0x70 == 0x10 && s[2] == 0x27 &&
+            s[3] == 0x30 && s[4] == 0 && s[5] == 0 && Profile.isXG(profile) {
+            let value = ((s[6] & 15) << 4) | (s[7] & 15)
+            modules[bus].tuning = Float(value - 128) * (200 / 256)
+            tune(port)
             return
         }
         if s[1] != id { return }
@@ -87,7 +107,7 @@ extension Synth {
             initialize(port, gsProfile, keepDefaults: true)
             return
         }
-        if modules[b].profile == Profile.xg || modules[b].profile == Profile.mt32 { return }
+        if Profile.isXG(modules[b].profile) || modules[b].profile == Profile.mt32 { return }
         if high == 0x41 {
             if mid >= 0x20 || length != 1 { return }
             let offsets = SIMD16<UInt8>(255, 16, 2, 3, 4, 5, 6, 9, 10, 7, 0, 0, 0, 0, 0, 0)
@@ -187,10 +207,21 @@ extension Synth {
         let value = data[0], length = data.count
         if high == 0 && mid == 0 && (low == 0x7e || low == 0x7f) && length == 1 && value == 0 {
             dual = false
-            initialize(port, Profile.xg, keepDefaults: true)
+            let active = modules[0].profile
+            let target = Profile.isLite(preferred) ? preferred : (Profile.isLite(active) ? active : Profile.xg)
+            let tuning = low == 0x7e && Profile.isXG(active) ? modules[0].tuning : 0
+            initialize(port, target, keepDefaults: true)
+            if tuning != 0 { modules[0].tuning = tuning; tune(port) }
             return
         }
-        if modules[0].profile != Profile.xg || dual { return }
+        if dual { return }
+        if Profile.isLite(modules[0].profile) {
+            if high == 2 && mid == 1 && length == 2 && (low == 0 || low == 0x20) {
+                modules[0].effects.settings.liteEffect(low, value, data[1])
+            }
+            return
+        }
+        if modules[0].profile != Profile.xg { return }
         if high == 0 && mid == 0 {
             if low == 0 && length == 4 {
                 let n = data.nibbles

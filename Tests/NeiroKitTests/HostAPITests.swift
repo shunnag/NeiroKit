@@ -7,8 +7,8 @@ import Testing
 @Test func cProfileNumbersAndEmptyHandles() {
     #expect(NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 8)
     let codes = [NEIRO_AUTO, NEIRO_GM, NEIRO_SC55, NEIRO_SC55_MAP, NEIRO_SC88, NEIRO_SC88_PRO,
-                 NEIRO_XG, NEIRO_MT32]
-    #expect(codes.map(\.rawValue) == Array(0...7))
+                 NEIRO_XG, NEIRO_MT32, NEIRO_XG_LITE, NEIRO_XG_LITE_EXTENDED]
+    #expect(codes.map(\.rawValue) == Array(0...9))
     var value: Float = 1
     var pcm: Int32 = 123
     neiro_synth_reset(nil)

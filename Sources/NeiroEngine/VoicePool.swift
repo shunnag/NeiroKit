@@ -84,7 +84,7 @@ extension Synth {
         if ch.velocityDepth != 64 || ch.velocityOffset != 64 {
             velocity = min(127, max(1, velocity * ch.velocityDepth / 64 + 2 * (ch.velocityOffset - 64)))
         }
-        let mono = ch.mono && !(drum != nil && mode(part) == Profile.xg)
+        let mono = ch.mono && !(drum != nil && Profile.isXG(mode(part)))
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0
         let slots = voices.slots
