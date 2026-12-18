@@ -41,6 +41,10 @@ private struct Graph {
         let instruction = try! NSRegularExpression(pattern:
             #"^\s*(?:%(?:"[^"]+"|[-\w.$]+)\s*=\s*)?(?:(?:tail|musttail|notail)\s+)?(?:call|invoke|callbr)\b"#)
         let symbol = try! NSRegularExpression(pattern: #"[%@](?:"[^"]+"|[-\w.$]+)(?=\s*\()"#)
+        // Swift 6.3 emits empty assembly with a constant operand to keep
+        // trap sites distinct. It has no instructions or callable target.
+        let marker = try! NSRegularExpression(pattern:
+            #"^\s*(?:tail )?call void asm sideeffect "", "n"\(i32 [0-9]+\)(?: #[0-9]+)?(?:, ![\w.]+ ![0-9]+)*$"#)
         var calls = [String: Set<String>]()
         var current: String?
         ir.enumerateLines { line, _ in
@@ -49,6 +53,7 @@ private struct Graph {
             if !definition && current == nil { return }
             let range = NSRange(line.startIndex..., in: line)
             if !definition && instruction.firstMatch(in: line, range: range) == nil { return }
+            if line.contains(" asm ") && marker.firstMatch(in: line, range: range) != nil { return }
             guard let match = symbol.firstMatch(in: line, range: range),
                   let nameRange = Range(match.range, in: line),
                   line[nameRange].first == "@", !line.contains(" asm ") else {
@@ -96,11 +101,14 @@ private func selfTest() {
     }
     precondition(failures("call void @llvm.memset.p0.i64()") == 0)
     precondition(failures("call void @entry()") == 0)
+    precondition(failures(#"tail call void asm sideeffect "", "n"(i32 6) #18, !noalias !60"#) == 0)
     precondition(failures("call void @entry()", "missing") == 1)
     for body in ["%0 = call ptr @malloc(i64 16)", "call void @swift_release(ptr %object)",
                  "call void @swift_once(ptr %tok, ptr @init)", "call void @pthread_mutex_lock()",
                  "%0 = invoke i32 %fn() to label %ok unwind label %fail",
                  "callbr void asm sideeffect \"\", \"\"() to label %ok []",
+                 #"call void asm sideeffect "bl _malloc", "n"(i32 2)"#,
+                 #"call void asm sideeffect "", "r"(i32 %value)"#,
                  "call void @llvm.unknown()"] {
         precondition(failures(body) == 1, "Expected to reject \(body)")
     }
