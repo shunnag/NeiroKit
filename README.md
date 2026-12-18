@@ -249,7 +249,7 @@ SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2 には未対応�
 
 ## テスト
 
-[FluidSynth との GM 音量比較](Docs/Live.md#fluidsynth-との比較)は、別途用意した FluidSynth を使います。通常のテストとライブラリの利用には不要です。
+[FluidSynth との音量・パン比較](Docs/Live.md#fluidsynth-との比較)は、別途用意した FluidSynth を使います。通常のテストとライブラリの利用には不要です。
 
 ```sh
 swift test

@@ -17,18 +17,42 @@ private let heldMS = 800
 private let window = framesPerMS * heldMS
 private let slot = framesPerMS * slotMS
 
+private enum Sweep: String {
+    case standard = "--notes", velocity = "--velocity", pan = "--pan", selected = "--pan-at"
+    var panning: Bool { self == .pan || self == .selected }
+}
+
 private struct Note {
     var program: UInt8
     var key: UInt8
     var velocity: UInt8
-    var drums = false
+    var bank: UInt8 = 0
+    var drums: Bool { bank == 128 }
+    var pan: UInt8 = 64
     var channel: UInt8 { drums ? 9 : 0 }
 
-    // Use exactly the same messages and times for the two receivers.
+    // Numeric addresses avoid ambiguous preset names. Channel 10
+    // selects kits, and the GS MSB identifies melodic banks 0...127.
+    static func targets(_ string: String) throws -> [Note] {
+        let addresses = string.split(separator: ",", omittingEmptySubsequences: false)
+        guard (1...128).contains(addresses.count) else { throw Failure("Use 1 to 128 addresses") }
+        return try addresses.map { address in
+            let fields = address.split(separator: ":", omittingEmptySubsequences: false)
+            guard fields.count == 4, let b = UInt8(fields[0]), b <= 128,
+                  let p = UInt8(fields[1]), p <= 127, let k = UInt8(fields[2]), k <= 127,
+                  let v = UInt8(fields[3]), (1...127).contains(v) else {
+                throw Failure("Use bank:program:key:velocity with zero-based SF2 addresses")
+            }
+            return Note(program: p, key: k, velocity: v, bank: b)
+        }
+    }
+
+    // The selected-preset sweep replaces Program Change on the local
+    // side with exact SF2 selection, bypassing MIDI fallback policies.
     func events(_ send: (Int, [UInt8]) -> Void) {
         let ch = channel
-        for (cc, value): (UInt8, UInt8) in [(120, 0), (121, 0), (0, 0), (32, 0), (7, 127),
-                                          (10, 64), (11, 127), (91, 0), (93, 0), (64, 0), (66, 0)] {
+        for (cc, value): (UInt8, UInt8) in [(120, 0), (121, 0), (0, drums ? 0 : bank), (32, 0), (7, 127),
+                                          (10, pan), (11, 127), (91, 0), (93, 0), (64, 0), (66, 0)] {
             send(0, [0xb0 | ch, cc, value])
         }
         send(8, [0xc0 | ch, program])
@@ -83,19 +107,23 @@ private struct Level {
     let peak: Double
     let onset: Int
     let envelope: [Double]
+    let rightShare: Double
     var silent: Bool { peak <= 0.000000316227766 } // -130 dBFS
 
     init(_ samples: UnsafeBufferPointer<Float>) throws {
         let width = 2 * framesPerMS * 10
         var sums = [Double](repeating: 0, count: heldMS / 10)
-        var top = 0.0
+        var top = 0.0, right = 0.0
         for (i, sample) in samples.enumerated() {
             guard sample.isFinite else { throw Failure("Non-finite PCM") }
             let x = Double(sample)
             top = max(top, abs(x))
             sums[i / width] += x * x
+            if i & 1 != 0 { right += x * x }
         }
-        rmsDB = 10 * log10(max(1e-18, sums.reduce(0, +) / Double(samples.count)))
+        let total = sums.reduce(0, +)
+        rightShare = total > 0 ? min(1, right / total) : 0
+        rmsDB = 10 * log10(max(1e-18, total / Double(samples.count)))
         peak = top
         envelope = sums.map(sqrt)
         let threshold = max(0.00005, 0.01 * top)
@@ -120,11 +148,14 @@ private func log(_ value: String) {
 private struct Comparison {
     let executable: URL
     let directory: URL
+    let sweep: Sweep
+    private var balances = [Double]()
     private var correction = 0.0
     private var differences = [Double]()
     private var silentPairs = 0, oneSided = 0, otherPresets = 0
 
-    init(_ executable: URL, _ directory: URL) {
+    init(_ executable: URL, _ directory: URL, _ sweep: Sweep) {
+        self.sweep = sweep
         self.executable = executable
         self.directory = directory
     }
@@ -136,7 +167,7 @@ private struct Comparison {
         process.executableURL = executable
         process.arguments = ["-n", "-i", "-q", "-f", "/dev/null", "-r", "48000", "-g", "0.2",
                              "-C", "no", "-R", "no", "-o", "synth.lock-memory=0",
-                             "-o", "synth.polyphony=256", "-o", "synth.midi-bank-select=gm",
+                             "-o", "synth.polyphony=256", "-o", sweep == .selected ? "synth.midi-bank-select=gs" : "synth.midi-bank-select=gm",
                              "-T", "raw", "-O", "float", "-E", "little", "-F", file.path, bank.path, input.path]
         process.standardOutput = FileHandle.standardError
         try process.run()
@@ -156,6 +187,13 @@ private struct Comparison {
         }
         muteReturns { neiro_synth_send(synth, $0, $0.count) }
 
+        if sweep == .selected {
+            for n in notes {
+                guard neiro_bank_has_region(bank, UInt16(n.bank), UInt16(n.program), -1, -1) != 0 else {
+                    throw Failure("Missing SF2 preset \(n.bank):\(n.program)")
+                }
+            }
+        }
         let pcmURL = directory.appendingPathComponent("notes.raw")
         try render(bankURL, notes, pcmURL)
         defer { try? FileManager.default.removeItem(at: pcmURL) }
@@ -174,10 +212,16 @@ private struct Comparison {
                 }
                 offset = end
             }
+            var accepted = true
             note.events { ms, bytes in
                 advance(ms)
-                neiro_synth_send(synth, bytes, bytes.count)
+                if sweep == .selected && bytes[0] & 0xf0 == 0xc0 {
+                    accepted = neiro_synth_select(synth, UInt32(note.channel), UInt32(note.bank), UInt32(note.program)) != 0
+                } else {
+                    neiro_synth_send(synth, bytes, bytes.count)
+                }
             }
+            guard accepted else { throw Failure("Cannot select requested preset") }
             advance(slotMS)
             let count = slot * 2 * MemoryLayout<Float>.stride
             guard let input = try reference.read(upToCount: count), input.count == count else {
@@ -194,7 +238,7 @@ private struct Comparison {
             }
             var selection = NeiroSelection()
             let selected = neiro_synth_selection(synth, UInt32(note.channel), &selection) != 0
-            let exact = selected && selection.has_preset != 0 && selection.bank == (note.drums ? 128 : 0)
+            let exact = selected && selection.has_preset != 0 && selection.bank == note.bank
                 && selection.preset == note.program
             try report(note, localLevel, remoteLevel, exact, calibrate)
         }
@@ -228,7 +272,18 @@ private struct Comparison {
         }
         let values = String(format: "%.6f,%.6f,%@,%d,%d,%.6f", a.rmsDB, b.rmsDB, delta,
                             a.onset, b.onset, a.similarity(b))
-        print("\(note.drums ? 128 : 0),\(note.program),\(note.key),\(note.velocity),\(result),\(values)")
+        var fields = "\(note.bank),\(note.program),\(note.key),\(note.velocity),\(result),\(values)"
+        if sweep.panning {
+            fields += ",\(note.pan),"
+            if result == "paired" {
+                let difference = a.rightShare - b.rightShare
+                balances.append(abs(difference))
+                fields += String(format: "%.6f,%.6f,%.6f", a.rightShare, b.rightShare, difference)
+            } else {
+                fields += ",,"
+            }
+        }
+        print(fields)
     }
 
     func summary() throws {
@@ -238,6 +293,12 @@ private struct Comparison {
         let median = (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
         log(String(format: "Absolute RMS difference median %.4f dB, max %.4f dB, above 3 dB %d",
                    median, max, sorted.count { $0 > 3 }))
+        if !balances.isEmpty {
+            let levels = balances.sorted()
+            let mid = (levels[(levels.count - 1) / 2] + levels[levels.count / 2]) / 2
+            log(String(format: "Right-channel energy fraction, median absolute difference %.5f, max %.5f",
+                       mid, levels[levels.count - 1]))
+        }
     }
 }
 
@@ -252,23 +313,53 @@ private struct Comparison {
 
     private static func run() throws {
         let args = CommandLine.arguments
-        guard args.count == 4 else { throw Failure("Expected executable, SF2 and temporary directory") }
+        guard (4...6).contains(args.count),
+              let sweep = Sweep(rawValue: args.count >= 5 ? args[4] : "--notes"),
+              (sweep == .selected) == (args.count == 6) else {
+            throw Failure("Expected executable, SF2, temporary directory and optional sweep")
+        }
+        let targets = sweep == .selected ? try Note.targets(args[5]) : []
         let directory = URL(fileURLWithPath: args[3], isDirectory: true)
         let sine = directory.appendingPathComponent("sine.sf2")
         try TestSoundFont.data().write(to: sine, options: .withoutOverwriting)
         let test = Note(program: 0, key: 69, velocity: 127)
-        var comparison = Comparison(URL(fileURLWithPath: args[1]), directory)
+        var comparison = Comparison(URL(fileURLWithPath: args[1]), directory, sweep)
         try comparison.run(sine, [test], calibrate: true)
-        print("bank,program,key,velocity,result,neiro_db,reference_db,delta_db,neiro_frame,reference_frame,envelope")
-        if args[2] == "--sine" {
+        let header = "bank,program,key,velocity,result,neiro_db,reference_db,delta_db,neiro_frame,reference_frame,envelope"
+        print(header + (sweep.panning ? ",cc10,neiro_right,reference_right,delta_right" : ""))
+        let generated = args[2] == "--sine"
+        let bank = generated ? sine : URL(fileURLWithPath: args[2])
+        let programs: ClosedRange<UInt8> = generated ? 0...1 : 0...127
+        // Render in batches of one key and one velocity or pan. This
+        // keeps temporary files below the size of a 128-note sweep.
+        func batch(_ key: UInt8, _ velocity: UInt8, _ pan: UInt8 = 64) throws {
+            try comparison.run(bank, programs.map {
+                Note(program: $0, key: key, velocity: velocity, pan: pan)
+            })
+        }
+        switch sweep {
+        case .standard where generated:
             try comparison.run(sine, [test, Note(program: 1, key: 69, velocity: 100),
-                                       Note(program: 0, key: 50, velocity: 90, drums: true)])
-        } else {
-            let bank = URL(fileURLWithPath: args[2])
+                                       Note(program: 0, key: 50, velocity: 90, bank: 128)])
+        case .standard:
             for (key, velocity): (UInt8, UInt8) in [(60, 100), (69, 127), (48, 64), (84, 80)] {
-                try comparison.run(bank, (0...127).map { Note(program: $0, key: key, velocity: velocity) })
+                try batch(key, velocity)
             }
-            try comparison.run(bank, (35...81).map { Note(program: 0, key: $0, velocity: 100, drums: true) })
+            try comparison.run(bank, (35...81).map { Note(program: 0, key: $0, velocity: 100, bank: 128) })
+        case .velocity:
+            for key: UInt8 in [48, 60, 84] {
+                for value: UInt8 in [31, 62, 63, 64, 65, 96] { try batch(key, value) }
+            }
+        case .pan, .selected:
+            for value: UInt8 in [0, 16, 32, 48, 64, 80, 96, 112, 127] {
+                if sweep == .pan {
+                    try batch(60, 100, value)
+                } else {
+                    var notes = targets
+                    for i in notes.indices { notes[i].pan = value }
+                    try comparison.run(bank, notes)
+                }
+            }
         }
         try comparison.summary()
     }

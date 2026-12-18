@@ -420,15 +420,21 @@ M4 Max、Apple Clang 21、96 kHz・64フレームで、手元の SF2 のピア�
 ```sh
 Scripts/compare-fluidsynth.sh --sine
 Scripts/compare-fluidsynth.sh "/path/to/bank.sf2" > notes.csv
+Scripts/compare-fluidsynth.sh --velocity "/path/to/bank.sf2" > velocities.csv
+Scripts/compare-fluidsynth.sh --pan "/path/to/bank.sf2" > balance.csv
+Scripts/compare-fluidsynth.sh --pan-at 0:0:60:100,128:0:42:100 "/path/to/bank.sf2" > selected.csv
 ```
 
 `fluidsynth` が PATH にない場合は環境変数 `FLUIDSYNTH` に実行ファイルのパスを指定します。音声デバイスやネットワークは使用しません。一時ディレクトリにテスト用の MIDI とレンダー結果を作り、終了時に削除します。1 回の処理に必要な一時ファイルの容量は約 80 MB です。
 
 - `--sine` は自動生成した音源での動作確認です。手元の SF2 を指定すると、GM の 128 プログラムでキーとベロシティの 4 組（60/100、69/127、48/64、84/80）と、ドラムの 35〜81 をベロシティ 100 で測ります。合計 559 件です。
-- 48 kHz で Note On から 800 ms 分の左右両チャンネルを測ります。CC7 と CC11 は 127、パンは中央です。CC91 と CC93 に加え、音源側に残響やコーラスの送りがある場合に備えて、エフェクトの戻りも消しています。
-- `neiro_db` と `reference_db` は補正前の RMS 値（dBFS）です。`delta_db` は NeiroKit から FluidSynth を引いた値から、基準正弦波で求めたゲイン差を引いたものです。統計は同じアドレスが選ばれて両方で発音した組だけを対象にします。片方だけの無音、両方の無音、NeiroKit が要求されたプリセットを選べなかった場合は別に数えます。
+- `--velocity` は GM の各プログラムでキー 48、60、84 とベロシティ 31、62、63、64、65、96 を組み合わせます。計 2,304 件です。SF2 2.01 で既定のフィルター制御が変わる 63 と 64 を含みます。
+- `--pan` は GM の各プログラムでキー 60、ベロシティ 100 を使い、CC10 を 0、16、32、48、64、80、96、112、127 と動かします。計 1,152 件です。`neiro_right` と `reference_right` は左右の信号の二乗和に占める右の割合で、`delta_right` は前者から後者を引いた値です。片方でも無音なら 3 列とも空欄になります。
+- `--pan-at` では `バンク:プログラム:キー:ベロシティ` をコンマ区切りで 1〜128 組指定し、同じ 9 点を測ります。SF2 の番号は 0 始まりで、バンク 128 はドラムです。NeiroKit は直接プリセットを選び、FluidSynth は GS 方式のバンク選択とドラム用のチャンネル 10 を使います。NeiroKit で見つからないプリセットはエラーになります。外部プロセスが実際に選択した番号は検査できないため、そちらの警告も確認してください。
+- 48 kHz で Note On から 800 ms 分の左右両チャンネルを測ります。CC7 と CC11 は 127、パンの試験以外では CC10 は中央です。CC91 と CC93 に加え、音源側に残響やコーラスの送りがある場合に備えて、エフェクトの戻りも消しています。
+- `neiro_db` と `reference_db` は補正前の RMS 値（dBFS）です。`delta_db` は NeiroKit から FluidSynth を引いた値から、基準正弦波で求めたゲイン差を引いたものです。統計は NeiroKit が指定アドレスを選択し、両方で発音した組だけを対象にします。片方だけの無音、両方の無音、NeiroKit が要求されたプリセットを選べなかった場合は別に数えます。
 - `neiro_frame` と `reference_frame` は、絶対振幅がその音のピークの 1% と 0.00005 の大きい方を初めて超えたフレームです。超えなければ −1 です。`envelope` は 10 ms ごとの信号の大きさの推移を比べたコサイン類似度です。ファイル再生の処理単位や各音色の先頭の無音も含むため、楽器として弾いたときの遅延とは区別してください。
-- [FluidSynth の仕様差](https://github.com/FluidSynth/fluidsynth/blob/v2.6.4/doc/wiki/SoundFont.md)には、ベロシティによる既定のフィルター制御を無効にする動作があります。NeiroKit は [SF2 2.04 の 8.4.2](https://www.synthfont.com/sfspec24.pdf#page=42)に基づき制御します。差の大きな音色は音源側の設定も確認してください。GS や XG の音色と実機の一致を判定する試験ではありません。
+- [FluidSynth の仕様差](https://github.com/FluidSynth/fluidsynth/blob/v2.6.4/doc/wiki/SoundFont.md)には、ベロシティによる既定のフィルター制御を無効にする動作があります。NeiroKit は [SF2 のバージョンとモジュレーター設定](Host.md#sf2-のベロシティとパン)に応じて制御します。差の大きな音色は音源側の設定も確認してください。GS や XG の音色と実機の一致を判定する試験ではありません。
 
 ### 出力機器での測定
 

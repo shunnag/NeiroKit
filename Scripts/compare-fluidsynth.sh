@@ -3,11 +3,25 @@
 # Requires an independently installed FluidSynth. No audio device or network.
 set -euo pipefail
 umask 077
-if [[ $# != 1 || $1 == --help || $1 == -h ]]; then
-    echo "Usage: Scripts/compare-fluidsynth.sh (soundfont.sf2 | --sine) > notes.csv" >&2
-    if [[ $# == 1 ]]; then exit 0; fi
-    exit 2
-fi
+usage() {
+    cat >&2 <<'HELP'
+Usage: Scripts/compare-fluidsynth.sh [--velocity | --pan | --pan-at LIST] (soundfont.sf2 | --sine) > notes.csv
+Default: four keys per GM program and 47 percussion keys.
+--velocity checks six velocities on three keys, including 63 and 64.
+--pan checks nine CC10 positions on key 60 and reports right-channel energy fractions.
+--pan-at takes 1 to 128 comma-separated bank:program:key:velocity addresses.
+Use SF2 banks 0...127 or bank 128 for drums. Example: --pan-at 0:0:60:100,128:0:42:100
+--sine uses generated tones to check the setup without an external bank.
+HELP
+}
+mode=--notes
+probes=
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    --velocity|--pan) mode=$1; shift ;;
+    --pan-at) [[ $# == 3 && -n $2 ]] || { usage; exit 2; }; mode=$1; probes=$2; shift 2 ;;
+esac
+if [[ $# != 1 ]]; then usage; exit 2; fi
 bank=$1
 if [[ $bank != --sine ]]; then
     [[ -f "$bank" && -r "$bank" ]] || { echo "Cannot read input SF2" >&2; exit 2; }
@@ -25,4 +39,4 @@ Scripts/compile-engine.sh "$work/Engine.o"
 xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
     -ISources/NeiroCore/include "$work/Engine.o" Sources/NeiroTestSupport/TestSoundFont.swift \
     Benchmarks/GMReference.swift -o "$work/compare"
-"$work/compare" "$fluid" "$bank" "$work"
+"$work/compare" "$fluid" "$bank" "$work" "$mode" ${probes:+"$probes"}
