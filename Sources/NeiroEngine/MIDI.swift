@@ -60,8 +60,6 @@ extension Synth {
         }
         switch cc {
         case 0, 32: return // Latched by the next Program Change.
-        case 1: return update(part, changes, ControlChanges.vibrato)
-        case 7, 11: return update(part, changes, ControlChanges.level)
         case 64, 66:
             for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
                 if cc == 66 && old < 64 && value >= 64 && slots[i].pressed { slots[i].sostenuto = true }
@@ -148,9 +146,28 @@ extension Synth {
                     }
                     continue
                 }
-                if mode(part) == Profile.mt32 && a < 120 && a != 1 && a != 6 && a != 7 &&
-                    a != 10 && a != 11 && a != 64 && a != 100 && a != 101 { continue }
+                // These controls are common to all profiles. Use fixed
+                // indices so a continuous stream only touches one byte,
+                // and keep AC1/2 and custom SF2 routes in Voice.update.
+                switch a {
+                case 1:
+                    ch.pointee.cc[1] = b
+                    update(part, changes, ControlChanges.vibrato)
+                    continue
+                case 7:
+                    ch.pointee.cc[7] = b
+                    update(part, changes, ControlChanges.level)
+                    continue
+                case 11:
+                    ch.pointee.cc[11] = b
+                    update(part, changes, ControlChanges.level)
+                    continue
+                default: break
+                }
                 let profile = mode(part)
+                if profile == Profile.mt32 && a < 120 && a != 6 && a != 10 && a != 64 && a != 100 && a != 101 {
+                    continue
+                }
                 if Profile.isLite(profile) {
                     if !XGLite.controller(a) { continue }
                     // The portable-keyboard chart specifies All Sound Off for
