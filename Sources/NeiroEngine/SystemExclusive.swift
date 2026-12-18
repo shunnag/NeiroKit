@@ -309,7 +309,7 @@ extension Synth {
         switch low {
         case 1: ch.pointee.cc[0] = value; return
         case 2: ch.pointee.cc[32] = value; return
-        case 3: return choose(mid, value)
+        case 3: return choose(mid, value, programChange: true)
         case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
         case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
         case 6: if let a = Assignment(rawValue: value) { ch.pointee.assignment = a }; return

@@ -186,7 +186,7 @@ extension Synth {
                 }
                 controllers(part, a, b, changes)
             case 0xc0:
-                if ch.pointee.receive[.programChange] { choose(part, a) }
+                if ch.pointee.receive[.programChange] { choose(part, a, programChange: true) }
             case 0xd0:
                 if ch.pointee.receive[.channelPressure] {
                     ch.pointee.aftertouch = a

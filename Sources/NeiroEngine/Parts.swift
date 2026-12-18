@@ -96,7 +96,7 @@ extension Synth {
         }
     }
 
-    func choose(_ part: Int, _ program: Int) {
+    func choose(_ part: Int, _ program: Int, programChange: Bool = false) {
         var ch = channels[part], program = program
         let profile = mode(part), msb = ch.cc[0], lsb = ch.cc[32]
         var map = profile, kind = ch.rhythm == 0 ? Kind.melodic : Kind.drum
@@ -159,24 +159,30 @@ extension Synth {
                 kit = sharedDrums + ((part / 16) * 2 + ch.rhythm - 1)
             }
             ch.drum = kit
-            if kit.pointee.preset != ch.preset || kit.pointee.tone.percussion != address.percussion {
-                // Keep edits made before the setup's first assignment.
-                if kit.pointee.preset != nil {
-                    kit.pointee.reset(gm: profile == Profile.gm, xg: profile == Profile.xg)
-                    if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
-                }
-                kit.pointee.preset = ch.preset
+            // MU100 MIDI data format, table 1-11. An accepted program
+            // change initializes a shared setup even for the same kit.
+            // Simply attaching a part must keep prior edits intact.
+            let sharedChange = profile == Profile.xg && ch.rhythm >= 2 && programChange
+            let different = kit.pointee.preset != ch.preset || kit.pointee.tone.percussion != address.percussion
+            if sharedChange || (different && kit.pointee.preset != nil) {
+                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg)
+                if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
             }
+            kit.pointee.preset = ch.preset
             kit.pointee.tone = ch.preset != nil ? address : ToneAddress()
-            if !Profile.isXG(profile) {
+            if sharedChange || !Profile.isXG(profile) {
                 for i in 0..<32 where i != part && channels[i].drum == kit {
                     channels[i].preset = ch.preset
-                    channels[i].lastKit = ch.preset
                     channels[i].tone = address
-                    channels[i].kitTone = kit.pointee.tone
                     channels[i].program = program
-                    channels[i].kitProgram = program
                     channels[i].selection = ch.selection
+                    // The last ordinary drum kit remains the fallback
+                    // after a temporary switch to an SFX kit.
+                    if kind == Kind.drum {
+                        channels[i].lastKit = ch.preset
+                        channels[i].kitTone = kit.pointee.tone
+                        channels[i].kitProgram = program
+                    }
                 }
             }
         } else if Profile.isXG(profile) {
@@ -190,9 +196,15 @@ extension Synth {
             if rhythm > 5 { return }
             if rhythm >= 2 {
                 let target = sharedDrums + (rhythm - 2)
-                for i in 0..<32 where channels[i].drum == target && channels[i].lastKit != nil {
-                    channels[part].kitProgram = channels[i].kitProgram
-                    break
+                // The setup outlives its last user. Reuse its MIDI
+                // address, including the SFX bank, on the next join.
+                let source = target.pointee.tone
+                if source.source == .midi && target.pointee.preset != nil {
+                    channels[part].rhythm = rhythm
+                    channels[part].cc[0] = source.request.msb
+                    channels[part].cc[32] = source.request.lsb
+                    choose(part, source.request.program)
+                    return
                 }
             }
             channels[part].rhythm = rhythm

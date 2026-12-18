@@ -185,3 +185,22 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     s.send(dump([8, 0, 0x70], [0, 0, 67, 72]))
     #expect(try s.snapshot() == ref.snapshot())
 }
+
+@Test func xgBulkDrumProgramAlsoUpdatesEveryAttachedPartAfterValidation() throws {
+    let s = try synth()
+    var patch = multiPart
+    patch[1] = 127
+    patch[3] = 25
+    patch[7] = 2
+    let change = dump([8, 1, 0], patch)
+    patch[10] = 16
+    s.send(Wire.xg([0x30, 38, 2, 0]))
+    let initial = try s.snapshot()
+    s.send(dump([8, 1, 0], patch))
+    #expect(try s.snapshot() == initial)
+    s.send(change)
+    #expect(s.selection(channel: 9)?.target?.program == 104)
+    #expect(s.selection(channel: 1)?.target == s.selection(channel: 9)?.target)
+    s.send([0x99, 38, 127])
+    #expect(peak(s.render(frames: 1024)) > 0.01)
+}
