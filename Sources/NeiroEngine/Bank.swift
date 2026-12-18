@@ -72,6 +72,33 @@ struct Modulator {
     }
 }
 
+extension Modulator {
+    // Precompute which continuous messages need a full generator pass.
+    // A second source can be just as dynamic as the first. A constant
+    // route to a destination rebuilt by the fast path must also survive.
+    var affectedControls: UInt8 {
+        func input(_ op: UInt16) -> UInt8 {
+            switch op & 255 {
+            case 14: ControlChanges.pitch
+            case 13, 0x81: ControlChanges.vibrato
+            case 0x87, 0x8b: ControlChanges.level
+            case 0x8a: ControlChanges.pan
+            case 0xdb, 0xdd, 0xde: ControlChanges.sends
+            default: 0
+            }
+        }
+        let output: UInt8 = switch Generator(rawValue: Int(destination)) {
+        case .coarseTune, .fineTune, .scaleTuning: ControlChanges.pitch
+        case .vibLFOPitch: ControlChanges.vibrato
+        case .attenuation: ControlChanges.level
+        case .pan: ControlChanges.pan
+        case .reverb, .chorus: ControlChanges.sends
+        default: 0
+        }
+        return input(source) | input(amountSource) | output
+    }
+}
+
 struct Region {
     var lowKey = 0, highKey = 127, lowVelocity = 0, highVelocity = 127
     var begin = 0, end = 0, loopBegin = 0, loopEnd = 0, sampleRate = 0
@@ -80,7 +107,16 @@ struct Region {
     var defaultMask: UInt16 = 0
     // Upper bound of the implicit velocity-to-cutoff modulator.
     var filterVelocityLimit: UInt8 = 127
-    var modulators = UnsafeBufferPointer<Modulator>(start: nil, count: 0)
+    private(set) var fullUpdateFor: UInt8 = 0
+    private(set) var modulators = UnsafeBufferPointer<Modulator>(start: nil, count: 0)
+
+    // Property observers can be skipped in an initializer. Install both
+    // the routes and the mask explicitly for mapped and prepared regions.
+    mutating func setModulators(_ routes: UnsafeBufferPointer<Modulator>) {
+        modulators = routes
+        fullUpdateFor = routes.reduce(0) { $0 | $1.affectedControls }
+    }
+
     // The PCM pointer addresses the first sample. Keep the original SF2
     // indices to preserve fractional pitch rounding after preparation.
     var pcm: UnsafePointer<Float>?

@@ -208,7 +208,8 @@ struct Channel {
 }
 
 struct ControlChanges {
-    static let pitch: UInt8 = 1, vibrato: UInt8 = 2, level: UInt8 = 4, all: UInt8 = 255
+    static let pitch: UInt8 = 1, vibrato: UInt8 = 2, level: UInt8 = 4
+    static let pan: UInt8 = 8, sends: UInt8 = 16, all: UInt8 = 255
     var pending: UInt32 = 0
     var fields = SIMD32<UInt8>()
 }

@@ -39,7 +39,7 @@ private extension Storage {
             let groups = count < 32 ? nil : try buffer(repeating: UInt64(0), count: ((count + 63) / 64) * 256)
             for i in 0..<count {
                 var r = preset.regions[i]
-                r.modulators = try copy(r.modulators)
+                r.setModulators(try copy(r.modulators))
                 (base + i).initialize(to: r)
                 ranges.append(base + i)
                 if let groups {

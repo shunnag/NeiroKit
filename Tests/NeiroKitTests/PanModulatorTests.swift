@@ -59,3 +59,37 @@ private func panned(_ synth: Synthesizer, _ pan: UInt8) -> [Float] {
     #expect(panned(reversed, 0) == panned(wider, 127))
     #expect(panned(reversed, 127) == panned(wider, 0))
 }
+
+@Test func heldNoteCustomRoutesSurvivePreparationAndReadBothSources() throws {
+    // Compare with a forced full refresh (polyphonic pressure is unused).
+    // These changes arrive after note-on, so testing only the initial
+    // generator values would miss an uninitialized dependency mask.
+    let zones = [Fixture.Zone(generators: Fixture.base + [(53, 0)], modulators: [
+        [0x028a, 17, 1000, 0, 0],
+        [2, 8, -6400, 0x00db, 0],
+        [0x008b, 52, 200, 0x0081, 0],
+        [0x00dd, 48, 100, 0, 0]
+    ])]
+    let source = try Fixture.bank(Fixture.sf2(zones: zones))
+    let ready = try source.preparing([SoundFontAddress(bank: 0, program: 0)])
+    let reference = try Synthesizer(soundFont: source, sampleRate: 44000)
+    let direct = try Synthesizer(soundFont: source, sampleRate: 44000)
+    let prepared = try Synthesizer(soundFont: ready, sampleRate: 44000)
+    let live = try LiveInstrument(prepared: ready, sampleRate: 44000)
+    let events: [(UInt8, UInt8, UInt8)] = [
+        (0x90, 69, 115), (0xb0, 10, 32), (0xb0, 91, 113), (0xb0, 1, 127),
+        (0xb0, 11, 63), (0xb0, 10, 97), (0xb0, 93, 120), (0xb0, 7, 99)
+    ]
+    for (status, a, b) in events {
+        reference.send([status, a, b, 0xa0, 69, 0])
+        direct.send([status, a, b])
+        prepared.send([status, a, b])
+        #expect(live.send(status, a, b))
+        let expected = reference.render(frames: 271)
+        var buffer = [Float](repeating: .nan, count: expected.count)
+        buffer.withUnsafeMutableBufferPointer { live.render(into: $0) }
+        #expect(direct.render(frames: 271).elementsEqual(expected))
+        #expect(prepared.render(frames: 271).elementsEqual(expected))
+        #expect(buffer.elementsEqual(expected))
+    }
+}

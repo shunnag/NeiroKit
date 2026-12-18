@@ -170,7 +170,7 @@ private extension Region {
         // A zero instrument route still disables a matching default.
         if !instrument.mods.isEmpty || !preset.mods.isEmpty {
             let routes = (instrument.mods + preset.mods).filter { $0.amount != 0 }
-            modulators = try storage.copy(routes)
+            setModulators(try storage.copy(routes))
         }
     }
 }

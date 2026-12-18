@@ -149,6 +149,73 @@ enum VoiceChecks {
         print("Verified \(checked) transfers against per-note recounts")
     }
 
+    // A partial update must give exactly the same channel mix as rebuilding
+    // the zone. Check both source slots and routes from a constant input.
+    private static func controllerRoutes(_ bank: Bank, _ tone: Tone, _ storage: Storage) {
+        let layer = try! storage.make(1) { tone.pointee.regions[0] }
+        layer.pointee.gen[.modes] = 1
+        layer.pointee.loopBegin = layer.pointee.begin
+        layer.pointee.loopEnd = layer.pointee.end
+        let tables = Tables.shared!
+        let rate = 48_000.0
+        var checked = 0
+        var routes = [[Modulator]()]
+        func route(_ src: UInt16, _ dst: Generator, _ other: UInt16 = 0) -> Modulator {
+            Modulator(source: src, destination: UInt16(dst.rawValue), amount: 125,
+                      amountSource: other, transform: 0)
+        }
+        for op: UInt16 in [14, 13, 0x81, 0x87, 0x8b, 0x8a, 0xdb, 0xdd, 0xde] {
+            routes.append([route(op | 0x200, .filterCutoff)])
+            routes.append([route(2, .filterQ, op | 0x100)])
+        }
+        for dst: Generator in [.fineTune, .coarseTune, .scaleTuning, .vibLFOPitch, .attenuation, .pan, .reverb, .chorus] {
+            routes.append([route(2, dst)])
+        }
+        routes.append([route(0x28a, .pan), route(0x87, .fineTune, 0x8b), route(13, .reverb, 0x81)])
+        for (index, list) in routes.enumerated() {
+            layer.pointee.setModulators(try! storage.copy(list))
+            for variant in 0..<4 {
+                layer.pointee.defaultMask = variant & 1 == 0 ? 0x3ff : 0x1a9
+                var ch = Channel()
+                ch.randomPan = variant & 2 != 0
+                ch.cc[10] = 97
+                var v = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
+                v.start(ch, tone: tone, layer: layer, part: 0, key: 60, sampleKey: 60,
+                        velocity: 81, serial: 1, rate: rate)
+                if variant == 3 { v.drumKey.pan = 0 }
+                v.randomPosition = -0.25
+                v.update(ch, rate, initial: false)
+                var reference = v
+                for mask: UInt8 in 1...31 {
+                    let value = Int(mask) * 41 % 128
+                    if mask & ControlChanges.pitch != 0 { ch.bend = value * 129 }
+                    if mask & ControlChanges.vibrato != 0 { ch.cc[1] = value; ch.aftertouch = 127 - value }
+                    if mask & ControlChanges.level != 0 { ch.cc[7] = 127 - value; ch.cc[11] = value }
+                    if mask & ControlChanges.pan != 0 { ch.randomPan = false; ch.cc[10] = value }
+                    if mask & ControlChanges.sends != 0 {
+                        ch.cc[91] = value
+                        ch.cc[93] = 127 - value
+                        ch.cc[94] = value / 2
+                    }
+                    v.update(ch, rate, initial: false, fields: mask)
+                    reference.update(ch, rate, initial: false)
+                    precondition(v.left == reference.left && v.right == reference.right &&
+                                 v.gain == reference.gain && v.pitchVibrato == reference.pitchVibrato &&
+                                 v.cutoff == reference.cutoff && v.q == reference.q && v.cents == reference.cents &&
+                                 v.reverbSend == reference.reverbSend && v.chorusSend == reference.chorusSend &&
+                                 v.delaySend == reference.delaySend, "Control route \(index) mask \(mask)")
+                    for _ in 0..<24 {
+                        let x = v.tick(bank, rate)
+                        let y = reference.tick(bank, rate)
+                        precondition(x.bitPattern == y.bitPattern, "Control PCM \(index) mask \(mask)")
+                    }
+                    checked += 1
+                }
+            }
+        }
+        print("Verified \(checked) combinations of controller updates and custom routes")
+    }
+
     static func run() {
         let handle = openBank(CommandLine.arguments[1], nil, 0)!
         defer { freeBank(handle) }
@@ -161,6 +228,7 @@ enum VoiceChecks {
         allocation(tone, storage)
         reservedAllocation(tone, storage)
         repeatedAllocation(tone, storage)
+        controllerRoutes(bank, tone, storage)
         // Rate edits on a held key must preserve the oscillator phase.
         var oscillator = LFO()
         oscillator.setup(48_000, -32_768, 0, 0, 0)
@@ -199,7 +267,7 @@ enum VoiceChecks {
                     r.gen[.modLFOVolume] = 3
                     r.gen[.modLFOFilter] = 230
                 }
-                if variant & 32 != 0 { r.modulators = custom }
+                if variant & 32 != 0 { r.setModulators(custom) }
                 layer.pointee = r
                 var channel = Channel()
                 channel.gsPart = (64..<192).contains(variant)

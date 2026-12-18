@@ -182,9 +182,28 @@ struct Voice {
         if ch.cc[7] == 0 || ch.cc[11] == 0 { gain = 0 }
     }
 
-    // Continuous messages only affect a subset of destinations when the
-    // instrument has no custom routes. The default sources and order match
-    // a full rebuild, including any routes disabled by the instrument.
+    @inline(__always)
+    private mutating func setPan(_ ch: Channel, _ raw: Float) {
+        var pan = raw
+        if ch.randomPan || drumKey.pan == 0 {
+            pan = pan.plusProduct(randomPosition, 500)
+        } else {
+            pan = pan.plusProduct(Float(Int(drumKey.pan) - 64), 500 / 63)
+        }
+        let angle = (pan.clamped(-500, 500) + 500) * 0.00157079632679
+        left = cosf(angle)
+        right = sinf(angle)
+    }
+
+    @inline(__always)
+    private mutating func setSends(_ ch: Channel, _ reverb: Float, _ chorus: Float) {
+        reverbSend = (reverb / 1000).clamped(0, 1) * (Float(drumKey.reverb) / 127)
+        chorusSend = (chorus / 1000).clamped(0, 1) * (Float(drumKey.chorus) / 127)
+        delaySend = (Float(ch.cc[94]) / 127) * (Float(drumKey.delay) / 127)
+    }
+
+    // Regions precompute dependencies for custom routes at load time.
+    // Otherwise preserve the order and rounding of the default routes.
     private mutating func change(_ ch: Channel, _ layer: Layer, _ fields: UInt8) {
         let mask = layer.pointee.defaultMask
         if fields & ControlChanges.pitch != 0 {
@@ -201,16 +220,28 @@ struct Voice {
             let volume = applying(.volume, to: velocity, mask, ch)
             setLevel(ch, applying(.expression, to: volume, mask, ch))
         }
+        if fields & ControlChanges.pan != 0 {
+            setPan(ch, applying(.pan, to: layer.pointee.gen[.pan], mask, ch))
+        }
+        if fields & ControlChanges.sends != 0 {
+            let reverb = applying(.reverb, to: layer.pointee.gen[.reverb], mask, ch)
+            let chorus = applying(.chorus, to: layer.pointee.gen[.chorus], mask, ch)
+            setSends(ch, reverb, chorus)
+        }
     }
 
     mutating func update(_ ch: Channel, _ rate: Double, initial: Bool, fields: UInt8 = ControlChanges.all) {
         let layer = region!
-        // Refresh the control clock at the exact frame of each event.
-        dirtied = true
-        if !initial && fields != ControlChanges.all && !ch.hasPartControls && layer.pointee.modulators.isEmpty {
+        if !initial && fields != ControlChanges.all && !ch.hasPartControls &&
+            fields & layer.pointee.fullUpdateFor == 0 {
+            // Level, pan and sends go straight to the mixer. A steady
+            // source needs no new pitch step or filter coefficients.
+            // Moving sources retain the event-aligned control tick.
+            if !steady || fields & (ControlChanges.pitch | ControlChanges.vibrato) != 0 { dirtied = true }
             change(ch, layer, fields)
             return
         }
+        dirtied = true
         var g = generators(layer, ch)
         let gs = ch.gsControls.changed ? ch.gsControls.apply(ch, key, &g) : GSModulation()
         gsWave = gs.wave
@@ -253,18 +284,9 @@ struct Voice {
         filterLFO = g[.modLFOFilter]
         cutoff = g[.filterCutoff]
         q = g[.filterQ]
-        if ch.randomPan || drumKey.pan == 0 {
-            g[.pan] = g[.pan].plusProduct(randomPosition, 500)
-        } else {
-            g[.pan] = g[.pan].plusProduct(Float(Int(drumKey.pan) - 64), 500 / 63)
-        }
-        let angle = (g[.pan].clamped(-500, 500) + 500) * 0.00157079632679
-        left = cosf(angle)
-        right = sinf(angle)
+        setPan(ch, g[.pan])
         dry = Float(ch.dry) / 127
-        reverbSend = (g[.reverb] / 1000).clamped(0, 1) * (Float(drumKey.reverb) / 127)
-        chorusSend = (g[.chorus] / 1000).clamped(0, 1) * (Float(drumKey.chorus) / 127)
-        delaySend = (Float(ch.cc[94]) / 127) * (Float(drumKey.delay) / 127)
+        setSends(ch, g[.reverb], g[.chorus])
         lfo.setup(rate, g[.modLFODelay], g[.modLFOFrequency], gs.rate2, age)
         vibrato.setup(rate, g[.vibLFODelay], g[.vibLFOFrequency], gs.rate1, age)
         if initial {

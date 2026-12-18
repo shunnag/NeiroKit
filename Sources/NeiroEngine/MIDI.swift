@@ -82,7 +82,13 @@ extension Synth {
         case 6, 38, 96, 97:
             dataEntry(part, cc, value)
             return
-        case 10: ch.pointee.randomPan = false
+        case 10:
+            ch.pointee.randomPan = false
+            update(part, changes, ControlChanges.pan)
+            return
+        case 91, 93, 94:
+            update(part, changes, ControlChanges.sends)
+            return
         case 71...74:
             if Profile.isXG(mode(part)) {
                 let target: Modify = switch cc {
