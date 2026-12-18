@@ -58,6 +58,9 @@ struct Modulator {
     }
 
     static let defaults = Route.allCases.map(\.modulator)
+    // SF2 2.01 §8.4.2 adds a negative unipolar velocity switch. Its
+    // direction and type bits encode 0x0d02. In 2.04 it is absent.
+    static let switchedCutoff = route(0x0102, .filterCutoff, -2400, 0x0d02)
 
     @inline(__always)
     private static func route(_ source: UInt16, _ destination: Generator,
@@ -73,6 +76,8 @@ struct Region {
     var correction = 0
     var gen = Generators()
     var defaultMask: UInt16 = 0
+    // Upper bound of the implicit velocity-to-cutoff modulator.
+    var filterVelocityLimit: UInt8 = 127
     var modulators = UnsafeBufferPointer<Modulator>(start: nil, count: 0)
     // The PCM pointer addresses the first sample. Keep the original SF2
     // indices to preserve fractional pitch rounding after preparation.

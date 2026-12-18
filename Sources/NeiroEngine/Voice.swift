@@ -131,7 +131,9 @@ struct Voice {
         // Preserve SF2 order and rounding. Keep each destination a
         // constant so Swift can retain the partial sums in registers.
         g[.attenuation] = applying(.velocity, to: g[.attenuation], mask, ch)
-        g[.filterCutoff] = applying(.cutoff, to: g[.filterCutoff], mask, ch)
+        if velocity <= layer.pointee.filterVelocityLimit {
+            g[.filterCutoff] = applying(.cutoff, to: g[.filterCutoff], mask, ch)
+        }
         if !ch.xgPart && !ch.usesGS {
             g[.vibLFOPitch] = applying(.pressure, to: g[.vibLFOPitch], mask, ch)
         }

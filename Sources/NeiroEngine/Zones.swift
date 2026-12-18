@@ -129,7 +129,8 @@ private struct Zones {
 }
 
 private extension Region {
-    init?(preset: Zone, instrument: Zone, header: Chunk, points: Int, storage: Storage) throws {
+    init?(preset: Zone, instrument: Zone, header: Chunk, points: Int, velocitySwitch: Bool,
+          storage: Storage) throws {
         guard let keys = instrument.intersect(.keyRange, with: preset),
               let velocities = instrument.intersect(.velRange, with: preset) else { return nil }
         switch header.u16(44) {
@@ -160,8 +161,11 @@ private extension Region {
         // Sound Blaster hardware drops about 2 dB per 50 stored units.
         // Convert the signed sum once. Modulators already use centibels.
         gen[.attenuation] *= 0.4
+        if velocitySwitch { filterVelocityLimit = 63 }
         for (i, route) in Modulator.defaults.enumerated() {
-            if !instrument.mods.contains(where: { $0.matches(route) }) { defaultMask |= 1 << i }
+            let switched = velocitySwitch && i == Modulator.Route.cutoff.rawValue
+            let original = switched ? Modulator.switchedCutoff : route
+            if !instrument.mods.contains(where: { $0.matches(original) }) { defaultMask |= 1 << i }
         }
         // A zero instrument route still disables a matching default.
         if !instrument.mods.isEmpty || !preset.mods.isEmpty {
@@ -187,6 +191,7 @@ extension Storage {
         try validate(high.size > 0 && high.size % 2 == 0, "Invalid SF2 sample pool")
         let low = try pool.child("sm24")
         let points = high.size / 2
+        let velocitySwitch = version.u16(2) == 1
         let useLow = version.u16(2) >= 4 && (low.size == points || low.size == points + (points & 1))
 
         let tables = try riff.child("LIST", list: "pdta")
@@ -209,7 +214,7 @@ extension Storage {
                     expanded += 1
                     try validate(expanded <= 524_288, "Too many expanded instrument zones")
                     if let r = try Region(preset: preset, instrument: zone, header: samples.slice(46 * sample, 46),
-                                          points: points, storage: self) {
+                                          points: points, velocitySwitch: velocitySwitch, storage: self) {
                         modCount += r.modulators.count + r.defaultMask.nonzeroBitCount
                         try validate(modCount <= 8_000_000, "Too many expanded modulators")
                         regions.append(r)
