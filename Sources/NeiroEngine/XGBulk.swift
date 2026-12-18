@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // Yamaha MU100 Sound List, MIDI data format §2.2.1 and tables 1-2,
-// 1-4 through 1-6, 1-8 and 1-10. Addresses refer to payload bytes. A bulk
+// 1-4 through 1-6, 1-8 and 1-11. Addresses refer to payload bytes. A bulk
 // message starts at the beginning of one block and carries its exact size.
 func xgEffectPair(_ low: Int) -> Bool {
     low == 0 || low == 0x20 || ((0x40...0x54).contains(low) && low & 1 == 0)
@@ -67,6 +67,30 @@ extension Synth {
             guard data[0x67 - 0x30] <= 1 else { return }
             for i in 0..<count { xgPart(mid, i + low, data[i], refresh: false) }
             update(mid)
+        case (8, 0...31, 0x70, 4):
+            var eq = voiceFilters.pointee.settings[mid]
+            eq.low = UInt8(data[2])
+            eq.high = UInt8(data[3])
+            voiceFilters.pointee.replace(mid, eq)
+        case (8, 0...31, 0x74, 12):
+            guard XGVoiceEQ.valid(2, data[2]), XGVoiceEQ.valid(3, data[3]) else { return }
+            var eq = voiceFilters.pointee.settings[mid]
+            eq.bass = UInt8(data[2])
+            eq.treble = UInt8(data[3])
+            voiceFilters.pointee.replace(mid, eq)
+        case (0x0a, 0...31, 0x20, 2):
+            voiceFilters.pointee.set(mid, 4, data[0])
+        case (0x30...0x33, 13...91, 0x20, 14):
+            guard XGVoiceEQ.valid(2, data[4]), XGVoiceEQ.valid(3, data[5]) else { return }
+            let index = XGVoiceEQ.drum(high & 3, mid)
+            var eq = voiceFilters.pointee.settings[index]
+            eq.low = UInt8(data[0])
+            eq.high = UInt8(data[1])
+            eq.bass = UInt8(data[4])
+            eq.treble = UInt8(data[5])
+            voiceFilters.pointee.replace(index, eq)
+        case (0x30...0x33, 13...91, 0x50, 2):
+            voiceFilters.pointee.set(XGVoiceEQ.drum(high & 3, mid), 4, data[0])
         case (0x30...0x33, 13...91, 0, 16):
             guard data[8] <= 1, data[9] <= 1, data[10] <= 1 else { return }
             for i in 0..<16 {

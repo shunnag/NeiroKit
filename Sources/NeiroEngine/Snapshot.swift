@@ -45,6 +45,7 @@ private struct Snapshot {
     let channels: UnsafeMutablePointer<Channel>
     var drumIDs = SIMD32<UInt8>()
     let shared, local: Kit
+    let filters: UnsafeMutablePointer<XGVoiceEQ>
 
     init(_ storage: Storage) throws {
         modules = try storage.make(2) { ModuleState() }
@@ -52,6 +53,7 @@ private struct Snapshot {
         channels = try storage.make(32) { Channel() }
         shared = try storage.drums(4)
         local = try storage.drums(32)
+        filters = try storage.buffer(repeating: XGVoiceEQ(), count: XGVoiceEQ.total).baseAddress!
     }
 
     static func usesVL(_ channels: UnsafeMutablePointer<Channel>) -> Bool {
@@ -75,7 +77,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared)
+            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -112,7 +114,17 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 for i in 0..<32 { try codec.xgPitch(&channels[i].xgPitch) }
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared))
+            if mask & SnapshotCodec.partEQ != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<32 { try codec.voiceEQ(&filters[i]) }
+            }
+            if mask & SnapshotCodec.drumEQ != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for setup in 0..<4 {
+                    for key in 13...91 { try codec.voiceEQ(&filters[XGVoiceEQ.drum(setup, key)]) }
+                }
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -122,7 +134,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared) == 0)
+            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters) == 0)
         }
         try codec.require(codec.position == codec.size)
         if codec.input != nil && !dual && modules[0].profile == Profile.xg && system == XGSystemPrograms() {
@@ -146,6 +158,7 @@ private struct Snapshot {
         }
         for i in 0..<2 { streams[i].copy(from: s.streams[i]) }
         channels.update(from: s.channels, count: 32)
+        filters.update(from: s.voiceFilters.pointee.settings, count: XGVoiceEQ.total)
         for i in 0..<32 {
             guard let kit = channels[i].drum else { continue }
             if kit == s.localDrums + i { drumIDs[i] = 1 }
@@ -224,6 +237,8 @@ private struct Snapshot {
         for i in 0..<4 { s.sharedDrums[i].copy(from: shared[i]) }
         for i in 0..<32 { s.localDrums[i].copy(from: local[i]) }
         s.channels.update(from: channels, count: 32)
+        for i in 0..<XGVoiceEQ.total { s.voiceFilters.pointee.replace(i, filters[i]) }
+        s.voiceFilters.pointee.clear()
         s.rebuildReceivers()
         for i in 0..<32 {
             let id = Int(drumIDs[i])
@@ -238,7 +253,8 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     let module = Instrument(handle).pointee.modules
     let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams,
                                       module[0].effects.xg.programs, module[0].effects.system.programs,
-                                      Instrument(handle).pointee.channels, Instrument(handle).pointee.sharedDrums)
+                                      Instrument(handle).pointee.channels, Instrument(handle).pointee.sharedDrums,
+                                      Instrument(handle).pointee.voiceFilters.pointee.settings)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

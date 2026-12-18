@@ -28,6 +28,21 @@ extension Synth {
         }
 
         if cc != 6 { return }
+        if mode(part) == Profile.xg {
+            if msb == 1 {
+                let field = XGVoiceEQ.nrpnField(lsb)
+                if field >= 0 {
+                    if ch.pointee.drum == nil { voiceFilters.pointee.set(part, field, value) }
+                    return
+                }
+            } else if ch.pointee.drum != nil && ch.pointee.rhythm >= 2 && (13...91).contains(lsb) {
+                let field = XGVoiceEQ.nrpnField(msb)
+                if field >= 0 {
+                    voiceFilters.pointee.set(XGVoiceEQ.drum(ch.pointee.rhythm - 2, lsb), field, value)
+                    return
+                }
+            }
+        }
         if msb == 1 {
             let numbers = SIMD8<UInt8>(8, 9, 10, 32, 33, 99, 100, 102)
             for i in 0..<8 where numbers[i] == lsb {

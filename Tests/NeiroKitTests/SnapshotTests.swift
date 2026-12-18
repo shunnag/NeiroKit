@@ -627,3 +627,37 @@ private func replaceChecksum(_ data: inout Data) {
     copy.send(Wire.xgOn)
     #expect(try copy.snapshot() == clean)
 }
+
+@Test func snapshotAcceptsOnlyReachableXGVoiceEQAndDrumEQFields() throws {
+    let s = try makeStateSynth(.xg)
+    let clean = try s.snapshot()
+    s.send(Wire.xg([8, 31, 0x76, 40]))
+    let part = try s.snapshot()
+    let start = clean.count + 38 + 4
+    try #require(part.count == start + 32 * 5)
+    #expect(part[start - 3] == 1)
+    #expect(part[start + 31 * 5 + 2] == 40)
+    s.send(Wire.xg([0x33, 91, 0x50, 0]))
+    let both = try s.snapshot()
+    try #require(both.count == part.count + 4 * 79 * 5)
+    #expect(both[start - 3] == 3 && both.last == 0)
+    let copy = try makeStateSynth(.xg, rate: 96_000)
+    try copy.restore(both)
+    #expect(try copy.snapshot() == both)
+    copy.send([0x90, 69, 110])
+    let before = try copy.snapshot()
+    for (i, byte): (Int, UInt8) in [(start, 129), (start + 2, 3), (start + 3, 59),
+                                   (start + 31 * 5 + 2, 12), (part.count + 3, 27),
+                                   (both.count - 3, 41), (both.count - 1, 64)] {
+        var invalid = both
+        invalid[i] = byte
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == before)
+        #expect(copy.activeVoices > 0)
+    }
+    s.send(Wire.xg([0, 0, 0x7d, 3]))
+    #expect(try s.snapshot() == part)
+    s.send(Wire.xg([8, 31, 0x76, 12]))
+    #expect(try s.snapshot() == clean)
+}

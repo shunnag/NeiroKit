@@ -257,7 +257,10 @@ extension Synth {
                 if low == 4 { modules[0].master = Float(value) / 127 }
                 if low == 5 { modules[0].attenuation = Float(127 - value) / 127 }
                 if low == 6 && (40...88).contains(value) { modules[0].transpose = value - 64; tune(port) }
-                if low == 0x7d && value < 4 { sharedDrums[value].resetKeys(xg: true) }
+                if low == 0x7d && value < 4 {
+                    sharedDrums[value].resetKeys(xg: true)
+                    voiceFilters.pointee.reset(value)
+                }
             }
             return
         }
@@ -276,6 +279,15 @@ extension Synth {
         }
         if (0x30...0x33).contains(high) && length == 1 && low < 16 {
             drumParameter(sharedDrums + (high & 3), mid, low, value)
+            return
+        }
+        if (0x30...0x33).contains(high) && length == 1 && (13...91).contains(mid) {
+            let field = XGVoiceEQ.drumField(low)
+            if field >= 0 { voiceFilters.pointee.set(XGVoiceEQ.drum(high & 3, mid), field, value) }
+            return
+        }
+        if high == 0x0a && mid < 32 && low == 0x20 && length == 1 {
+            voiceFilters.pointee.set(mid, 4, value)
             return
         }
         if high != 8 || mid >= 32 { return }
@@ -320,6 +332,8 @@ extension Synth {
         case 0x69...0x6c: ch.pointee.xgPitch.data[low - 0x69] = UInt8(value); return
         case 0x6d: ch.pointee.lowVelocity = value; return
         case 0x6e: ch.pointee.highVelocity = value; return
+        case 0x72, 0x73: voiceFilters.pointee.set(mid, low - 0x72, value); return
+        case 0x76, 0x77: voiceFilters.pointee.set(mid, low - 0x74, value); return
         default: return
         }
         if refresh { update(mid) }

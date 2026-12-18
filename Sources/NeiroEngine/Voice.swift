@@ -15,6 +15,7 @@ struct Voice {
     // does not mean the final value has reached the filter yet.
     var envelopeHeld = false
     var sampleMode: UInt8 = 0
+    var eqIndex: Int16 = -1
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
     var position = 0.0, stride = 1.0, cents = 0.0
@@ -269,6 +270,12 @@ struct Voice {
         if let kit = ch.drum {
             drumPreset = ch.preset
             drumKey = kit.pointee.settings(ch, key, sampleMode)
+        }
+        // A kit assignment can change while a sample is still sounding.
+        // Use the original drum key even for remapped SF2 percussion.
+        if ch.xgPart {
+            if !percussion { eqIndex = Int16(part) }
+            else if ch.rhythm >= 2 { eqIndex = Int16(XGVoiceEQ.drum(ch.rhythm - 2, key)) }
         }
         // All layers of a note pan together, including after rewind.
         randomPosition = Float(UInt32(truncatingIfNeeded: serial &* 2_654_435_761) >> 8) / 8_388_608 - 1

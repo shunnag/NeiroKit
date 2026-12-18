@@ -144,3 +144,29 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     a.send(dump([3, 0, 0], delay) + dump([3, 1, 0], Array(short.dropLast())))
     #expect(try a.snapshot() == before)
 }
+
+@Test func xgBulkVoiceEQAndDrumFilterBlocksAreValidatedBeforeApplication() throws {
+    let bulk = try synth(), ref = try synth()
+    let blocks: [([UInt8], [UInt8], [Int])] = [
+        ([8, 2, 0x70], [0, 0, 100, 43], [2, 3]),
+        ([8, 2, 0x74], [0, 0, 29, 56] + Array(repeating: 0, count: 8), [2, 3]),
+        ([10, 2, 0x20], [112, 0], [0]),
+        ([0x33, 91, 0x20], [112, 14, 0, 0, 6, 58] + Array(repeating: 0, count: 8), [0, 1, 4, 5]),
+        ([0x33, 91, 0x50], [89, 0], [0])
+    ]
+    for (address, data, offsets) in blocks {
+        let before = try bulk.snapshot()
+        bulk.send(dump(address, data))
+        for i in offsets {
+            ref.send(Wire.xg([address[0], address[1], address[2] + UInt8(i), data[i]]))
+        }
+        #expect(try bulk.snapshot() != before)
+        #expect(try bulk.snapshot() == ref.snapshot())
+    }
+    let finished = try bulk.snapshot()
+    bulk.send(dump([8, 2, 0x74], [0, 0, 21, 63] + Array(repeating: 0, count: 8)))
+    bulk.send(dump([0x33, 91, 0x20], [81, 76, 0, 0, 41, 56] + Array(repeating: 0, count: 8)))
+    bulk.send(dump([8, 2, 0x70], [0, 0, 110]))
+    bulk.send(dump([0x31, 92, 0x50], [88, 0]))
+    #expect(try bulk.snapshot() == finished)
+}

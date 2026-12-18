@@ -24,6 +24,7 @@ extension Synth {
     mutating func initialize(_ port: Int, _ profile: Int, keepDefaults: Bool) {
         let start = dual ? port * 16 : 0, end = dual ? start + 16 : 32
         if !dual { noteSerial = 0 }
+        if start == 0 { voiceFilters.pointee.reset() }
         modules[dual ? port : 0].reset(profile, dual)
         for i in 0..<voices.limit where (start..<end).contains(voices.slots[i].channel) {
             voices.slots[i].region = nil
@@ -160,7 +161,10 @@ extension Synth {
             ch.drum = kit
             if kit.pointee.preset != ch.preset || kit.pointee.tone.percussion != address.percussion {
                 // Keep edits made before the setup's first assignment.
-                if kit.pointee.preset != nil { kit.pointee.reset(gm: profile == Profile.gm, xg: profile == Profile.xg) }
+                if kit.pointee.preset != nil {
+                    kit.pointee.reset(gm: profile == Profile.gm, xg: profile == Profile.xg)
+                    if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
+                }
                 kit.pointee.preset = ch.preset
             }
             kit.pointee.tone = ch.preset != nil ? address : ToneAddress()

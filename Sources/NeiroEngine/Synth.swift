@@ -52,6 +52,7 @@ struct Synth: BitwiseCopyable {
     let modules: UnsafeMutablePointer<Module>
     let streams: UnsafeMutablePointer<MIDIStream>
     let sharedDrums, localDrums: Kit
+    let voiceFilters: UnsafeMutablePointer<XGVoiceFilters>
     var voices: VoicePool
     var noteSerial: UInt64 = 0
     let samples, scratch, integerMix: UnsafeMutablePointer<Float>
@@ -71,6 +72,8 @@ struct Synth: BitwiseCopyable {
         sharedDrums = try storage.drums(4)
         localDrums = try storage.drums(32)
         voices = try VoicePool(polyphony, storage: storage)
+        let corners = modules[0].effects.eq.corners
+        voiceFilters = try storage.make(1) { try XGVoiceFilters(corners, polyphony, storage) }
         samples = try storage.allocate(Float.self, count: Mix.blockSize)
         scratch = try storage.allocate(Float.self, count: 96)
         integerMix = try storage.allocate(Float.self, count: Mix.blockSize * 2)
@@ -101,6 +104,7 @@ struct Synth: BitwiseCopyable {
         if !skipping {
             modules[0].effects.clear()
             modules[1].effects.clear()
+            voiceFilters.pointee.clear()
             skipping = true
         }
         modules[0].effects.insertion.advance(frames)
@@ -138,6 +142,7 @@ struct Synth: BitwiseCopyable {
             modules[0].mix.firstChord = noteSerial
         }
         let xg = modules[0].effects.xg.mask, applyXG = modules[0].effects.xg.active
+        let filterLayers = voiceFilters.pointee.enabled
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
         var offset = 0
@@ -163,6 +168,9 @@ struct Synth: BitwiseCopyable {
                 let active = v.pointee.roll.active
                     ? v.pointee.playRoll(bank, rate, count, samples, scratch)
                     : v.pointee.render(bank, rate, samples, count, scratch: scratch)
+                if filterLayers {
+                    voiceFilters.pointee.apply(i, Int(v.pointee.eqIndex), age == 0, samples, active)
+                }
                 if xg != 0 && xg & (1 << channel) != 0 {
                     if xgPitch & (1 << channel) != 0 {
                         let level = (v.pointee.left + v.pointee.right) * 0.5

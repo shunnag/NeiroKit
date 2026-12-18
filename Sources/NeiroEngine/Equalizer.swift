@@ -26,8 +26,12 @@ struct StereoSection {
     init() {}
 
     init(_ shape: Shape, corner k: Double, gain: Int = 0, q: Double = 0.7071067811865476) {
+        self.init(shape, corner: k, decibels: Double(gain), q: q)
+    }
+
+    init(_ shape: Shape, corner k: Double, decibels: Double, q: Double = 0.7071067811865476) {
         let square = k * k, width = k / q
-        let a = exp2(Double(gain) * (3.321928094887362 / 40))
+        let a = exp2(decibels * (3.321928094887362 / 40))
         let slope = sqrt(a) * width
         switch shape {
         case .lowShelf:
@@ -52,6 +56,8 @@ struct StereoSection {
         a1 = 2 * (u - w) * scale
         a2 = (v - u - w) * scale
     }
+
+    var mono: MonoSection { MonoSection(b0: b0, b1: b1, b2: b2, a1: a1, a2: a2) }
 
     mutating func clear() { z1 = .zero; z2 = .zero }
 
