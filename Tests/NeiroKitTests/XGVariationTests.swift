@@ -48,3 +48,40 @@ private let note: [UInt8] = [0xb0, 91, 0, 93, 0, 10, 0, 0x90, 69, 124]
     s.send(selection + [0xb0, 1, 127] + note)
     #expect(!actual.elementsEqual(s.render(frames: 4286)))
 }
+
+@Test func xgTalkModulationHasFiveDistinctVowelsAndMonoDrive() throws {
+    let s = try Fixture.synth()
+    func play(_ commands: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + fx(0x5d) + commands + note)
+        return s.render(frames: 4096)
+    }
+    let vowels = (0...4).map { play(param(1, $0)) }
+    #expect(Set(vowels).count == 5)
+    for v in vowels {
+        #expect(peak(v) > 0 && peak(v) == peak(v, channel: 1))
+        #expect(v.allSatisfy { $0.isFinite })
+    }
+    #expect(play(param(1, 5) + param(2, 63)).elementsEqual(vowels[0]))
+    #expect(play(param(4, 0)).allSatisfy { $0 == 0 })
+    #expect(!play(param(3, 127)).elementsEqual(vowels[0]))
+    #expect(play(param(1, 1) + param(2, 1)).elementsEqual(vowels[1]))
+}
+
+@Test func xgVowelEditsGlideFromTheSoundingFilterAndIgnoreRenderingBoundaries() throws {
+    let s = try Fixture.synth()
+    func change(_ speed: Int, _ sizes: [Int]) -> [Float] {
+        s.send(Wire.xgOn + fx(0x5d) + param(2, speed) + note)
+        _ = s.render(frames: 820)
+        s.send(param(1, 1))
+        return sizes.flatMap { s.render(frames: $0) }
+    }
+    let fast = change(62, [8000]), slow = change(1, [8000])
+    #expect(!fast.elementsEqual(slow))
+    #expect(change(62, [21, 1, 512, 786, 6680]).elementsEqual(fast))
+    #expect(change(1, [21, 1, 512, 786, 6680]).elementsEqual(slow))
+    s.send(Wire.xgOn + fx(0x5d) + param(1, 1) + note)
+    _ = s.render(frames: 820)
+    let target = s.render(frames: 8000)
+    #expect(fast.suffix(900).elementsEqual(target.suffix(900)))
+    #expect(!slow.suffix(900).elementsEqual(target.suffix(900)))
+}
