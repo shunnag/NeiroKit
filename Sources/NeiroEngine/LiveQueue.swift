@@ -3,7 +3,13 @@ import Synchronization
 
 struct Event {
     var time: UInt64 = 0, order: UInt64 = 0, generation: UInt64 = 0
-    var port: UInt8 = 0, status: UInt8 = 0, a: UInt8 = 0, b: UInt8 = 0
+    // The low bit selects the MIDI port. UMP sources also carry a group
+    // and SysEx7 fragments carry their status in the upper two bits.
+    var route: UInt8 = 0, status: UInt8 = 0, a: UInt8 = 0, b: UInt8 = 0
+    var trailing: UInt32 = 0 // Second SysEx7 word, using the slot's padding.
+
+    var port: Int { Int(route & 1) }
+    var stream: Int { Int(route & 63) }
 
     // Notes, pedals, patches and parameter operations must observe all
     // preceding controls immediately. Only adjacent continuous changes batch.
@@ -35,6 +41,7 @@ struct Slot: ~Copyable {
 // note pass a previously queued future timestamp without sorting a block.
 struct Schedule {
     let pending: UnsafeMutablePointer<Event>
+    var exclusive: ExclusiveInput
     var read: UInt64 = 0, playing: UInt64 = 0
     var count = 0
 
@@ -102,6 +109,7 @@ struct Live: ~Copyable {
     func reset(_ epoch: UInt64) {
         schedule.pointee.playing = epoch
         schedule.pointee.count = 0
+        schedule.pointee.exclusive.reset()
         synth.pointee.reset()
         if let fixed {
             for i in 0..<32 { synth.pointee.select(i, fixed) }
@@ -114,20 +122,31 @@ struct Live: ~Copyable {
         return generation.wrappingAdd(1, ordering: .acquiringAndReleasing).newValue
     }
 
-    func submit(_ message: Event) -> Bool {
-        var event = message
-        event.generation = generation.load(ordering: .acquiring)
-        // Reserve capacity before taking a ticket so a rejection cannot
-        // leave a hole. No producer waits or spins on another sender.
-        if occupied.wrappingAdd(1, ordering: .acquiring).oldValue >= Self.capacity {
-            occupied.wrappingSubtract(1, ordering: .releasing)
+    @inline(__always)
+    func reserve(_ count: UInt64) -> UInt64? {
+        // Reserve before taking tickets. Even a multi-packet submission
+        // cannot leave a hole. No producer waits or spins on another sender.
+        if occupied.wrappingAdd(count, ordering: .acquiring).oldValue > UInt64(Self.capacity) - count {
+            occupied.wrappingSubtract(count, ordering: .releasing)
             overflow()
-            return false
+            return nil
         }
-        event.order = write.wrappingAdd(1, ordering: .acquiringAndReleasing).oldValue
+        return write.wrappingAdd(count, ordering: .acquiringAndReleasing).oldValue
+    }
+
+    @inline(__always)
+    func publish(_ event: Event) {
         let slot = inbox + Int(event.order % UInt64(Self.capacity))
         slot.pointee.event = event
         slot.pointee.ready.store(true, ordering: .releasing)
+    }
+
+    func submit(_ message: Event) -> Bool {
+        var event = message
+        event.generation = generation.load(ordering: .acquiring)
+        guard let order = reserve(1) else { return false }
+        event.order = order
+        publish(event)
         return true
     }
 

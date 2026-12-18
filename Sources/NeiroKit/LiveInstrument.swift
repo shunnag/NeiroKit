@@ -70,6 +70,23 @@ public final class LiveInstrument: @unchecked Sendable {
         neiro_live_send(handle, UInt32(port.rawValue), status, data1, data2, hostTime) != 0
     }
 
+    /// Submit one F0 ... F7 message, including its framing. Payloads of
+    /// 1...1024 seven-bit bytes are copied before this call returns.
+    /// Fixed-preset instruments reject SysEx. True indicates admission,
+    /// even for a device address or parameter the synth will ignore.
+    @discardableResult
+    public func sendSystemExclusive(_ bytes: UnsafeBufferPointer<UInt8>,
+                                    port: MIDIPort = .a, at hostTime: UInt64 = 0) -> Bool {
+        neiro_live_send_sysex(handle, UInt32(port.rawValue), bytes.baseAddress, bytes.count, hostTime) != 0
+    }
+
+    /// Array convenience for use outside realtime callbacks.
+    @discardableResult
+    public func sendSystemExclusive(_ bytes: [UInt8], port: MIDIPort = .a,
+                                    at hostTime: UInt64 = 0) -> Bool {
+        bytes.withUnsafeBufferPointer { sendSystemExclusive($0, port: port, at: hostTime) }
+    }
+
     /// Cancel pending events, voices and effects at the next render boundary.
     public func panic() { neiro_live_panic(handle) }
 

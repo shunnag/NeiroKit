@@ -9,16 +9,37 @@ public func receiveWords(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int3
     // Universal MIDI Packet widths include reserved types. Continuation
     // words in a SysEx packet must never be interpreted as Note On.
     let widths = SIMD16<UInt8>(1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4)
+    guard let handle, port < 2, (-1...15).contains(group) else { return 0 }
+    let live = UnsafeMutablePointer<Live>(handle)
     var i = 0
     var accepted: UInt32 = 0
     while i < count {
         let word = words.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
         let type = Int(word >> 28), size = Int(widths[type])
-        if i + size > count { break }
-        if type == 2 && (group < 0 || Int32((word >> 24) & 15) == group) {
+        let source = UInt8((word >> 24) & 15)
+        let stream = 2 + 2 * source + UInt8(port)
+        let selected = group < 0 || Int32(source) == group
+        if i + size > count {
+            if selected && type != 0 { live.pointee.cancelFragment(time, stream) }
+            break
+        }
+        if selected {
             let status = UInt8(truncatingIfNeeded: word >> 16)
-            let a = UInt8(truncatingIfNeeded: word >> 8), b = UInt8(truncatingIfNeeded: word)
-            accepted &+= UInt32(submitLive(handle, port, status, a, b, time))
+            if type == 2 {
+                let a = UInt8(truncatingIfNeeded: word >> 8), b = UInt8(truncatingIfNeeded: word)
+                if (0x80...0xef).contains(status), a < 128, b < 128 {
+                    let event = Event(time: time, route: stream, status: status, a: a, b: b)
+                    if live.pointee.submit(event) { accepted &+= 1 }
+                } else {
+                    live.pointee.cancelFragment(time, stream)
+                }
+            } else if type == 3 {
+                let second = words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self)
+                if live.pointee.submitFragment(time, stream, word, second) { accepted &+= 1 }
+            } else if type != 0 && !(type == 1 && status >= 0xf8) {
+                // System Real Time and utility timing packets may interleave.
+                live.pointee.cancelFragment(time, stream)
+            }
         }
         i += size
     }

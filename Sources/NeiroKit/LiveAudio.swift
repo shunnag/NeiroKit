@@ -35,7 +35,9 @@ public extension LiveInstrument {
     }
 
     /// Forward an existing Core MIDI MIDI 1.0 list, preserving packet timestamps.
-    /// Returns the number of accepted channel voice messages. The list is borrowed.
+    /// Returns the number of accepted channel voice messages and SysEx7
+    /// packets. One fragmented SysEx can account for several packets. The
+    /// list is borrowed. A fixed-preset instrument ignores SysEx.
     @discardableResult
     func receive(_ events: UnsafePointer<MIDIEventList>, port: MIDIPort = .a, group: UInt8? = nil) -> Int {
         Int(neiro_midi_receive(handle, UInt32(port.rawValue), group.map(Int32.init) ?? -1, events))

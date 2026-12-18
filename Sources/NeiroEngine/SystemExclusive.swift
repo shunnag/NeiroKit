@@ -39,7 +39,10 @@ private func blockPart(_ block: Int) -> Int {
 
 extension Synth {
     mutating func systemExclusive(_ port: Int) {
-        let s = Payload(bytes: UnsafePointer(streams[port].sysex), count: streams[port].length)
+        systemExclusive(port, Payload(bytes: UnsafePointer(streams[port].sysex), count: streams[port].length))
+    }
+
+    mutating func systemExclusive(_ port: Int, _ s: Payload) {
         let n = s.count, id = 0x10 + device
         if n < 4 { return }
         let bus = dual ? port : 0, profile = modules[bus].profile

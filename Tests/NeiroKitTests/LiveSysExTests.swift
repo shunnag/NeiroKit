@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MIT
+import AVFAudio
+import CoreMIDI
+import Foundation
+import NeiroCore
+import NeiroKit
+import Testing
+
+private let piano = SoundFontAddress(bank: 0, program: 0)
+private let mute: [UInt8] = [0xf0, 0x7f, 0x7f, 4, 1, 0, 0, 0xf7]
+private let start: [UInt32] = [0x30127f7f, 0]
+private let end: [UInt32] = [0x30340401, 0]
+
+private func configured(_ bank: SoundFont? = nil) throws -> LiveInstrument {
+    let ready = try (bank ?? Fixture.bank()).preparing([piano, .init(bank: 0, program: 1)])
+    return try LiveInstrument(prepared: ready, sampleRate: 48_000)
+}
+
+private func clock(_ frame: Int) -> UInt64 {
+    AVAudioTime.hostTime(forSeconds: 10 + Double(frame) / 48_000)
+}
+
+private func pcm(_ live: LiveInstrument, _ n: Int = 64, at time: UInt64 = 0) -> [Float] {
+    var data = [Float](repeating: .nan, count: n * 2)
+    data.withUnsafeMutableBufferPointer { live.render(into: $0, at: time) }
+    return data
+}
+
+@discardableResult
+private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = .a,
+                    group: UInt8? = nil, at time: UInt64 = 0) -> Int {
+    var events = MIDIEventList()
+    return withUnsafeMutablePointer(to: &events) { list in
+        let cursor = MIDIEventListInit(list, ._1_0)
+        _ = MIDIEventListAdd(list, MemoryLayout<MIDIEventList>.size, cursor, time, words.count, words)
+        return live.receive(list, port: port, group: group)
+    }
+}
+
+@Test func liveSysExUsesTheSameFrameAndMessageOrderAsTheSerialSynth() throws {
+    let bank = try Fixture.bank()
+    let live = try configured(bank)
+    let ref = try Synthesizer(soundFont: bank)
+    // In reverse time order, including simultaneous CC, mode switch, part
+    // edit and Note On, then a master volume edit at a block boundary.
+    #expect(live.sendSystemExclusive(mute, at: clock(128)))
+    #expect(live.sendSystemExclusive(Wire.gs([0x40, 0, 4, 32]), at: clock(19)))
+    #expect(live.send(0x90, 60, 80, at: clock(0)))
+    #expect(live.send(0xb0, 11, 0, at: clock(37)))
+    #expect(live.sendSystemExclusive(Wire.xgOn, at: clock(37)))
+    var shift = Wire.xg([8, 0, 8, 52])
+    #expect(shift.withUnsafeBufferPointer { live.sendSystemExclusive($0, at: clock(37)) })
+    shift[shift.count - 2] = 76
+    #expect(live.send(0x90, 69, 110, at: clock(37)))
+    let actual = pcm(live, 31, at: clock(0)) + pcm(live, 97, at: clock(31))
+    ref.send([0x90, 60, 80])
+    var expected = ref.render(frames: 19)
+    ref.send(Wire.gs([0x40, 0, 4, 32]))
+    expected += ref.render(frames: 18)
+    ref.send([0xb0, 11, 0] + Wire.xgOn + Wire.xg([8, 0, 8, 52]) + [0x90, 69, 110])
+    expected += ref.render(frames: 91)
+    #expect(peak(actual) > 0)
+    #expect(actual.elementsEqual(expected))
+    #expect(peak(pcm(live, at: clock(128))) == 0)
+    #expect(live.overruns == 0)
+}
+
+@Test func liveSysExRejectsBadFramingAndHonorsTheFixedPreset() throws {
+    let voice = try configured()
+    let fixed = try LiveInstrument(soundFont: Fixture.bank(), preset: piano, sampleRate: 48_000)
+    #expect(!fixed.sendSystemExclusive(Wire.xgOn))
+    #expect(!fixed.sendSystemExclusive(mute))
+    #expect(packet([0x30067f7f, 0x04010000], fixed) == 0)
+    #expect(fixed.send(0x90, 69, 120))
+    #expect(peak(pcm(fixed)) > 0)
+    for bad: [UInt8] in [[], [0xf0, 0xf7], [0xf0, 7, 0x80, 0xf7], [0xf0, 7], [7, 1, 0xf7],
+                         [0xf0] + Array(repeating: 1, count: 1025) + [0xf7]] {
+        #expect(!voice.sendSystemExclusive(bad))
+    }
+    #expect(neiro_live_send_sysex(nil, 0, nil, 0, 0) == 0)
+    #expect(voice.overruns == 0)
+}
+
+@Test func liveSysExQueueAdmissionIsAtomicAcrossAWrap() throws {
+    let live = try configured()
+    let large = [UInt8(0xf0)] + Array(repeating: UInt8(0x7d), count: 1024) + [0xf7]
+    for _ in 0..<955 { try #require(live.send(0xb0, 1, 0)) }
+    _ = pcm(live)
+    // An exact fit, across the end of the physical ring.
+    for _ in 0..<852 { try #require(live.send(0xb0, 1, 0)) }
+    #expect(live.sendSystemExclusive(large))
+    #expect(live.send(0x90, 69, 120))
+    #expect(peak(pcm(live)) > 0)
+    for _ in 0..<854 { try #require(live.send(0xb0, 1, 0)) }
+    #expect(!live.sendSystemExclusive(large))
+    #expect(live.overruns == 1)
+    #expect(peak(pcm(live)) == 0)
+    #expect(live.send(0x90, 69, 127))
+    #expect(peak(pcm(live)) > 0)
+}
+
+@Test func umpSysEx7DeliversAtEndWithIndependentGroupsAndPorts() throws {
+    let live = try configured()
+    #expect(live.send(0x90, 69, 127))
+    #expect(packet(start, live, at: clock(12)) == 1)
+    #expect(packet([0x3f127e7f, 0], live, at: clock(14)) == 1)
+    #expect(packet([0x30124310, 0], live, port: .b, at: clock(15)) == 1)
+    #expect(packet([0x10f80000, 0x00100001, 0x21b00100], live, at: clock(18)) == 1)
+    #expect(packet([0x30210400, 0], live, at: clock(28)) == 1)
+    #expect(packet([0x30330100, 0], live, group: 1, at: clock(34)) == 0)
+    #expect(peak(pcm(live, 40, at: clock(0))) > 0)
+    #expect(packet([0x30330100, 0], live, at: clock(57)) == 1)
+    let result = pcm(live, 32, at: clock(40))
+    #expect(peak(Array(result.prefix(34))) > 0)
+    #expect(result.dropFirst(34).allSatisfy { $0 == 0 })
+    // The GM reset buffered on group 15 must still be intact.
+    #expect(packet([0x3f320901, 0, 0x2f90457f], live) == 2)
+    #expect(peak(pcm(live)) > 0)
+}
+
+@Test func umpSysEx7DiscardsInterruptedInvalidAndStaleMessages() throws {
+    let live = try configured()
+    for interruption: [UInt32] in [
+        [0x20b00100], [0x10f30000], [0x30f00000, 0], [0x30270000, 0],
+        [0x3021ff00, 0], [0x30200000, 1], [0x30210000], []
+    ] {
+        live.panic()
+        #expect(packet(start, live) == 1)
+        _ = pcm(live)
+        if interruption.isEmpty { live.panic() }
+        else { packet(interruption, live) }
+        packet(end, live)
+        #expect(live.send(0x90, 69, 127))
+        #expect(peak(pcm(live)) > 0)
+    }
+    #expect(packet([0x30067f7f, 0x04010000], live) == 1)
+    #expect(peak(pcm(live)) == 0)
+    #expect(live.overruns == 0)
+}
+
+@Test func umpSysEx7BoundsLongSequencesAndRecoversOnANewStart() throws {
+    let live = try configured()
+    packet(start, live)
+    for _ in 0..<171 { packet([0x30260000, 0], live) }
+    packet(end, live)
+    #expect(live.send(0x90, 69, 127))
+    #expect(peak(pcm(live)) > 0)
+    packet(start + end, live)
+    #expect(peak(pcm(live)) == 0)
+}

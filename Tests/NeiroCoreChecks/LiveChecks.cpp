@@ -8,9 +8,8 @@
 #include <cstdio>
 #include <thread>
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    auto *source = neiro_bank_open(argv[1], nullptr, 0);
+static void exercise(const char *path, bool fixed) {
+    auto *source = neiro_bank_open(path, nullptr, 0);
     assert(source);
     NeiroPresetAddress preset{};
     auto *ready = neiro_bank_prepare(source, &preset, 1, 256u << 20, nullptr);
@@ -19,8 +18,12 @@ int main(int argc, char **argv) {
     auto *synth = neiro_synth_create(ready, 48000, 64);
     neiro_bank_free(ready);
     assert(synth);
-    auto *live = neiro_live_create(synth, &preset, nullptr);
+    auto *live = neiro_live_create(synth, fixed ? &preset : nullptr, nullptr);
     assert(live);
+    assert(!neiro_live_send_sysex(live, 0, nullptr, 0, 0));
+    static constexpr uint8_t gm[] = {0xf0, 0x7e, 0x7f, 9, 1, 0xf7};
+    assert(!neiro_live_send_sysex(live, 2, gm, sizeof(gm), 0));
+    if (fixed) assert(!neiro_live_send_sysex(live, 0, gm, sizeof(gm), 0));
 
     constexpr size_t producers = 4, rounds = 500;
     std::array<std::thread, producers> threads;
@@ -31,6 +34,10 @@ int main(int argc, char **argv) {
         auto *input = neiro_live_retain(live);
         threads[id] = std::thread([&, id, input] {
             const unsigned port = id / 2, channel = id % 2;
+            std::array<uint8_t, 1026> sysex{};
+            sysex[0] = 0xf0;
+            sysex[1] = 0x7d; // Non-commercial, ignored after assembly.
+            sysex.back() = 0xf7;
             for (size_t i = 0; i < rounds; ++i) {
                 // Keep at most one batch from each sender outstanding. The
                 // host waits only in this test, never in library callbacks.
@@ -40,6 +47,12 @@ int main(int argc, char **argv) {
                 };
                 const int note = 36 + (i + id) % 56;
                 send(0x90, note, 117);
+                if (!fixed) {
+                    sysex[2] = id;
+                    sysex[3] = i & 127;
+                    // Four senders can each reserve 171 packets at once.
+                    assert(neiro_live_send_sysex(input, port, sysex.data(), sysex.size(), 0));
+                }
                 for (unsigned k = 0; k < 16; ++k) {
                     send(0xb0, 1, k + id);
                     send(0xe0, (i + k) % 128, 50 + k);
@@ -74,5 +87,12 @@ int main(int argc, char **argv) {
     render();
     for (float x : pcm) assert(x == 0);
     neiro_live_free(live);
-    std::puts("Four concurrent producers, 68000 MIDI events, no overrun or hanging voice");
+    std::printf("Four concurrent producers, 68000 channel messages and %d SysEx messages, "
+                "no overrun or hanging voice\n", fixed ? 0 : 2000);
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    exercise(argv[1], true);
+    exercise(argv[1], false);
 }

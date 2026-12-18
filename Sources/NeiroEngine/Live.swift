@@ -63,8 +63,16 @@ private extension Live {
                 }
             }
             schedule.pointee.pop()
+            if next.status >= 0xf0 {
+                if let data = schedule.pointee.exclusive.consume(next) {
+                    flush(&changes)
+                    synth.pointee.systemExclusive(next.port, data)
+                }
+                continue
+            }
             if fixed != nil && next.status & 0xf0 == 0xc0 { continue }
-            let port = Int(next.port), status = Int(next.status), a = Int(next.a), b = Int(next.b)
+            if next.route >= 2 { schedule.pointee.exclusive.cancel(next.stream) }
+            let port = next.port, status = Int(next.status), a = Int(next.a), b = Int(next.b)
             if next.continuous {
                 synth.pointee.message(port, status, a, b, &changes)
             } else {
@@ -117,7 +125,8 @@ public func createLiveWithOptions(_ handle: OpaquePointer?, _ address: UnsafePoi
         let inbox = try storage.uninitialized(Slot.self, count: Live.capacity)
         let pending = try storage.allocate(Event.self, count: Live.capacity)
         pending.initialize(repeating: Event(), count: Live.capacity)
-        let schedule = try storage.make(1) { Schedule(pending: pending) }
+        let exclusive = try ExclusiveInput(storage, enabled: fixed == nil)
+        let schedule = try storage.make(1) { Schedule(pending: pending, exclusive: exclusive) }
         live.initialize(to: Live(synth: synth, fixed: fixed, scale: scale, trim: options & trim != 0,
                                  storage: storage, inbox: inbox, schedule: schedule))
         _ = Unmanaged.passRetained(storage)
@@ -148,7 +157,7 @@ public func freeLive(_ handle: OpaquePointer?) {
 public func submitLive(_ handle: OpaquePointer?, _ port: UInt32, _ status: UInt8, _ a: UInt8, _ b: UInt8,
                        _ time: UInt64) -> Int32 {
     guard let handle, port < 2, status >= 0x80, status < 0xf0, a <= 127, b <= 127 else { return 0 }
-    let event = Event(time: time, port: UInt8(port), status: status, a: a, b: b)
+    let event = Event(time: time, route: UInt8(port), status: status, a: a, b: b)
     return LiveHandle(handle).pointee.submit(event) ? 1 : 0
 }
 

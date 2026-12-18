@@ -10,7 +10,7 @@
 | アプリが持っている入力を渡す | `send` でメッセージを 1 件ずつ、または `receive` で MIDI 1.0 の `MIDIEventList` を渡す |
 | 既存のミキサーに合わせて発音する | `LiveInstrument.render` または `neiro_live_render_planar` |
 | MIDI ファイルを先読みして再生する | `MIDIPlayer`、`MIDIRenderer` |
-| ランニングステータス、SysEx、エミュレーターの仮想時刻を使う | 直列に操作する `Synthesizer` または `NeiroSynth`。詳しくは[ホストガイド](Host.md) |
+| ランニングステータスやエミュレーターの仮想時刻を使う | 直列に操作する `Synthesizer` または `NeiroSynth`。詳しくは[ホストガイド](Host.md) |
 
 ## まず弾いてみる
 
@@ -73,10 +73,27 @@ func connect(_ live: LiveInstrument, client: MIDIClientRef,
 ```
 
 - ポートと音声ノードはそれぞれ楽器を保持します。接続解除時は `MIDIPortDisconnectSource`、`MIDIPortDispose`、`live.panic()` の順で処理します。演奏を終えたら `graph.stop()` を呼び、アプリが作ったクライアントは利用者がいなくなった時点で `MIDIClientDispose` します。
-- 受け取れるのは MIDI 1.0 のチャンネルボイスメッセージです。`.a` と `.b` は各 16 チャンネルです。`group:` は UMP の 0〜15 を指定し、省略時は全グループをそのポートに送ります。MIDI 2.0 のチャンネルボイス、クロック、SysEx はこの入力では処理しません。
-- すでに MIDI 1.0 の入力を受けている場合は、コールバック中に `live.receive(events)` を呼べます。引数のリストは呼び出し中だけ参照し、受理した件数を返します。接続を二重にすると音も重複します。
+- MIDI 1.0 のチャンネルボイスと SysEx7 を受け取れます。`.a` と `.b` は各 16 チャンネルです。`group:` は UMP の 0〜15 を指定し、省略時は全グループをそのポートに送ります。MIDI 2.0 のチャンネルボイスと SysEx8 は未対応です。
+- すでに MIDI 1.0 の入力を受けている場合は、コールバック中に `live.receive(events)` を呼べます。引数のリストは呼び出し中だけ参照し、受理したチャンネルボイスと SysEx7 パケットの合計件数を返します。接続を二重にすると音も重複します。
 
 [Performance.swift](../Examples/Live/Performance.swift) に入力機器の列挙、抜き差し、割り込み、音声グラフの破棄を含む実装があります。
+
+## ライブ演奏で SysEx を送る
+
+`LiveInstrument(prepared:sampleRate:)` で音色を切り替えられる楽器を作ると、ホストから GM・GS・XG の初期化、マスター音量やパート編集などの [SysEx](MIDI.md#演奏制御の対応範囲) を送れます。固定音色の楽器はプログラムチェンジと SysEx を無視します。
+
+```swift
+// 準備した音色を使い、XG System On の直後に同じ時刻で打鍵します。
+func startXG(_ live: LiveInstrument, at time: UInt64) -> Bool {
+    let reset: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7]
+    guard live.sendSystemExclusive(reset, at: time) else { return false }
+    return live.send(0x90, 60, 110, at: time)
+}
+```
+
+- `sendSystemExclusive` と C の `neiro_live_send_sysex` には、`F0`、1〜1,024 バイトの7ビットデータ、`F7` の順に1通ずつ渡します。呼び出し中にコピーします。コールバック内では用意した `UnsafeBufferPointer<UInt8>` または C のポインターを使います。フレーミングが不正な場合、固定音色の場合、入力キューが不足する場合は失敗します。戻り値は受理の成否です。機器 ID やパラメーターは処理時に判定します。
+- 先頭と末尾を除く6バイトごとにキューを1件使用します。たとえば上の初期化では2件です。1通分をまとめて確保し、同じ時刻の途中に別の送信元の入力は入りません。`panic()` は組み立て中のメッセージも破棄します。
+- Core MIDI からは [UMP の SysEx7](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-0_UMP_and_MIDI_2-0_Protocol_Specification.pdf#page=36) をポートとグループ別に組み立て、最後のパケットの時刻で反映します。システムリアルタイムやタイミング情報は途中に挟めます。同じグループのチャンネルボイスなどで中断した場合や、長さが上限を超えた場合は途中のデータを捨てます。同一グループに複数機器の SysEx が重なる場合は、別のポートに分けてください。
 
 ## 時刻とスレッド
 
