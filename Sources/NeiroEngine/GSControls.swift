@@ -113,18 +113,23 @@ struct GSWave {
 }
 
 extension Synth {
-    func gsControl(_ part: Int, _ address: Int, _ value: Int) {
+    // Roland's SoundCanvas live layer example combines three adjacent
+    // wheel controls on an SC-55. Never cross a row's unused addresses.
+    func gsControl(_ part: Int, _ address: Int, _ data: Payload) {
         let row = address >> 4, column = address & 15
-        guard row < 6, column < 11 else { return }
-        let index = row * 11 + column
-        guard GSControls.valid(index, value) else { return }
-        if index == GSControls.bendRange {
-            channels[part].bendSemitones = value - 64
-            channels[part].bendCents = 0
-        } else {
-            channels[part].gsControls[index] = value
-            channels[part].gsControls.refresh()
+        guard row < 6, column + data.count <= 11 else { return }
+        let start = row * 11 + column
+        for i in 0..<data.count where !GSControls.valid(start + i, data[i]) { return }
+        for i in 0..<data.count {
+            let index = start + i
+            if index == GSControls.bendRange {
+                channels[part].bendSemitones = data[i] - 64
+                channels[part].bendCents = 0
+            } else {
+                channels[part].gsControls[index] = data[i]
+            }
         }
+        channels[part].gsControls.refresh()
         update(part)
     }
 }

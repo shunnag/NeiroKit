@@ -146,3 +146,66 @@ private let sources: [([UInt8], [UInt8])] = [
     s.send(edit(0x40, 76) + assign(0x20, 5))
     #expect(try s.snapshot() == xg)
 }
+
+@Test func gsSC55LayerControlsMatchTheSeparateMessagesOnHeldNotes() throws {
+    let bank = try Fixture.bank()
+    for profile: MIDIProfile in [.automatic, .sc55] {
+        func make() throws -> Synthesizer {
+            try Synthesizer(soundFont: bank, sampleRate: 44000, configuration: .init(profile: profile))
+        }
+        let a = try make(), b = try make()
+        let layer = Wire.gs([0x40, 0x12, 2, 0])
+        for s in [a, b] {
+            s.send(layer + note + [0xb0, 1, 92])
+            #expect(peak(s.render(frames: 324)) > 0.01)
+        }
+        // Part 2 shares channel 1. Combine amplitude, LFO1 rate and
+        // vibrato depth in the same DT1 while the split is sounding.
+        a.send(Wire.gs([0x40, 0x22, 2, 127, 64, 0]))
+        for (offset, value) in [UInt8(127), 64, 0].enumerated() {
+            b.send(Wire.gs([0x40, 0x22, 2 + UInt8(offset), value]))
+        }
+        #expect(try a.snapshot() == b.snapshot())
+        #expect(a.render(frames: 2048).elementsEqual(b.render(frames: 2048)))
+        for row: UInt8 in 0..<6 {
+            let values: [UInt8] = [76, 48, 65, 73, 57, 29, 37, 58, 33, 27, 13]
+            let address = row << 4
+            a.send(Wire.gs([0x50, 0x21, address] + values))
+            for (offset, value) in values.enumerated() {
+                b.send(Wire.gs([0x50, 0x21, address + UInt8(offset), value]))
+            }
+        }
+        a.send(Wire.gs([0x50, 0x11, 0x1f, 21, 26]))
+        b.send(Wire.gs([0x50, 0x11, 0x1f, 21]) + Wire.gs([0x50, 0x11, 0x20, 26]))
+        let state = try a.snapshot()
+        #expect(try b.snapshot() == state)
+        a.reset()
+        try a.restore(state)
+        #expect(try a.snapshot() == state)
+    }
+}
+
+@Test func gsSC55RejectsOutOfRangeOrTruncatedControllerRowsAsAUnit() throws {
+    let s = try Synthesizer(soundFont: Fixture.bank(), sampleRate: 44000, configuration: .init(profile: .sc55))
+    let original = try s.snapshot()
+    var bad = Wire.gs([0x40, 0x22, 0x02, 127, 64, 0])
+    bad[bad.count - 2] ^= 1
+    s.send(bad)
+    for body: [UInt8] in [[0x11, 0x1f, 13, 96], [0x11, 0x1f, 96, 13], [0x11, 0x20, 14, 15],
+                           [0x21, 0x10, 63, 90], [0x21, 0x50, 39, 90], [0x21, 0x60, 64, 90],
+                           [0x21, 0x09, 1, 2, 3], [0x20, 0x5a, 74, 88]] {
+        s.send(Wire.gs([0x40] + body))
+    }
+    #expect(try s.snapshot() == original)
+}
+
+@Test func gsLaterProfilesUseIndividualControllerPackets() throws {
+    let bank = try Fixture.bank()
+    for profile: MIDIProfile in [.automatic, .sc55Map, .sc88, .sc88Pro, .gm, .xg, .xgLite, .xgLiteExtended, .mt32] {
+        let s = try Synthesizer(soundFont: bank, sampleRate: 44000, configuration: .init(profile: profile))
+        if profile == .automatic { s.send(Wire.gsReset) }
+        let state = try s.snapshot()
+        s.send(Wire.gs([0x40, 0x21, 2, 127, 64, 0]) + Wire.gs([0x40, 0x11, 0x1f, 12, 13]))
+        #expect(try s.snapshot() == state)
+    }
+}

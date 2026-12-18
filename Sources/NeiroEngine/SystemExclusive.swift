@@ -181,8 +181,9 @@ extension Synth {
             return
         }
         let controls = modules[b].profile == Profile.auto || Profile.isGS(modules[b].profile)
-        if mid >> 4 == 2 && length == 1 && controls {
-            return gsControl(part, low, value)
+        let legacy = modules[b].profile == Profile.sc55 || modules[b].profile == Profile.auto
+        if mid >> 4 == 2 && controls && (length == 1 || legacy) {
+            return gsControl(part, low, data)
         }
         if mid >> 4 != 1 { return }
         if low == 0 && length == 2 {
@@ -194,6 +195,10 @@ extension Synth {
             let n = data.nibbles
             if !(8...248).contains(n) { return }
             ch.pointee.detuneHz = Float(n - 128) * 0.1
+        } else if low == 0x1f && length == 2 && legacy {
+            guard value <= 95 && data[1] <= 95 else { return }
+            ch.pointee.gsControls.assign(true, value)
+            ch.pointee.gsControls.assign(false, data[1])
         } else if low == 0x2a && length == 2 {
             ch.pointee.fine = value * 128 + data[1]
         } else if low == 0x40 && length == 12 {
