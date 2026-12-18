@@ -14,7 +14,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
---compare verifies matching PCM against a local tag. User banks use 0.7.0.
+--compare verifies matching PCM against a local tag. User banks use 0.8.0.
 The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
@@ -74,8 +74,12 @@ if [[ $compare == yes ]]; then
     if [[ $live == yes ]]; then tag=0.6.0; fi
     # Older releases use a different level for SF2 generator 48. The
     # generated bank has none, so its historical CPU comparison still works.
-    if [[ -n $bank ]]; then tag=0.7.0; fi
-    git archive "refs/tags/$tag" Sources/NeiroCore | tar -x -C "$work"
+    sources=(Sources/NeiroCore)
+    if [[ -n $bank ]]; then
+        tag=0.8.0
+        sources+=(Sources/NeiroEngine Scripts/compile-engine.sh)
+    fi
+    git archive "refs/tags/$tag" "${sources[@]}" | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
     swift build -c release --product neiro >&2
@@ -85,9 +89,13 @@ fi
 [[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
-compile() {
-    local core=$1 dest=$2
+compile_baseline() {
+    local core="$work/Sources/NeiroCore" dest="$work/baseline"
     mkdir "$dest"
+    if [[ -d $work/Sources/NeiroEngine ]]; then
+        "$work/Scripts/compile-engine.sh" "$dest/Engine.o"
+        return
+    fi
     (cd "$dest" && printf '%s\0' "$core"/*.cpp |
         xargs -0 -n 1 -P 4 "$cxx" "${flags[@]}" -I"$core/include" -c)
 }
@@ -118,7 +126,7 @@ if [[ $live == yes ]]; then
         cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
     }
     if [[ $compare == yes ]]; then
-        compile "$work/Sources/NeiroCore" "$work/baseline"
+        compile_baseline
         run_live "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
     fi
     run_live instrument "${current[@]}"
@@ -152,7 +160,7 @@ run_render() {
     fi
 }
 if [[ $compare == yes ]]; then
-    compile "$work/Sources/NeiroCore" "$work/baseline"
+    compile_baseline
     run_render "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
 fi
 run_render mapped "${current[@]}"
