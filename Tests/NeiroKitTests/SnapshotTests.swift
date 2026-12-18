@@ -598,3 +598,32 @@ private func replaceChecksum(_ data: inout Data) {
     #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
     #expect(try copy.snapshot() == saved)
 }
+
+@Test func snapshotValidatesXGPitchEGAndRestoresAllParts() throws {
+    let synth = try makeStateSynth(.xg)
+    let clean = try synth.snapshot()
+    synth.send(Wire.xg([8, 0, 0x69, 0]) + Wire.xg([8, 31, 0x6c, 127]))
+    let saved = try synth.snapshot()
+    let start = clean.count + 38 + 4
+    try #require(saved.count == start + 128)
+    #expect(saved[start - 4] == 128)
+    #expect(saved[start] == 0 && saved[start + 127] == 127)
+    let copy = try makeStateSynth(.gm)
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    copy.send([0x90, 69, 100])
+    let before = try copy.snapshot()
+    for i in 0...4 {
+        var bad = saved
+        if i == 4 { bad.replaceSubrange(start..., with: repeatElement(UInt8(64), count: 128)) }
+        else { bad[start + (4 * 31) + i] = 128 }
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(bad) }
+        #expect(try copy.snapshot() == before)
+        #expect(copy.activeVoices > 0)
+    }
+    synth.send(Wire.xg([8, 0, 0x69, 64]) + Wire.xg([8, 31, 0x6c, 64]))
+    #expect(try synth.snapshot() == clean)
+    copy.send(Wire.xgOn)
+    #expect(try copy.snapshot() == clean)
+}

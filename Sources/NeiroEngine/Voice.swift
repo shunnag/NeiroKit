@@ -23,6 +23,7 @@ struct Voice {
     var randomPosition: Float = 0
     var glideCents = 0.0
     var glideFrames: UInt64 = 0
+    var pitchSweep = XGPitchSweep()
     var drumKey = DrumKey()
     var roll = SnareRoll()
     private(set) var onsetFrame: UInt32 = 0
@@ -48,7 +49,11 @@ struct Voice {
         return (1 - attenuation[i]).plusProduct(attenuation[i] - attenuation[i+1], x - Float(i))
     }
 
-    mutating func off() {
+    mutating func off(_ pitch: XGPitchEG, _ rate: Double) {
+        if !releasing && !percussion && (age < pitchSweep.end || pitch.data[2] != 64) {
+            pitchSweep.release(pitch, rate, age)
+            dirtied = true
+        }
         volume.finish()
         // Release starts at the current modulation, even mid-attack.
         modulation.level = modulationValue(modulation.level)
@@ -239,6 +244,9 @@ struct Voice {
             volume.start(rate, g, pitchKey, volume: true)
             onsetFrame = UInt32(clamping: volume.remaining)
             modulation.start(rate, g, pitchKey, volume: false)
+            if ch.xgPitch.data[0] != 64 && !percussion {
+                pitchSweep.attack(ch.xgPitch, rate, onsetFrame)
+            }
         } else if !releasing {
             volume.releaseFrames = timeFrames(rate, g[.volRelease])
             modulation.releaseFrames = timeFrames(rate, g[.modRelease])
@@ -295,6 +303,7 @@ struct Voice {
         var pitch = cents + Double(pitchVibrato * vib)
             + Double(pitchLFO * mod) + Double(pitchEnv * env)
         if age < glideFrames { pitch = pitch.plusProduct(glideCents, 1 - Double(age) / Double(glideFrames)) }
+        if pitchSweep.end != 0 { pitch += pitchSweep.cents(age) }
         stride = stepForPitch(rate, pitch)
         controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
         controlLevel = 1
@@ -307,7 +316,8 @@ struct Voice {
         // event changes its routes or releases the voice.
         envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
         let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
-        steady = !usesLFO && pitchVibrato == 0 && !gsWave.active && fixedEnvelope && age >= glideFrames
+        steady = !usesLFO && pitchVibrato == 0 && !gsWave.active && fixedEnvelope &&
+            age >= glideFrames && age >= pitchSweep.end
         if audible { prepareOutput(rate) }
         dirtied = false
     }

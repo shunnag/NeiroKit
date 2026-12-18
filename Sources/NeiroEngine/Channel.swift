@@ -126,6 +126,7 @@ struct Channel {
     var cc = MIDIValues(), pressure = MIDIValues()
     var receive = Switches()
     var xgControls = XGControls()
+    var xgPitch = XGPitchEG()
     var xgPart = false
     var gsControls = GSControls()
     var gsPart = false

@@ -154,7 +154,7 @@ extension Synth {
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].note == first &&
             slots[i].channel == part && slots[i].key == key && slots[i].drumKey.noteOff {
             slots[i].pressed = false
-            if !slots[i].sostenuto && channels[part].cc[64] < 64 { slots[i].off() }
+            if !slots[i].sostenuto && channels[part].cc[64] < 64 { slots[i].off(channels[part].xgPitch, rate) }
         }
     }
 
@@ -163,7 +163,7 @@ extension Synth {
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
             slots[i].pressed = false
             if ignorePedals { slots[i].sostenuto = false }
-            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off() }
+            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off(channels[part].xgPitch, rate) }
         }
     }
 

@@ -24,7 +24,9 @@ struct SnapshotCodec {
     static let systemEffects: UInt32 = 16
     static let xgDrumOff: UInt32 = 32
     static let gsControls: UInt32 = 64
-    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff | gsControls
+    static let xgPitch: UInt32 = 128
+    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
+        gsControls | xgPitch
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit) -> UInt32 {
@@ -35,6 +37,7 @@ struct SnapshotCodec {
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
         for i in 0..<32 where channels[i].gsControls.changed { mask |= gsControls; break }
+        for i in 0..<32 where channels[i].xgPitch != XGPitchEG() { mask |= xgPitch; break }
         return mask
     }
 
@@ -48,6 +51,7 @@ struct SnapshotCodec {
         if mask & systemEffects != 0 { n += 2 * (2 + 16) }
         if mask & xgDrumOff != 0 { n += 4 * 16 }
         if mask & gsControls != 0 { n += 32 * GSControls.size }
+        if mask & xgPitch != 0 { n += 32 * 4 }
         return n
     }
 
@@ -242,6 +246,10 @@ struct SnapshotCodec {
         try byte(&p.lsb)
         for i in 0..<16 { try byte(&p.values[i]) }
         try require(XGSystemPrograms.supports(p, room: room) && p.valid)
+    }
+
+    mutating func xgPitch(_ pitch: inout XGPitchEG) throws {
+        for i in 0..<4 { try byte(&pitch.data[i]) }
     }
 
     mutating func gsControls(_ paths: inout GSControls, _ profile: Int) throws {

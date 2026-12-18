@@ -108,6 +108,10 @@ private struct Snapshot {
                     try codec.gsControls(&channels[i].gsControls, modules[dual ? i / 16 : 0].profile)
                 }
             }
+            if mask & SnapshotCodec.xgPitch != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<32 { try codec.xgPitch(&channels[i].xgPitch) }
+            }
             try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)

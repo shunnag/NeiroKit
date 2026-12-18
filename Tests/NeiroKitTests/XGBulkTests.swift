@@ -37,6 +37,10 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     for i in 0...16 { second[i] = i == 2 ? 0 : 1 }
     second[0x41 - 0x30] = 70
     second[0x67 - 0x30] = 1
+    second[0x69 - 0x30] = 101
+    second[0x6a - 0x30] = 77
+    second[0x6b - 0x30] = 0
+    second[0x6c - 0x30] = 32
     second[0x68 - 0x30] = 33
     second[0x6d - 0x30] = 12
     second[0x6e - 0x30] = 126

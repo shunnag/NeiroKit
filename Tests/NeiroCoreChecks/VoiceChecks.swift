@@ -68,7 +68,7 @@ enum VoiceChecks {
         let custom = try! storage.copy([route])
         var verified = 0
         for rate: Double in [8_000, 44_100, 48_000, 96_000] {
-            for variant in 0..<192 {
+            for variant in 0..<256 {
                 var r = first
                 r.pcm = variant & 1 == 0 ? nil : UnsafePointer(decoded)
                 r.gen[.modes] = variant & 2 == 0 ? 1 : 3
@@ -90,10 +90,14 @@ enum VoiceChecks {
                 if variant & 32 != 0 { r.modulators = custom }
                 layer.pointee = r
                 var channel = Channel()
-                channel.gsPart = variant >= 64
-                if variant >= 128 {
+                channel.gsPart = (64..<192).contains(variant)
+                if variant >= 192 {
+                    channel.xgPart = true
+                    // Cover early release as well as a settled attack.
+                    channel.xgPitch.data = SIMD4(21, variant & 4 == 0 ? 24 : 112, 109, 31)
+                } else if variant >= 128 {
                     // Keep default routes in the middle 64 combinations.
-                    // In the last 64, make both oscillators affect the mix.
+                    // In the next 64, make both oscillators affect the mix.
                     for address in [3, 4, 5, 6, 7, 8, 9, 10, 13, 22, 24] {
                         channel.gsControls[address] = 73
                     }
@@ -107,7 +111,10 @@ enum VoiceChecks {
                 var scalar = voice
                 for block in 0..<70 {
                     if voice.region == nil { break }
-                    if block == 51 { voice.off(); scalar.off() }
+                    if block == 51 {
+                        voice.off(channel.xgPitch, rate)
+                        scalar.off(channel.xgPitch, rate)
+                    }
                     if block % 7 == 2 {
                         channel.bend = 7000 + 44 * block
                         channel.cc[1] = block

@@ -383,3 +383,59 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(block(live).elementsEqual(ref.render(frames: 64)))
     #expect(live.overruns == 0)
 }
+
+@Test func livePartControllersAndPitchEGTrackMIDIBoundaries() throws {
+    let ready = try Fixture.bank().preparing([piano])
+    for profile in [MIDIProfile.sc88Pro, .xg] {
+        let config = MIDIConfiguration(profile: profile)
+        let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: config)
+        let ref = try Synthesizer(soundFont: ready, configuration: config)
+        var reference: [Float] = []
+        func channel(_ status: UInt8, _ a: UInt8, _ b: UInt8 = 0) {
+            #expect(live.send(status, a, b, at: time(reference.count / 2)))
+            ref.send(status == 0xd0 ? [status, a] : [status, a, b])
+        }
+        func sysex(_ bytes: [UInt8]) {
+            #expect(live.sendSystemExclusive(bytes, at: time(reference.count / 2)))
+            ref.send(bytes)
+        }
+        if profile == .sc88Pro {
+            for (address, value): (UInt8, UInt8) in [(3, 119), (4, 72), (0x1a, 37),
+                                                      (0x27, 11), (0x28, 45), (0x30, 66), (0x41, 54)] {
+                sysex(Wire.gs([0x40, 0x21, address, value]))
+            }
+            sysex(Wire.gs([0x40, 0x11, 0x1f, 11]))
+        } else {
+            for (address, value): (UInt8, UInt8) in [(0x69, 0), (0x6a, 70), (0x6b, 119),
+                                                      (0x6c, 35), (0x53, 66), (0x4e, 54)] {
+                sysex(Wire.xg([8, 0, address, value]))
+            }
+        }
+        channel(0xb0, 91, 0)
+        channel(0x90, 60, 98)
+        channel(0x90, 69, 119)
+        for frameCount in [7, 63, 11, 111, 257, 511, 1, 15, 2048] {
+            reference += ref.render(frames: frameCount)
+            for i in 0..<24 {
+                let v = UInt8((i * 23 + frameCount) & 127)
+                channel(0xd0, v)
+                channel(0xb0, 1, 127 - v)
+                channel(0xe0, v, v)
+                channel(0xb0, 11, 32 + v / 2)
+            }
+            channel(0xa0, 69, UInt8(frameCount & 127))
+            if frameCount == 63 { channel(0xb0, 64, 127); channel(0x80, 69) }
+            if frameCount == 257 { channel(0xb0, 64, 0) }
+        }
+        channel(0x80, 60)
+        reference += ref.render(frames: 1800)
+        #expect(peak(reference) > 0.01)
+        var rendered: [Float] = []
+        while rendered.count < reference.count {
+            let frames = min(64, (reference.count - rendered.count) / 2)
+            rendered += block(live, frames: frames, start: time(rendered.count / 2))
+        }
+        #expect(rendered.elementsEqual(reference))
+        #expect(live.overruns == 0)
+    }
+}

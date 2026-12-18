@@ -317,6 +317,7 @@ extension Synth {
         case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
         case 0x67: if value <= 1 { ch.pointee.cc[65] = value * 127 }; return
         case 0x68: ch.pointee.cc[5] = value; return
+        case 0x69...0x6c: ch.pointee.xgPitch.data[low - 0x69] = UInt8(value); return
         case 0x6d: ch.pointee.lowVelocity = value; return
         case 0x6e: ch.pointee.highVelocity = value; return
         default: return
