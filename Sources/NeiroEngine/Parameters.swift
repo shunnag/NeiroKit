@@ -57,7 +57,14 @@ extension Synth {
         case 6: key.chorus = UInt8(value)
         case 7: key.delay = UInt8(value)
         case 8: if value < 2 { key.single = value == 0 }
-        case 9: if value < 2 { key.noteOff = value != 0 }
+        case 9:
+            if value < 2 {
+                key.noteOff = value != 0
+                if modules[0].profile == Profile.xg && DrumSetup.oneShot(note) {
+                    if key.noteOff { kit.pointee.receiveOff |= 1 << note }
+                    else { kit.pointee.receiveOff &= ~(1 << note) }
+                }
+            }
         case 10: if value < 2 { key.noteOn = value != 0 }
         case 11: key.cutoff = offset
         case 12: key.resonance = offset
@@ -73,7 +80,7 @@ extension Synth {
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].key == note && slots[i].percussion {
             let ch = channels[slots[i].channel]
             if ch.drum == kit && ch.preset == slots[i].drumPreset {
-                slots[i].drumKey = key
+                slots[i].drumKey = kit.pointee.settings(ch, note, slots[i].sampleMode)
                 slots[i].update(ch, rate, initial: false)
             }
         }

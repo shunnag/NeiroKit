@@ -250,7 +250,7 @@ extension Synth {
                 if low == 4 { modules[0].master = Float(value) / 127 }
                 if low == 5 { modules[0].attenuation = Float(127 - value) / 127 }
                 if low == 6 && (40...88).contains(value) { modules[0].transpose = value - 64; tune(port) }
-                if low == 0x7d && value < 4 { sharedDrums[value].keys.update(repeating: DrumKey(), count: 128) }
+                if low == 0x7d && value < 4 { sharedDrums[value].resetKeys(xg: true) }
             }
             return
         }

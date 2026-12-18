@@ -22,14 +22,16 @@ struct SnapshotCodec {
     static let xgEffects: UInt32 = 4
     static let controls: UInt32 = 8
     static let systemEffects: UInt32 = 16
-    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects
+    static let xgDrumOff: UInt32 = 32
+    static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
-                         _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>) -> UInt32 {
+                         _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
         if system != XGSystemPrograms() { mask |= systemEffects }
+        for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
         return mask
     }
@@ -42,6 +44,7 @@ struct SnapshotCodec {
         if mask & xgEffects != 0 { n += 3 * (3 + 5 + 16 * 2) }
         if mask & controls != 0 { n += 32 * (XGControls.size - 1) }
         if mask & systemEffects != 0 { n += 2 * (2 + 16) }
+        if mask & xgDrumOff != 0 { n += 4 * 16 }
         return n
     }
 
@@ -380,6 +383,19 @@ struct SnapshotCodec {
         for i in 0..<12 { try byte(&ch.scale[i], -64, 63) }
         for i in 0..<8 { try byte(&ch.modify[i], -64, 63) }
         try require(position - start == Self.channelSize)
+    }
+
+    // The base format only records the switch. Preserve explicit ON for
+    // notes whose default depends on the SF2 layer, including edits sent
+    // to a shared setup before a part starts using it.
+    mutating func xgDrumOff(_ drum: inout DrumSetup) throws {
+        try bits(&drum.receiveOff)
+        var mask = drum.receiveOff
+        while mask != 0 {
+            let key = mask.trailingZeroBitCount
+            try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
+            mask &= mask &- 1
+        }
     }
 
     mutating func kit(_ drum: inout DrumSetup) throws {

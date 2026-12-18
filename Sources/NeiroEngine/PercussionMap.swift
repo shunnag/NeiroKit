@@ -4,13 +4,13 @@
 // Only the lookup key changes. MIDI releases, pressure and drum edits still
 // address the original key. Rebuild this derived value on snapshot restore.
 enum PercussionMap: UInt8 {
-    case native, effects1, effects2, liteEffects2, drums
+    case native, effects1, effects2, liteEffects2, drums, xgDrums
 
     // MU100 Sound List p. 105, SC-88Pro Owner's Manual p. 175.
     // Unrelated sounds at the same note number must stay silent.
     func key(_ n: Int) -> Int? {
         switch self {
-        case .native, .drums: return n
+        case .native, .drums, .xgDrums: return n
         case .effects1:
             return switch n {
             case 36, 37: n + 12       // guitar cuts

@@ -12,6 +12,7 @@ struct ModuleState {
 private extension DrumSetup {
     mutating func copy(from source: DrumSetup) {
         keys.update(from: source.keys, count: 128)
+        receiveOff = source.receiveOff
         preset = source.preset
         tone = source.tone
     }
@@ -74,7 +75,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels)
+            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared)
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -98,7 +99,11 @@ private struct Snapshot {
                 try codec.systemEffect(&system.reverb, room: true)
                 try codec.systemEffect(&system.chorus, room: false)
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels))
+            if mask & SnapshotCodec.xgDrumOff != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<4 { try codec.xgDrumOff(&shared[i]) }
+            }
+            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -108,7 +113,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels) == 0)
+            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared) == 0)
         }
         try codec.require(codec.position == codec.size)
         if codec.input != nil && !dual && modules[0].profile == Profile.xg && system == XGSystemPrograms() {
@@ -224,7 +229,7 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
     let module = Instrument(handle).pointee.modules
     let mask = SnapshotCodec.sections(module[0].effects.eq.settings, Instrument(handle).pointee.streams,
                                       module[0].effects.xg.programs, module[0].effects.system.programs,
-                                      Instrument(handle).pointee.channels)
+                                      Instrument(handle).pointee.channels, Instrument(handle).pointee.sharedDrums)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

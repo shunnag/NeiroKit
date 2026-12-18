@@ -119,7 +119,8 @@ extension Synth {
     }
 
     func noteOff(_ part: Int, _ key: Int) {
-        // Release every layer of the oldest still-depressed Note On.
+        // Release the gated layers of the oldest still-depressed Note On.
+        // On a mixed XG drum hit an unlooped layer may decay on its own.
         var first = UInt64.max
         let slots = voices.slots
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part &&
@@ -127,7 +128,7 @@ extension Synth {
             first = min(first, slots[i].note)
         }
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].note == first &&
-            slots[i].channel == part && slots[i].key == key {
+            slots[i].channel == part && slots[i].key == key && slots[i].drumKey.noteOff {
             slots[i].pressed = false
             if !slots[i].sostenuto && channels[part].cc[64] < 64 { slots[i].off() }
         }

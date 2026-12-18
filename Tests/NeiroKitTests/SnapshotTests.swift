@@ -509,3 +509,41 @@ private func replaceChecksum(_ data: inout Data) {
     for s in [old, expected] { s.send([0xb0, 91, 127, 93, 127, 0x90, 69, 120]) }
     #expect(old.render(frames: 8000).elementsEqual(expected.render(frames: 8000)))
 }
+
+@Test func snapshotValidatesXGDrumNoteOffEditsAndKeepsLegacyDefaultsSmall() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    #expect(base.count == 87_527)
+    // Whistles take Note Off by default and need no extension.
+    s.send(Wire.xg([0x30, 71, 9, 1]))
+    #expect(try s.snapshot().count == base.count)
+    s.send(Wire.xg([0x30, 38, 9, 1]) + Wire.xg([0x33, 83, 9, 1]))
+    let state = try s.snapshot()
+    let start = base.count + 38 + 4
+    try #require(state.count == start + 64)
+    #expect(state[start - 4] == 32)
+    #expect(state[start + 4] == 64)
+    #expect(state[start + 48 + 10] == 8)
+    let dest = try makeStateSynth()
+    try dest.restore(state)
+    #expect(try dest.snapshot() == state)
+    dest.send([0x90, 65, 117])
+    let before = try dest.snapshot()
+    // No implicit keys outside the mapped range, no redundant section,
+    // and no contradiction between the base switch and the extension.
+    for i in 0..<4 {
+        var bad = state
+        switch i {
+        case 0: bad[start] = 1
+        case 1: bad[start + 3] |= 1 << 5
+        case 2: bad.replaceSubrange(start..., with: repeatElement(UInt8(0), count: 64))
+        default: bad[13_403 + 11 + 38 * 16 + 14] = 0
+        }
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try dest.restore(bad) }
+        #expect(try dest.snapshot() == before)
+        #expect(dest.activeVoices == 1)
+    }
+    s.send(Wire.xg([0, 0, 0x7d, 0]) + Wire.xg([0, 0, 0x7d, 3]))
+    #expect(try s.snapshot().count == base.count)
+}

@@ -51,18 +51,55 @@ struct DrumSetup {
     var preset: Tone?
     var tone = ToneAddress()
 
-    mutating func reset(gm: Bool = false) {
+    // An explicit Rcv NOTE OFF = ON overrides the standard XG decay.
+    // The ordinary switch alone cannot distinguish it from the initial
+    // value of a custom kit. Each DrumS setup owns these edits.
+    var receiveOff: UInt128 = 0
+
+    // MU100 Sound List, XG Drum Map. Brush swirls, the roll, whistles
+    // and long guiro take Note Off. Let unlooped hits decay naturally.
+    static func oneShot(_ note: Int) -> Bool {
+        switch note {
+        case 13...25, 27, 30...70, 73, 75...84: true
+        default: false
+        }
+    }
+
+    func settings(_ ch: borrowing Channel, _ note: Int, _ mode: UInt8) -> DrumKey {
+        var settings = keys[note]
+        // A looped SF2 layer still needs an endpoint. Respect explicit
+        // edits and the original layout of direct or custom selections.
+        let layout = ch.tone.percussion
+        if ch.xgPart && mode & 1 == 0 && (layout == .drums || layout == .xgDrums) &&
+            Self.oneShot(note) && receiveOff & (1 << note) == 0 {
+            settings.noteOff = false
+        }
+        return settings
+    }
+
+    mutating func resetKeys(gm: Bool = false, xg: Bool = false) {
+        receiveOff = 0
         keys.update(repeating: DrumKey(), count: 128)
         // GM Level 1 Developer Guidelines, mutually-exclusive percussion.
-        // Some kits omit SF2 exclusiveClass. Keep these two groups local
-        // to the GM receiver, without changing the shared SoundFont.
-        if gm {
+        // XG uses the same first two groups. Each setup is independent,
+        // including when a SoundFont has no SF2 exclusiveClass.
+        if gm || xg {
             keys[42].group = 1
             keys[44].group = 1
             keys[46].group = 1
             keys[80].group = 2
             keys[81].group = 2
         }
+        if xg {
+            keys[13].group = 3
+            keys[14].group = 3
+            keys[17].group = 4
+            keys[18].group = 4
+        }
+    }
+
+    mutating func reset(gm: Bool = false, xg: Bool = false) {
+        resetKeys(gm: gm, xg: xg)
         preset = nil
         tone = ToneAddress()
     }

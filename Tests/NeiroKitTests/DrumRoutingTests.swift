@@ -194,3 +194,119 @@ private let brush = SoundFontAddress(bank: 128, program: 40)
         #expect(seek.activeVoices == 0)
     }
 }
+
+private func shortDrums(_ destination: Fixture.Patch? = nil) throws -> SoundFont {
+    let gates = Fixture.Zone(generators: [
+        (33, -32768), (34, -32768), (35, -32768), (38, -32768), (54, 0), (53, 0)
+    ])
+    return try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, gsKit(0, "Standard"), gsKit(40, "Brush")
+    ] + [destination].compactMap { $0 }, zones: [gates]))
+}
+
+@Test func xgDrumReleasesFollowTheOriginalKeyForUnloopedSounds() throws {
+    for font in [try shortDrums(), try shortDrums(Wire.patch(128, 100, "XG Kit")),
+                 try shortDrums(Wire.patch(16256, 0, "Native"))] {
+        let s = try Synthesizer(soundFont: font, configuration: .init(profile: .xg))
+        for key: UInt8 in [13, 25, 26, 27, 28, 29, 33, 38, 42, 49, 70, 71, 72, 73, 74, 81, 84] {
+            s.send([0xb9, 91, 0, 0x99, key, 121])
+            #expect(s.render(frames: 8).contains { $0 != 0 })
+            s.send([0x89, key, 0])
+            let tail = s.render(frames: 12)
+            let gated = [26, 28, 29, 71, 72, 74].contains(key)
+            #expect(tail.contains { $0 != 0 } == !gated)
+            #expect(s.activeVoices == (gated ? 0 : 1))
+            _ = s.render(frames: 4000)
+            #expect(s.activeVoices == 0)
+        }
+    }
+}
+
+@Test func xgDrumNoteOffOverridesPersistAndResetWithTheSetup() throws {
+    let bank = try shortDrums()
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    func hit(_ on: UInt8, _ off: UInt8, expected: Int) {
+        s.send([on, 38, 120])
+        _ = s.render(frames: 8)
+        s.send([off, 38, 0])
+        _ = s.render(frames: 16)
+        #expect(s.activeVoices == expected)
+        _ = s.render(frames: 2048)
+    }
+    hit(0x99, 0x89, expected: 1)
+    s.send(Wire.xg([0x30, 38, 9, 1]))
+    hit(0x99, 0x89, expected: 0)
+    let saved = try s.snapshot()
+    s.send(Wire.xg([0, 0, 0x7d, 0]))
+    hit(0x99, 0x89, expected: 1)
+    try s.restore(saved)
+    #expect(try s.snapshot() == saved)
+    hit(0x99, 0x89, expected: 0)
+    s.send(Wire.xg([0x30, 38, 9, 0]))
+    hit(0x99, 0x89, expected: 1)
+    // Edit DrumS2 while unassigned, then attach part 1 to it.
+    s.send(Wire.xg([0x31, 38, 9, 1]))
+    let pending = try s.snapshot()
+    s.reset()
+    try s.restore(pending)
+    s.send(Wire.xg([8, 0, 7, 3]))
+    hit(0x90, 0x80, expected: 0)
+    hit(0x99, 0x89, expected: 1)
+}
+
+@Test func xgDrumGroupsAreEditableAndLoopsDoNotLatch() throws {
+    let s = try Synthesizer(soundFont: kitFont(), configuration: .init(profile: .xg))
+    for (a, b): (UInt8, UInt8) in [(42, 44), (46, 42), (80, 81), (14, 13), (18, 17)] {
+        s.reset()
+        s.send([0x99, a, 111])
+        _ = s.render(frames: 50)
+        s.send([0x99, b, 115])
+        _ = s.render(frames: 1024)
+        #expect(s.activeVoices == 1)
+        s.send([0x89, b, 0])
+        _ = s.render(frames: 1200)
+        #expect(s.activeVoices == 0)
+        s.send(Wire.xg([0x30, b, 3, 0]) + [0x99, a, 111, b, 115])
+        _ = s.render(frames: 512)
+        #expect(s.activeVoices == 2)
+    }
+}
+
+@Test func xgDrumDirectCustomAndLiteKeepTheirOwnNoteOffBehavior() throws {
+    let bank = try shortDrums()
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended, .gm, .sc88Pro] {
+        let s = try Synthesizer(soundFont: bank, configuration: .init(profile: profile))
+        if profile == .xg { #expect(s.select(bank: 128, program: 0, channel: 9)) }
+        s.send([0x99, 38, 96])
+        _ = s.render(frames: 12)
+        s.send([0x89, 38, 0])
+        _ = s.render(frames: 8)
+        #expect(s.activeVoices == 0)
+    }
+    let override = MIDIConfiguration(profile: .xg, mappings: [
+        .init(map: .xg, kind: .drum, program: 0, target: kit)
+    ])
+    let s = try Synthesizer(soundFont: bank, configuration: override)
+    s.send([0x99, 38, 96])
+    _ = s.render(frames: 12)
+    s.send([0x89, 38, 0])
+    _ = s.render(frames: 8)
+    #expect(s.activeVoices == 0)
+}
+
+@Test func xgDrumMixedLayersReleaseOnlyTheLoopAndKeepTheNaturalStrike() throws {
+    let gate: [Fixture.Generator] = [(33, -32768), (34, -32768), (38, -32768)]
+    let bank = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, gsKit(0, "Standard")], zones: [
+        .init(generators: gate + [(54, 0), (53, 0)]),
+        .init(generators: gate + [(54, 1), (53, 1)])
+    ]))
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    s.send([0xb9, 91, 0, 0x99, 38, 117])
+    _ = s.render(frames: 16)
+    #expect(s.activeVoices == 2)
+    s.send([0x89, 38, 0])
+    #expect(s.render(frames: 64).contains { $0 != 0 })
+    #expect(s.activeVoices == 1)
+    _ = s.render(frames: 2048)
+    #expect(s.activeVoices == 0)
+}

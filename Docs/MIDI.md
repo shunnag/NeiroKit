@@ -236,6 +236,10 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
 
+XG モードでは [MU100 のドラム表](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)に従い、ハイハット（42・44・46）、トライアングル（80・81）、スルド（13・14）、スクラッチ（17・18）をそれぞれグループ 1〜4 とします。別の音を鳴らしたときに同じグループの音を止めます。DrumS1〜4 の `3n rr 03` で変更、`00 00 7D` で初期化できます。SF2 自体の排他設定は別に働きます。
+
+認識した XG 通常キットと GS 配列からの代替では、ループのない 13〜84 番の音は短いノートでも最後まで鳴らします。26・28・29・71・72・74 番は Note Off を受け、ブラシやロールを鍵の長さで調節できます。ループを持つ波形も音が残らないように Note Off を受けます。曲中の `3n rr 09`（Rcv NOTE OFF）が優先されます。`n` は 0〜3、`rr` は元のキーです。SF2 の直接選択とユーザーの音色規則、XGlite にはこの自動判定を適用しません。
+
 ### XG の一括転送
 
 XG モードで [XG Native Bulk Dump](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=36) を受信します。`F0 43 0n 4C` の後に、データ長 2 バイト、アドレス 3 バイト、データ、チェックサム、`F7` が続きます。データ長からチェックサムまでの和の下位 7 ビットが 0 で、開始位置と長さが一致するブロックだけを処理します。1 通ごとに、次の表のうち個別のパラメーター変更にも対応している設定を反映します。

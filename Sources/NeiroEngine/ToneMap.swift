@@ -272,7 +272,9 @@ struct ToneMap {
     }
 
     private func xgKit(_ pc: Int, _ lite: Bool) -> Choice {
-        if let kit = bank.find(127 << 7, pc) { return Choice(kit, Resolution.exact) }
+        if let kit = bank.find(127 << 7, pc) {
+            return Choice(kit, Resolution.exact, percussion: .xgDrums)
+        }
         // Some combined banks place eight XG kits after their GS kits.
         let alias = switch pc {
         case 0: 100
@@ -286,7 +288,7 @@ struct ToneMap {
         default: -1
         }
         if alias >= 0, let kit = bank.find(128, alias), kit.pointee.label.xg {
-            return Choice(kit, Resolution.alias)
+            return Choice(kit, Resolution.alias, percussion: .xgDrums)
         }
         if mixed && !lite && pc != 1 && alias < 0 { return .retain(Reason.program) }
         guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }

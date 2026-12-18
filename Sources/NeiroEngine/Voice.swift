@@ -255,7 +255,7 @@ struct Voice {
         self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
         if let kit = ch.drum {
             drumPreset = ch.preset
-            drumKey = kit.pointee.keys[key]
+            drumKey = kit.pointee.settings(ch, key, sampleMode)
         }
         // All layers of a note pan together, including after rewind.
         randomPosition = Float(UInt32(truncatingIfNeeded: serial &* 2_654_435_761) >> 8) / 8_388_608 - 1
