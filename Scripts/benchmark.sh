@@ -9,7 +9,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh --note-on [--bank FILE] [--frames N] [--notes N] [--compare]
-       Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N]
+       Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --metal
@@ -19,15 +19,10 @@ Default: generated sine bank, offline, 64 frames, 4 s per case.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
---compare checks each onset and PCM hash against 0.11.0 for this benchmark.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
-of the 64 GS insertions and a bypass reference. It requires no previous tag.
---xg-cpu measures XG dry, system returns and a chain of five effects. With --compare
-it compares onset, event counts and dry PCM against 0.9.0. Pressure mapping and
-wet signals changed. The chain also has a different attack envelope.
-For the offline and live tests --compare verifies matching PCM against a local tag.
-User banks use 0.9.0 in those tests.
-The generated bank still compares against 0.5.2 (0.6.0 for --live-cpu).
+of the 64 GS insertions and a bypass reference.
+--xg-cpu measures XG dry, system returns and a chain of five effects.
+--compare checks PCM against the local Git tag 0.11.0, including effects.
 --compare-timing requires --live-cpu or --xg-cpu. Check the workload and every
 onset against 0.10.0. Show both PCM hashes, allowing differences such as
 the SF2 modulation envelope correction in 0.11.0.
@@ -73,7 +68,7 @@ if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $attack == yes && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
       $live == yes && $sweep == yes ||
       $timing == yes && ( $live != yes || $compare == yes ) ||
-      $gs == yes && ( $live == yes || $compare == yes || $sweep == yes ) ||
+      $gs == yes && ( $live == yes || $sweep == yes ) ||
       -n $quantum && ( $builtin != yes || ! $quantum =~ ^(64|128)$ ) ]]; then
     usage >&2
     exit 2
@@ -94,19 +89,9 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    bankTag=0.9.0
-    if [[ $timing == yes ]]; then bankTag=0.10.0; fi
-    if [[ $attack == yes ]]; then bankTag=0.11.0; fi
-    tag=0.5.2
-    if [[ $live == yes ]]; then tag=0.6.0; fi
-    # Older releases use a different level for SF2 generator 48. The
-    # generated bank has none, so its historical CPU comparison still works.
-    sources=(Sources/NeiroCore)
-    if [[ -n $bank || $xg == yes || $timing == yes || $attack == yes ]]; then
-        tag=$bankTag
-        sources+=(Sources/NeiroEngine Scripts/compile-engine.sh)
-    fi
-    git archive "refs/tags/$tag" "${sources[@]}" | tar -x -C "$work"
+    tag=0.11.0
+    if [[ $timing == yes ]]; then tag=0.10.0; fi
+    git archive "refs/tags/$tag" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
     swift build -c release --product neiro >&2
@@ -117,43 +102,33 @@ fi
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
 compile_baseline() {
-    local core="$work/Sources/NeiroCore" dest="$work/baseline"
+    local dest="$work/baseline"
     mkdir "$dest"
-    if [[ -d $work/Sources/NeiroEngine ]]; then
-        "$work/Scripts/compile-engine.sh" "$dest/Engine.o"
-        return
-    fi
-    (cd "$dest" && printf '%s\0' "$core"/*.cpp |
-        xargs -0 -n 1 -P 4 "$cxx" "${flags[@]}" -I"$core/include" -c)
+    "$work/Scripts/compile-engine.sh" "$dest/Engine.o"
 }
 Scripts/compile-engine.sh "$work/Engine.o"
 current=(-ISources/NeiroCore/include "$work/Engine.o")
-if [[ $attack == yes ]]; then
-    run_attacks() {
+if [[ $attack == yes || $gs == yes ]]; then
+    benchmark=GS workload=$seconds
+    if [[ $attack == yes ]]; then benchmark=Attacks workload=$notes; fi
+    run_swift() {
         local name=$1
         shift
         xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
-            "$@" Benchmarks/Attacks.swift -o "$work/$name"
-        echo "# $name, piano Note On callback (SF2 default delay trimmed when eligible)"
-        "$work/$name" "$bank" "$frames" "$notes" | tee "$work/$name.csv"
+            "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
+        echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
+        "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
         cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
     }
     if [[ $compare == yes ]]; then
         compile_baseline
-        run_attacks "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
+        run_swift "v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
     fi
-    run_attacks attacks "${current[@]}"
-    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/attacks.hashes"; fi
+    run_swift current "${current[@]}"
+    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/current.hashes"; fi
     exit
 fi
-if [[ $gs == yes ]]; then
-    xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
-        "${current[@]}" Benchmarks/GS.swift -o "$work/gs"
-    "$work/gs" "$bank" "$frames" "$seconds"
-    exit
-fi
-# Compile only the benchmark driver with Clang. Let Swift link the engine
-# and its system runtime, including when comparing an older C++ tag.
+# Compile C++ drivers with Clang and link the Swift runtime with swiftc.
 link_client() {
     local output=$1 client=$2
     shift 2
@@ -173,21 +148,11 @@ if [[ $live == yes ]]; then
         shift
         link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
         echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
-        if [[ $xg == yes ]]; then
-            "$work/$name" "$bank" "$frames" "$seconds" --xg | tee "$work/$name.csv"
-            # Check all event counts and note onsets except for the
-            # drive/compression attack. Compare PCM for the unmodified
-            # dry routes only. Pressure used to add unintended vibrato.
-            awk -F, 'BEGIN {OFS=","} {
-                print $1,$2,$3,$4,$5,($3 ~ /-chain$/ ? "-" : $6),($3 ~ /^xg-(idle|dry|pedal)$/ ? $13 : "-")
-            }' "$work/$name.csv" > "$work/$name.hashes"
-        else
-            "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
-            cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
-        fi
-        if [[ $timing == yes ]]; then
-            cut -d, -f1-6 "$work/$name.csv" > "$work/$name.hashes"
-        fi
+        local args=("$bank" "$frames" "$seconds") fields=1-6,13
+        if [[ $xg == yes ]]; then args+=(--xg); fi
+        "$work/$name" "${args[@]}" | tee "$work/$name.csv"
+        if [[ $timing == yes ]]; then fields=1-6; fi
+        cut -d, -f"$fields" "$work/$name.csv" > "$work/$name.hashes"
     }
     if [[ $compare == yes ]]; then
         compile_baseline
@@ -239,11 +204,10 @@ run_controllers() {
     "$work/$name" "$bank" | tee "$work/$name.csv"
     cut -d, -f1,2,8,9 "$work/$name.csv" > "$work/$name.hashes"
 }
-# The historical sine baseline predates live MIDI input.
-if [[ $compare == yes && $tag == "$bankTag" ]]; then
+if [[ $compare == yes ]]; then
     run_controllers "controllers-v$tag" -I"$work/Sources/NeiroCore/include" "$work"/baseline/*.o
 fi
 run_controllers controllers "${current[@]}"
-if [[ $compare == yes && $tag == "$bankTag" ]]; then
+if [[ $compare == yes ]]; then
     diff -u "$work/controllers-v$tag.hashes" "$work/controllers.hashes"
 fi

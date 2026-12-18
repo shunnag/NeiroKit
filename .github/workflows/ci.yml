@@ -29,10 +29,10 @@ jobs:
       - run: swift test
       - run: swift build -c release
       - run: Scripts/test-core.sh
-      - run: Scripts/benchmark.sh --seconds 1 --all-presets
+      - run: Scripts/benchmark.sh --seconds 1 --compare --all-presets
       - run: Scripts/benchmark.sh --live-cpu --compare --seconds 1
       - run: Scripts/benchmark.sh --xg-cpu --compare --seconds 1
-      - run: Scripts/benchmark.sh --gs-cpu --seconds 1
+      - run: Scripts/benchmark.sh --gs-cpu --compare --seconds 1
       - run: Scripts/benchmark.sh --note-on --compare --notes 32
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
