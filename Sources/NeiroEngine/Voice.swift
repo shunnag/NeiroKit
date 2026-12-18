@@ -124,22 +124,22 @@ struct Voice {
     private func generators(_ layer: Layer, _ ch: Channel) -> Generators {
         var g = layer.pointee.gen
         let mask = layer.pointee.defaultMask
-        @inline(__always)
-        func apply(_ route: Modulator.Route, to g: inout Generators) {
-            let i = Int(route.modulator.destination)
-            g.values[i] = applying(route, to: g.values[i], mask, ch)
+        // Preserve SF2 order and rounding. Keep each destination a
+        // constant so Swift can retain the partial sums in registers.
+        g[.attenuation] = applying(.velocity, to: g[.attenuation], mask, ch)
+        g[.filterCutoff] = applying(.cutoff, to: g[.filterCutoff], mask, ch)
+        if !ch.xgPart && !ch.usesGS {
+            g[.vibLFOPitch] = applying(.pressure, to: g[.vibLFOPitch], mask, ch)
         }
-        // Preserve the default route order, including rounding at each sum.
-        apply(.velocity, to: &g)
-        apply(.cutoff, to: &g)
-        if !ch.xgPart && !ch.usesGS { apply(.pressure, to: &g) }
-        if ch.xgControls.defaultWheel && ch.gsControls[4] == 10 { apply(.wheel, to: &g) }
-        apply(.volume, to: &g)
-        apply(.pan, to: &g)
-        apply(.expression, to: &g)
-        apply(.reverb, to: &g)
-        apply(.chorus, to: &g)
-        apply(.bend, to: &g)
+        if ch.xgControls.defaultWheel && ch.gsControls[4] == 10 {
+            g[.vibLFOPitch] = applying(.wheel, to: g[.vibLFOPitch], mask, ch)
+        }
+        g[.attenuation] = applying(.volume, to: g[.attenuation], mask, ch)
+        g[.pan] = applying(.pan, to: g[.pan], mask, ch)
+        g[.attenuation] = applying(.expression, to: g[.attenuation], mask, ch)
+        g[.reverb] = applying(.reverb, to: g[.reverb], mask, ch)
+        g[.chorus] = applying(.chorus, to: g[.chorus], mask, ch)
+        g[.fineTune] = applying(.bend, to: g[.fineTune], mask, ch)
         for m in layer.pointee.modulators {
             if m.transform != 0 && m.transform != 2 { continue }
             var value = source(m.source, ch) * source(m.amountSource, ch)
