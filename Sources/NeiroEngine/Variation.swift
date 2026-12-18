@@ -57,7 +57,10 @@ struct Variation {
         right = max(1, Double(settings.times[1]) * rate / 10_000)
         secondL = max(1, Double(settings.times[2]) * rate / 10_000)
         secondR = max(1, Double(settings.times[3]) * rate / 10_000)
-        updateTail(max(left, right, secondL, secondR))
+        // Binary max avoids constructing a variadic array on program
+        // changes. Cross Delay has no secondary pair of taps.
+        let primary = max(left, right)
+        updateTail(settings.type == 8 ? primary : max(primary, max(secondL, secondR)))
     }
 
     // Retire a delay only after an entire tap span of silence. A fixed
@@ -78,7 +81,7 @@ struct Variation {
         secondL = separate ? max(1, Double(p[3]) * rate / 10_000) : left
         repeatGain = Float(p[separate ? 4 : 2] - 64) / 68
         repeatMix = Float(p[separate ? 5 : 3]) / 127
-        updateTail(max(left, right, secondL))
+        updateTail(max(max(left, right), secondL))
     }
 
     private mutating func program(_ value: Int) {
