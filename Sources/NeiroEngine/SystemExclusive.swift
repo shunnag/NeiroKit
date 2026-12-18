@@ -112,9 +112,22 @@ extension Synth {
             return
         }
 
+        // In mode 2 only group A has an insertion processor.
+        let pro = b == 0 && (modules[b].profile == Profile.pro || modules[b].profile == Profile.auto)
+        if mid == 3 {
+            if pro {
+                modules[b].effects.insertion.receive(low, data, dual: dual)
+                if !dual && modules[b].profile == Profile.auto {
+                    modules[b].effects.settings.delayEnabled = modules[b].effects.insertion.settings.program != 0
+                }
+            }
+            return
+        }
         let part = port * 16 + blockPart(mid & 15), ch = channels + part
         if mid >> 4 == 4 && length == 1 {
-            if low == 0 && value <= 3 {
+            if low == 0x22 && pro {
+                modules[b].effects.insertion.assign(part, value)
+            } else if low == 0 && value <= 3 {
                 ch.pointee.cc[32] = value
                 choose(part, ch.pointee.program)
             } else if low == 1 && (1...3).contains(value) {

@@ -1,25 +1,30 @@
 // SPDX-License-Identifier: MIT
 import NeiroCore
 
-// NKSY version 1. These counts are on disk, independent of Swift's layout.
+// NKSY. These counts are on disk, independent of Swift's layout.
 // Keep the field order shared between save and restore.
 enum SnapshotError: Error { case invalid }
 
 struct SnapshotCodec {
     static let headerSize = 16, moduleSize = 156, streamSize = 1031, channelSize = 344
     static let drumSize = 11 + 128 * 16
-    static let size = headerSize + 5 + 2 * (moduleSize + streamSize) + 32 * channelSize + 36 * drumSize
+    static let legacySize = headerSize + 5 + 2 * (moduleSize + streamSize) + 32 * channelSize + 36 * drumSize
+    static let extendedSize = legacySize + 4 + 2 + 32
+    let size: Int
+    var extended: Bool { size == Self.extendedSize }
 
     let input: UnsafeRawPointer?
     let output: UnsafeMutableRawPointer?
     private(set) var position = 0
 
-    init(reading input: UnsafeRawPointer) {
+    init(reading input: UnsafeRawPointer, size: Int) {
+        self.size = size
         self.input = input
         self.output = nil
     }
 
-    init(writing output: UnsafeMutableRawPointer) {
+    init(writing output: UnsafeMutableRawPointer, size: Int) {
+        self.size = size
         self.input = nil
         self.output = output
     }
@@ -31,7 +36,7 @@ struct SnapshotCodec {
         return x
     }
 
-    static func checksum(_ address: UnsafeRawPointer) -> UInt32 {
+    static func checksum(_ address: UnsafeRawPointer, size: Int) -> UInt32 {
         var x = UInt32.max
         let bytes = UnsafeRawBufferPointer(start: address, count: size)
         for i in headerSize..<size {
@@ -46,7 +51,7 @@ struct SnapshotCodec {
 
     private mutating func bits<T: FixedWidthInteger & BitwiseCopyable>(_ value: inout T) throws {
         let width = MemoryLayout<T>.size
-        try require(position + width <= Self.size)
+        try require(position + width <= size)
         if let input {
             value = T(littleEndian: input.loadUnaligned(fromByteOffset: position, as: T.self))
         } else {
@@ -88,12 +93,27 @@ struct SnapshotCodec {
     }
 
     mutating func header(_ crc: inout UInt32) throws {
-        var version: UInt32 = 1, magic: UInt32 = 0x5953_4b4e, size = UInt32(Self.size)
+        let expected: UInt32 = extended ? 2 : 1
+        var version = expected, magic: UInt32 = 0x5953_4b4e, length = UInt32(size)
         try bits(&version)
         try bits(&magic)
-        try bits(&size)
+        try bits(&length)
         try bits(&crc)
-        try require(version == 1 && magic == 0x5953_4b4e && size == Self.size)
+        try require(version == expected && magic == 0x5953_4b4e && length == size)
+    }
+
+    mutating func insertion(_ settings: inout GSInsertionSettings) throws {
+        try uint32(&settings.parts)
+        try word(&settings.program)
+        try require(settings.program == 0 || settings.program == GSInsertionSettings.gate)
+        for i in 0..<32 {
+            try byte(&settings.parameters[i])
+            let value = Int(settings.parameters[i])
+            try require(value == 0 || settings.valid(i, value))
+            if settings.program == GSInsertionSettings.gate && (i == 0x13 || i == 0x14) {
+                try require((52...76).contains(value))
+            }
+        }
     }
 
     mutating func module(_ m: inout ModuleState) throws {

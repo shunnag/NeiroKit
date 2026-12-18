@@ -111,6 +111,7 @@ struct Synth: BitwiseCopyable {
                          _ frames: Int, stride: Int, add: Bool) {
         if frames <= 0 { return }
         skipping = false
+        let assigned = modules[0].effects.insertion.mask
         var offset = 0
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
@@ -129,7 +130,9 @@ struct Synth: BitwiseCopyable {
                 let channel = v.pointee.channel, b = bus(channel)
                 let insert = modules[b].effects.variation.inserts(channel)
                 let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
-                modules[b].mix.add(v, samples, active, insert: insert)
+                let gs = assigned != 0 && assigned & (1 << channel) != 0 &&
+                    (!dual || channels[channel].input < 16)
+                modules[b].mix.add(v, samples, active, insert: insert, gs: gs)
             }
             voices.trim()
             for b in 0..<(dual ? 2 : 1) {

@@ -38,12 +38,15 @@ struct Mix {
     }
 
     @inline(__always)
-    mutating func add(_ source: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int, insert: Bool) {
+    mutating func add(_ source: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int,
+                      insert: Bool, gs: Bool) {
         let v = Send(left: source.pointee.left, right: source.pointee.right, dry: source.pointee.dry,
                      reverbSend: source.pointee.reverbSend, chorusSend: source.pointee.chorusSend,
                      delaySend: source.pointee.delaySend)
         // Choose the last send once so dry voices avoid unused buses.
-        if v.delaySend != 0 { add(v, samples, count, insert, last: 3) }
+        // GS applies the system effect sends to the combined insertion return.
+        if gs { add(v, samples, count, true, last: 0) }
+        else if v.delaySend != 0 { add(v, samples, count, insert, last: 3) }
         else if v.chorusSend != 0 { add(v, samples, count, insert, last: 2) }
         else if v.reverbSend != 0 { add(v, samples, count, insert, last: 1) }
         else { add(v, samples, count, insert, last: 0) }

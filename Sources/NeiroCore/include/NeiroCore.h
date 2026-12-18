@@ -160,7 +160,9 @@ size_t neiro_synth_active_voices(const NeiroSynth *synth);
 
 /* Portable, versioned state for MIDI inputs and synth parameters. Excludes
  * sounding voices, effect tails, SoundFont data, paths and host configuration.
- * Save returns bytes written (0 on failure). Pass exactly that size to restore.
+ * Query the current size before each save. Extended MIDI settings may
+ * increase it. Save returns bytes written (0 on failure). Pass exactly
+ * that size to restore.
  * Restore returns 1 on success, otherwise 0 with the synth unchanged. It
  * resolves tones with the destination bank and mapping. These operations may
  * allocate temporary storage and must run outside the audio callback. */

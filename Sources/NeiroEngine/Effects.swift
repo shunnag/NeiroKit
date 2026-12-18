@@ -109,6 +109,7 @@ struct Effects {
     private var phase = 0.0
     private var chorusStarted = false
     var variation: Variation
+    var insertion: GSInsertion
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var settings = EffectSettings()
 
@@ -119,13 +120,15 @@ struct Effects {
         // GS side taps allow up to five times the center delay.
         delayLine = try Line(Int(rate * 5) + 2, storage)
         variation = try Variation(rate: rate, storage: storage)
+        insertion = try GSInsertion(rate: rate, history: variation.history, storage: storage)
         clearShared()
     }
 
-    var hasTail: Bool { tail > 0 || variation.hasTail }
+    var hasTail: Bool { tail > 0 || variation.hasTail || insertion.hasTail }
 
     mutating func clear() {
         variation.clear()
+        insertion.clear()
         clearShared()
     }
 
@@ -142,6 +145,7 @@ struct Effects {
     mutating func reset(_ profile: Int, _ dual: Bool) {
         clearShared()
         variation.reset()
+        insertion.restore(GSInsertionSettings())
         settings = EffectSettings()
         mtReverb = .init(0, 5, 3, 0)
         settings.delayEnabled = !dual && (profile == Profile.sc88 || profile == Profile.pro || profile == Profile.map55)
@@ -170,6 +174,7 @@ struct Effects {
     }
 
     mutating func apply(_ mix: Mix, _ frames: Int) {
+        if insertion.mask != 0 || insertion.hasTail { insertion.process(mix, frames) }
         let s = settings
         let tau = 2 * Double.pi
         let step = tau * Double(s.chorusRate) / rate

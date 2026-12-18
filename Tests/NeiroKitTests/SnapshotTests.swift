@@ -313,3 +313,29 @@ private func replaceChecksum(_ data: inout Data) {
     }
     #expect(a.render(frames: 20000) == b.render(frames: 20000))
 }
+
+@Test func snapshotValidatesGSInsertionParametersBeforeApplyingAnything() throws {
+    let synth = try makeStateSynth(.sc88Pro)
+    let legacy = try synth.snapshot()
+    synth.send(Wire.gs([0x40, 0x41, 0x22, 1]) + Wire.gs([0x40, 3, 0, 1, 0x56]))
+    let configured = try synth.snapshot()
+    try #require(configured.count > legacy.count + 37)
+    let parameters = legacy.count + 6
+    let restored = try makeStateSynth()
+    restored.send([0x90, 69, 110])
+    let original = try restored.snapshot()
+    for (offset, value): (Int, UInt8) in [(0, 1), (legacy.count + 4, 0xff),
+        (parameters + 2, 1), (parameters + 3, 4), (parameters + 5, 100),
+        (parameters + 0x14, 0), (parameters + 0x13, 77), (parameters + 0x1f, 2)] {
+        var corrupt = configured
+        corrupt[offset] = value
+        replaceChecksum(&corrupt)
+        #expect(throws: Synthesizer.SnapshotError.self) { try restored.restore(corrupt) }
+        #expect(try restored.snapshot() == original)
+        #expect(restored.activeVoices == 1)
+    }
+    try restored.restore(configured)
+    #expect(try restored.snapshot() == configured)
+    try restored.restore(legacy)
+    #expect(try restored.snapshot() == legacy)
+}

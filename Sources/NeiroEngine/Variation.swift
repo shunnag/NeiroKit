@@ -2,7 +2,7 @@
 
 // Rate-independent settings. Keep times in units of 0.1 ms even at low
 // sample rates where a fractional delay may be shorter than one frame.
-struct VariationSettings {
+struct VariationSettings: Equatable {
     var type = 5, part = 127, inputs = 2
     var system = false
     var level: Float = 1, pan: Float = 0, toRoom: Float = 0, toChorus: Float = 0
@@ -14,7 +14,9 @@ struct VariationSettings {
 // XG Variation receives a shared send (CC94) or replaces one part's dry
 // path. Only one connection exists, even when both MIDI ports are active.
 struct Variation {
-    private let history: UnsafeMutableBufferPointer<SIMD2<Float>>
+    // In GS mode the insertion processor borrows this buffer. A mode
+    // change invalidates both histories before either can read it.
+    let history: UnsafeMutableBufferPointer<SIMD2<Float>>
     private let rate: Double
     private var pos = 0, filled = 0, tail = 0
     private var left = 0.0, right = 0.0, secondL = 0.0, secondR = 0.0

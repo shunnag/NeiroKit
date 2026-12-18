@@ -170,13 +170,25 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 | 共通 | GM1、ユニバーサルマスター音量、ピッチベンド、RPN のベンド幅・微調整・粗調整、NRPN のビブラート・フィルター・エンベロープ・キー別ドラム設定、ポルタメント、ペダル |
 | GS | System Mode Set、GS Reset、DT1 の機器 ID・サイズ・チェックサム、マップ選択、入力の変更、受信スイッチ、音量・パン・移調・スケール調律、リズムマップ 1／2、ドラムパラメーター |
 | XG | XG System On、システムとマルチパートの主要な設定、受信スイッチ、鍵域・ベロシティ範囲、CC71〜74、DrumS1〜4 のパラメーターと初期化 |
-| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、XG Variation のディレイ 4 種 |
+| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、SC-88Pro Gate Reverb、XG Variation のディレイ 4 種 |
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
 
+SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=70) は、指定した複数のパートをまとめて処理します。自動設定または SC-88Pro で、次の GS DT1 を送ります。表中のアドレスと値は16進です。モード変更時には以前のエフェクトの残響を消去します。
+
+| アドレス | データと効果 |
+| --- | --- |
+| `40 4x 22` | `01` で対象に追加、`00` で解除。x が 0 のときはパート 10 |
+| `40 03 00` | `01 56` で Gate Reverb の初期値を設定。`00 00` や未実装の種類はバイパス |
+| `40 03 03`〜`05` | 通常・逆向き・右から左・左から右の4種類、プリディレイ、ゲート時間 |
+| `40 03 12`〜`14`、`16` | 原音と残響の比率、低域・高域の増減、出力レベル |
+| `40 03 17`〜`19` | リバーブ、コーラス、ディレイへの送り。対象パートの個別の送りを置き換えます |
+
+内部では32本の反射音と2つのシェルビングフィルターで近似します。Mode 2 ではグループ A でのみ使用でき、ディレイへは送りません。パラメーター番号と時間の換算は Roland の [エフェクト一覧](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=180)、[換算表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=184)、[アドレス表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=198) に従います。
+
 XG Variation はタイプ MSB `05`（Delay L,C,R）、`06`（Delay L,R）、`07`（Echo）、`08`（Cross Delay）で LSB `00` を扱います。System 接続では CC94、リターン、パン、リバーブ／コーラスへの送りを使用します。Insertion 接続では指定した 1 パートの直接音に対して Dry/Wet を適用します。初期状態は Insertion で対象パートは未指定です。未知のタイプはバイパスします。[XG のタイプ番号](https://dk.yamaha.com/files/download/other_assets/2/318072/MU50E2.pdf#page=24) と [MU80 のパラメーター](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=3) を参照しました。
 
-**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。すべての GS／XG 機種、SysEx 一括転送、双方向の問い合わせ、全エフェクト、GS の挿入エフェクト、独立した XG Insertion Effect ブロック、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
+**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。すべての GS／XG 機種、SysEx 一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、独立した XG Insertion Effect ブロック、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
 
 ### 実装時の参照資料
 

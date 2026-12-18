@@ -35,6 +35,7 @@ private extension MIDIStream {
 private struct Snapshot {
     var dual = false
     var serial: UInt32 = 0
+    var insertion = GSInsertionSettings()
     let modules: UnsafeMutablePointer<ModuleState>
     let streams: UnsafeMutablePointer<MIDIStream>
     let channels: UnsafeMutablePointer<Channel>
@@ -59,11 +60,20 @@ private struct Snapshot {
         }
         for i in 0..<4 { try codec.kit(&shared[i]) }
         for i in 0..<32 { try codec.kit(&local[i]) }
-        try codec.require(codec.position == SnapshotCodec.size)
+        try codec.require(codec.position == SnapshotCodec.legacySize)
+        if codec.extended {
+            try codec.insertion(&insertion)
+            try codec.require(insertion != GSInsertionSettings())
+            try codec.require(modules[0].profile == Profile.auto || modules[0].profile == Profile.pro)
+            try codec.require(modules[0].variation == VariationSettings())
+            try codec.require(!dual || insertion.parts >> 16 == 0)
+        }
+        try codec.require(codec.position == codec.size)
     }
 
     mutating func capture(_ s: Synth) throws {
         dual = s.dual
+        insertion = s.modules[0].effects.insertion.settings
         serial = UInt32(truncatingIfNeeded: s.noteSerial)
         for i in 0..<(dual ? 2 : 1) {
             let m = s.modules[i]
@@ -142,6 +152,7 @@ private struct Snapshot {
             s.modules[i].effects.mtReverb = m.mtReverb
             s.modules[i].effects.settings = m.fx
             s.modules[i].effects.variation.restore(m.variation)
+            s.modules[i].effects.insertion.restore(i == 0 ? insertion : GSInsertionSettings())
             s.streams[i].copy(from: streams[i])
         }
         for i in 0..<4 { s.sharedDrums[i].copy(from: shared[i]) }
@@ -156,38 +167,43 @@ private struct Snapshot {
 
 @_cdecl("neiro_synth_snapshot_size")
 public func snapshotSize(_ handle: OpaquePointer?) -> Int {
-    handle == nil ? 0 : SnapshotCodec.size
+    guard let handle else { return 0 }
+    let settings = Instrument(handle).pointee.modules[0].effects.insertion.settings
+    return settings == GSInsertionSettings() ? SnapshotCodec.legacySize : SnapshotCodec.extendedSize
 }
 
 @_cdecl("neiro_synth_snapshot")
 public func saveState(_ handle: OpaquePointer?, _ buffer: UnsafeMutableRawPointer?, _ capacity: Int) -> Int {
-    guard let handle, let buffer, UInt(bitPattern: capacity) >= SnapshotCodec.size else { return 0 }
+    let size = snapshotSize(handle)
+    guard let handle, let buffer, UInt(bitPattern: capacity) >= size else { return 0 }
     let storage = Storage()
     defer { withExtendedLifetime(storage) {} }
     do {
         var image = try Snapshot(storage)
         try image.capture(Instrument(handle).pointee)
-        var writer = SnapshotCodec(writing: buffer)
+        var writer = SnapshotCodec(writing: buffer, size: size)
         var crc: UInt32 = 0
         try writer.header(&crc)
         try image.transfer(&writer)
-        crc = SnapshotCodec.checksum(buffer)
-        writer = SnapshotCodec(writing: buffer)
+        crc = SnapshotCodec.checksum(buffer, size: size)
+        writer = SnapshotCodec(writing: buffer, size: size)
         try writer.header(&crc)
-        return SnapshotCodec.size
+        return size
     } catch { return 0 }
 }
 
 @_cdecl("neiro_synth_restore")
 public func restoreState(_ handle: OpaquePointer?, _ buffer: UnsafeRawPointer?, _ size: Int) -> Int32 {
-    guard let handle, let buffer, size == SnapshotCodec.size else { return 0 }
+    guard let handle, let buffer, size == SnapshotCodec.legacySize || size == SnapshotCodec.extendedSize else {
+        return 0
+    }
     let storage = Storage()
     defer { withExtendedLifetime(storage) {} }
     do {
-        var reader = SnapshotCodec(reading: buffer)
+        var reader = SnapshotCodec(reading: buffer, size: size)
         var crc: UInt32 = 0
         try reader.header(&crc)
-        guard crc == SnapshotCodec.checksum(buffer) else { return 0 }
+        guard crc == SnapshotCodec.checksum(buffer, size: size) else { return 0 }
         var image = try Snapshot(storage)
         try image.transfer(&reader)
         let synth = Instrument(handle)
