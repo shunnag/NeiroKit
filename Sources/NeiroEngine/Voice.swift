@@ -25,8 +25,21 @@ struct Voice {
     var filter = Filter()
     var vibrato = LFO(), lfo = LFO()
 
+    // SF2 2.04 generator 26. A modulation attack is convex in
+    // cents/centibels. Interpolate the complement of the precomputed
+    // attenuation curve. The amplitude envelope stays linear in gain.
+    @inline(__always)
+    private func modulationValue(_ linear: Float) -> Float {
+        if modulation.stage != .attack || (pitchEnv == 0 && filterEnv == 0) { return linear }
+        let x = linear.clamped(0, 1) * 127
+        let i = min(Int(x), 126)
+        return (1 - attenuation[i]).plusProduct(attenuation[i] - attenuation[i+1], x - Float(i))
+    }
+
     mutating func off() {
         volume.finish()
+        // Release starts at the current modulation, even mid-attack.
+        modulation.level = modulationValue(modulation.level)
         modulation.finish()
     }
 
@@ -246,11 +259,12 @@ struct Voice {
         (Double(region!.pointee.sampleRate) / rate) * exp2(pitch.clamped(-24_000, 24_000) / 1200)
     }
 
-    mutating func control(_ rate: Double, _ env: Float, audible: Bool) {
+    mutating func control(_ rate: Double, _ level: Float, audible: Bool) {
         if steady && !dirtied {
             if audible && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
             return
         }
+        let env = modulationValue(level)
         let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0
         let mod = usesLFO ? lfo.value(age) : 0
         var pitch = cents + Double(pitchVibrato != 0 ? pitchVibrato * vibrato.value(age) : 0)
