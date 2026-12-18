@@ -98,6 +98,11 @@ extension Synth {
             voiceFilters.pointee.replace(index, eq)
         case (0x30...0x33, 13...91, 0x50, 2):
             voiceFilters.pointee.set(XGVoiceEQ.drum(high & 3, mid), 4, data[0])
+        case (0x30...0x33, 13...91, 0x60, 2):
+            guard (48...80).contains(data[0]), (48...80).contains(data[1]) else { return }
+            let kit = sharedDrums + (high & 3)
+            drumParameter(kit, mid, 0x60, data[0], refresh: false)
+            drumParameter(kit, mid, 0x61, data[1])
         case (0x30...0x33, 13...91, 0, 16):
             guard data[8] <= 1, data[9] <= 1, data[10] <= 1 else { return }
             for i in 0..<16 {

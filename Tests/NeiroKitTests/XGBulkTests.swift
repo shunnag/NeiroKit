@@ -152,7 +152,8 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
         ([8, 2, 0x74], [0, 0, 29, 56] + Array(repeating: 0, count: 8), [2, 3]),
         ([10, 2, 0x20], [112, 0], [0]),
         ([0x33, 91, 0x20], [112, 14, 0, 0, 6, 58] + Array(repeating: 0, count: 8), [0, 1, 4, 5]),
-        ([0x33, 91, 0x50], [89, 0], [0])
+        ([0x33, 91, 0x50], [89, 0], [0]),
+        ([0x31, 13, 0x60], [48, 80], [0, 1])
     ]
     for (address, data, offsets) in blocks {
         let before = try bulk.snapshot()
@@ -168,6 +169,9 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     bulk.send(dump([0x33, 91, 0x20], [81, 76, 0, 0, 41, 56] + Array(repeating: 0, count: 8)))
     bulk.send(dump([8, 2, 0x70], [0, 0, 110]))
     bulk.send(dump([0x31, 92, 0x50], [88, 0]))
+    bulk.send(dump([0x31, 13, 0x60], [65, 47]))
+    bulk.send(dump([0x31, 13, 0x60], [81, 64]))
+    bulk.send(dump([0x31, 13, 0x60], [80]))
     #expect(try bulk.snapshot() == finished)
 }
 

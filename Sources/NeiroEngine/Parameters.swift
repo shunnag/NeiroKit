@@ -93,6 +93,10 @@ extension Synth {
         case 14: key.decay = offset
         case 15: key.release = offset
         case 16: key.coarse = Int8(value - note)
+        case 0x60, 0x61:
+            guard (-16...16).contains(offset) else { return }
+            if id == 0x60 { key.velocityPitch = offset }
+            else { key.velocityCutoff = offset }
         default: return
         }
         kit.pointee.keys[note] = key

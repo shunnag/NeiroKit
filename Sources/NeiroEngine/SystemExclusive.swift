@@ -282,6 +282,10 @@ extension Synth {
             return
         }
         if (0x30...0x33).contains(high) && length == 1 && (13...91).contains(mid) {
+            if low == 0x60 || low == 0x61 {
+                drumParameter(sharedDrums + (high & 3), mid, low, value)
+                return
+            }
             let field = XGVoiceEQ.drumField(low)
             if field >= 0 { voiceFilters.pointee.set(XGVoiceEQ.drum(high & 3, mid), field, value) }
             return

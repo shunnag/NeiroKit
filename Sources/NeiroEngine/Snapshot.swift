@@ -128,6 +128,10 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 for i in 0..<32 { try codec.vl(&channels[i].vl) }
             }
+            if mask & SnapshotCodec.drumVelocity != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for setup in 0..<4 { try codec.drumVelocity(&shared[setup]) }
+            }
             try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)

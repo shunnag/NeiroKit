@@ -683,3 +683,25 @@ private func replaceChecksum(_ data: inout Data) {
     copy.send(Wire.xgOn)
     #expect(try copy.snapshot() == base)
 }
+
+@Test func snapshotValidatesDrumVelocityIndependentlyFromPartEQAndVL() throws {
+    let s = try makeStateSynth(.xg)
+    s.send(Wire.xg([8, 0, 0x71, 31]) + Wire.xg([8, 31, 0x73, 100]))
+    let base = try s.snapshot()
+    s.send(Wire.xg([0x30, 13, 0x60, 48]) + Wire.xg([0x33, 91, 0x61, 80]))
+    let saved = try s.snapshot()
+    try #require(saved.count == base.count + 4 * 79 * 2)
+    #expect(saved[base.count] == 240 && saved.last == 16)
+    let copy = try makeStateSynth(.xg)
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    for (offset, value): (Int, UInt8) in [(0, 17), (1, 239), (4 * 79 * 2 - 1, 127)] {
+        var invalid = saved
+        invalid[base.count + offset] = value
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == saved)
+    }
+    copy.send(Wire.xg([0x30, 13, 0x60, 64]) + Wire.xg([0, 0, 0x7d, 3]))
+    #expect(try copy.snapshot() == base)
+}

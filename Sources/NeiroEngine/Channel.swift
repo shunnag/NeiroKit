@@ -44,6 +44,7 @@ struct DrumKey {
     var group: UInt8 = 0
     var cutoff: Int8 = 0, resonance: Int8 = 0, attack: Int8 = 0, decay: Int8 = 0, release: Int8 = 0
     var noteOn = true, noteOff = true, single = true
+    var velocityPitch: Int8 = 0, velocityCutoff: Int8 = 0
 }
 
 struct DrumSetup {

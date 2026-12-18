@@ -28,8 +28,9 @@ struct SnapshotCodec {
     static let partEQ: UInt32 = 256
     static let drumEQ: UInt32 = 512
     static let vl: UInt32 = 1024
+    static let drumVelocity: UInt32 = 2048
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
-        gsControls | xgPitch | partEQ | drumEQ | vl
+        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
@@ -44,6 +45,15 @@ struct SnapshotCodec {
         for i in 0..<32 where channels[i].xgPitch != XGPitchEG() { mask |= xgPitch; break }
         for i in 0..<32 where filters[i] != XGVoiceEQ() { mask |= partEQ; break }
         for i in 0..<32 where channels[i].vl != VLEdits() { mask |= vl; break }
+        velocity: for i in 0..<4 {
+            for key in 13...91 {
+                let settings = kits[i].keys[key]
+                if settings.velocityPitch != 0 || settings.velocityCutoff != 0 {
+                    mask |= drumVelocity
+                    break velocity
+                }
+            }
+        }
         drum: for i in 0..<4 {
             for key in 13...91 where filters[XGVoiceEQ.drum(i, key)] != XGVoiceEQ() {
                 mask |= drumEQ
@@ -67,6 +77,7 @@ struct SnapshotCodec {
         if mask & partEQ != 0 { n += XGVoiceEQ.parts * XGVoiceEQ.fields }
         if mask & drumEQ != 0 { n += 4 * 79 * XGVoiceEQ.fields }
         if mask & vl != 0 { n += 32 * 2 }
+        if mask & drumVelocity != 0 { n += 4 * 79 * 2 }
         return n
     }
 
@@ -454,6 +465,13 @@ struct SnapshotCodec {
             let key = mask.trailingZeroBitCount
             try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
             mask &= mask &- 1
+        }
+    }
+
+    mutating func drumVelocity(_ drum: inout DrumSetup) throws {
+        for i in 13...91 {
+            try byte(&drum.keys[i].velocityPitch, -16, 16)
+            try byte(&drum.keys[i].velocityCutoff, -16, 16)
         }
     }
 

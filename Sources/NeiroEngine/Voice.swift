@@ -17,6 +17,7 @@ struct Voice {
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
     var vl = false
+    var drumVelocity: UInt8 = 0
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
     var position = 0.0, stride = 1.0, cents = 0.0
@@ -158,6 +159,11 @@ struct Voice {
         let tuning = percussion ? Float(Int(drumKey.coarse) * 100 + Int(drumKey.fine)) :
             ch.masterCents + Float(ch.shift * 100) + Float(ch.scale[pitchKey % 12])
         cents = Double(pitch).plusProduct(Double(ch.fine - 8192), 100 / 8192) + Double(tuning)
+        // A full sensitivity setting spans a semitone at maximum
+        // velocity. Preserve the same offset on pitch-only updates.
+        if drumKey.velocityPitch != 0 {
+            cents += Double(Int(drumVelocity) * Int(drumKey.velocityPitch)) * (100 / (127 * 16))
+        }
         if ch.detuneHz != 0 {
             let hz = 440 * exp2(Double(pitchKey - 69) / 12)
             cents = cents.plusProduct(1200, log2(max(0.01, 1 + Double(ch.detuneHz) / hz)))
@@ -211,6 +217,10 @@ struct Voice {
         gain *= amplitude
         g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(ch[.brightness] + Int(drumKey.cutoff)), 100)
         g[.filterQ] = g[.filterQ].plusProduct(Float(ch[.resonance] + Int(drumKey.resonance)), 2)
+        if drumKey.velocityCutoff != 0 {
+            // Map the MU100's signed depth to up to four octaves.
+            g[.filterCutoff] += Float(Int(drumVelocity) * Int(drumKey.velocityCutoff)) * (4800 / (127 * 16))
+        }
         if ch.cc[67] >= 64 { g[.filterCutoff] -= 1200 }
         g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(ch[.vibratoRate]), 25)
         func timeOffset(_ target: Generator, _ amount: Int, in g: inout Generators) {
@@ -280,6 +290,8 @@ struct Voice {
         pitchKey = (0...127).contains(forcedKey) ? forcedKey : sampleKey
         self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
         if let kit = ch.drum {
+            // Part velocity precedes an SF2 zone’s forced velocity.
+            drumVelocity = UInt8(velocity)
             drumPreset = ch.preset
             drumKey = kit.pointee.settings(ch, key, sampleMode)
         }
