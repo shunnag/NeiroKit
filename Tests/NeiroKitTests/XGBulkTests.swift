@@ -170,3 +170,14 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     bulk.send(dump([0x31, 92, 0x50], [88, 0]))
     #expect(try bulk.snapshot() == finished)
 }
+
+@Test func xgBulkRecognizesVLLowBendAndFilterEGWithTheTwoGains() throws {
+    let s = try synth(), ref = try synth()
+    let data: [UInt8] = [52, 88, 67, 72]
+    s.send(dump([8, 0, 0x70], data))
+    for i in data.indices { ref.send(Wire.xg([8, 0, 0x70 + UInt8(i), data[i]])) }
+    #expect(try s.snapshot() == ref.snapshot())
+    // A MU100 dump can have two zero filler bytes before the gains.
+    s.send(dump([8, 0, 0x70], [0, 0, 67, 72]))
+    #expect(try s.snapshot() == ref.snapshot())
+}

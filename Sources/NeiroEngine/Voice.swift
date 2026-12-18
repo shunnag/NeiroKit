@@ -16,6 +16,7 @@ struct Voice {
     var envelopeHeld = false
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
+    var vl = false
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
     var position = 0.0, stride = 1.0, cents = 0.0
@@ -103,6 +104,10 @@ struct Voice {
     @inline(__always)
     private func applying(_ route: Modulator.Route, to input: Float, _ mask: UInt16, _ ch: Channel) -> Float {
         if mask & (1 << route.rawValue) == 0 { return input }
+        if route == .bend && vl && ch.bend < 8192 && ch.vl.lower != 0 {
+            let amount = Float(8192 - ch.bend) / 8192
+            return input.plusProduct(amount, Float(Int(ch.vl.lower) - 64) * 100)
+        }
         let m = route.modulator
         let value: Float
         switch route {
@@ -224,6 +229,13 @@ struct Voice {
         pitchEnv = g[.modEnvPitch]
         volumeLFO = g[.modLFOVolume]
         filterEnv = g[.modEnvFilter]
+        if vl && ch.vl.depth != 64 {
+            // Let a positive envelope open up to the preset cutoff even
+            // when the SF2 filter starts at its 13,500-cent ceiling.
+            let depth = ch.vl.filterCents
+            g[.filterCutoff] -= max(0, depth)
+            filterEnv += depth
+        }
         filterLFO = g[.modLFOFilter]
         cutoff = g[.filterCutoff]
         q = g[.filterQ]
@@ -274,6 +286,7 @@ struct Voice {
         // A kit assignment can change while a sample is still sounding.
         // Use the original drum key even for remapped SF2 percussion.
         if ch.xgPart {
+            vl = ch.tone.source == .midi && ch.tone.request.kind == Kind.vl
             if !percussion { eqIndex = Int16(part) }
             else if ch.rhythm >= 2 { eqIndex = Int16(XGVoiceEQ.drum(ch.rhythm - 2, key)) }
         }

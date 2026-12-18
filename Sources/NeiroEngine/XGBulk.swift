@@ -68,6 +68,13 @@ extension Synth {
             for i in 0..<count { xgPart(mid, i + low, data[i], refresh: false) }
             update(mid)
         case (8, 0...31, 0x70, 4):
+            // MU100 reserves the first two bytes. Only a valid VL
+            // low bend value identifies a complete PLG100-VL block.
+            if (40...88).contains(data[0]) {
+                channels[mid].vl.lower = UInt8(data[0])
+                channels[mid].vl.depth = UInt8(data[1])
+                update(mid)
+            }
             var eq = voiceFilters.pointee.settings[mid]
             eq.low = UInt8(data[2])
             eq.high = UInt8(data[3])

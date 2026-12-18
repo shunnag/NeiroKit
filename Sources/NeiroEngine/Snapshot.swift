@@ -124,6 +124,10 @@ private struct Snapshot {
                     for key in 13...91 { try codec.voiceEQ(&filters[XGVoiceEQ.drum(setup, key)]) }
                 }
             }
+            if mask & SnapshotCodec.vl != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<32 { try codec.vl(&channels[i].vl) }
+            }
             try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters))
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)

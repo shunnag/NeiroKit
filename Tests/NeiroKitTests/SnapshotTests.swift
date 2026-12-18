@@ -661,3 +661,25 @@ private func replaceChecksum(_ data: inout Data) {
     s.send(Wire.xg([8, 31, 0x76, 12]))
     #expect(try s.snapshot() == clean)
 }
+
+@Test func snapshotValidatesVLControlsSentBeforeTheFirstProgramChange() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    s.send(Wire.xg([8, 0, 0x70, 52]) + Wire.xg([8, 31, 0x71, 127]))
+    let saved = try s.snapshot()
+    let p = base.count + 38 + 4
+    try #require(saved.count == p + 64)
+    #expect(saved[p - 3] == 4 && saved[p] == 52 && saved.last == 127)
+    let copy = try makeStateSynth(.gm)
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    for (i, bad): (Int, UInt8) in [(0, 39), (62, 89), (63, 128)] {
+        var invalid = saved
+        invalid[p + i] = bad
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == saved)
+    }
+    copy.send(Wire.xgOn)
+    #expect(try copy.snapshot() == base)
+}

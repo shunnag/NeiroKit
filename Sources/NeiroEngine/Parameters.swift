@@ -14,6 +14,7 @@ extension Synth {
                 if delta != 0 { ch.pointee.bendSemitones = min(127, max(0, ch.pointee.bendSemitones + delta)) }
                 else if cc == 6 { ch.pointee.bendSemitones = value }
                 else { ch.pointee.bendCents = min(value, 99) }
+                if ch.pointee.xgPart && cc != 38 { ch.pointee.vl.setUpper(ch.pointee.bendSemitones) }
             case 1:
                 let fine = ch.pointee.fine
                 if delta != 0 { ch.pointee.fine = min(16_383, max(0, fine + delta)) }
@@ -30,6 +31,11 @@ extension Synth {
         if cc != 6 { return }
         if mode(part) == Profile.xg {
             if msb == 1 {
+                if lsb == 34 {
+                    ch.pointee.vl.depth = UInt8(value)
+                    update(part)
+                    return
+                }
                 let field = XGVoiceEQ.nrpnField(lsb)
                 if field >= 0 {
                     if ch.pointee.drum == nil { voiceFilters.pointee.set(part, field, value) }

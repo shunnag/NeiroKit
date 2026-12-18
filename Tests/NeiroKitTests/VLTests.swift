@@ -96,3 +96,72 @@ import Testing
     s.send(Wire.xgOn)
     #expect(try s.snapshot().first == 1)
 }
+
+@Test func vlLowerBendMovesIndependentlyAndStaysWithTheSoundingVoice() throws {
+    let s = try Fixture.synth()
+    let note: [UInt8] = [0xb0, 91, 0, 0x90, 69, 108]
+    let lower = Wire.xg([8, 0, 0x70, 52])
+    let upper = Wire.xg([8, 0, 0x23, 71])
+    s.send(Wire.xgOn + lower + Wire.select(97, 112, 0) + upper + note)
+    #expect(s.selection()?.kind == .vl)
+    s.send([0xe0, 0, 0])
+    #expect(abs(frequency(s.render(frames: 4096)) - 220) < 1)
+    s.send([0xe0, 127, 127])
+    #expect(abs(frequency(s.render(frames: 4096)) - 659.26) < 1)
+    // Program changes affect future notes. Do not change the current
+    // key's model when it receives another bend.
+    s.send(Wire.select(0, 0, 0) + [0xe0, 0, 0])
+    #expect(abs(frequency(s.render(frames: 4096)) - 220) < 1)
+    s.send([0xb0, 120, 0] + note)
+    #expect(abs(frequency(s.render(frames: 4096)) - 293.66) < 1)
+    s.send([0xb0, 120, 0] + Wire.select(97, 112, 0) + note)
+    s.send(Wire.xg([8, 0, 0x23, 57]))
+    #expect(abs(frequency(s.render(frames: 4096)) - 880) < 1)
+    s.send([0xe0, 127, 127])
+    #expect(abs(frequency(s.render(frames: 4096)) - 293.66) < 1)
+}
+
+@Test func vlFilterDepthMatchesNRPNAndLeavesNormalXGVoicesAlone() throws {
+    let zone = Fixture.Zone(generators: [(26, -3200)] + Fixture.base + [(53, 0)])
+    let s = try Fixture.synth(Fixture.sf2(zones: [zone]))
+    func play(_ bank: UInt8, _ edit: [UInt8]) -> [Float] {
+        let address = Wire.select(bank, bank == 97 ? 112 : 0, 0)
+        s.send(Wire.xgOn + edit + address + [0xb0, 91, 0, 0x90, 93, 120])
+        return s.render(frames: 6144)
+    }
+    let depth = Wire.xg([8, 0, 0x71, 127])
+    let dry = play(97, [])
+    let positive = play(97, depth)
+    let negative = play(97, Wire.xg([8, 0, 0x71, 0]))
+    #expect(peak(Array(positive.prefix(192))) < 0.4 * peak(dry))
+    #expect(!positive.elementsEqual(dry))
+    #expect(!negative.elementsEqual(positive))
+    #expect(positive == play(97, [0xb0, 99, 1, 98, 34, 6, 127]))
+    #expect(dry == play(0, depth))
+    #expect(dry == play(0, []))
+    // Both snapshots should follow a SysEx, which clears running status.
+    s.send(Wire.xg([8, 0, 0x70, 62]))
+    let saved = try s.snapshot()
+    s.send(Wire.xg([8, 0, 0x70, 39]) + Wire.xg([8, 0, 0x70, 89]))
+    #expect(try s.snapshot() == saved)
+}
+
+@Test func vlUneditedLowerBendUsesTheWholeRPNRangeInBothDirections() throws {
+    let s = try Fixture.synth()
+    let range: [UInt8] = [0xb0, 101, 0, 100, 0, 6, 12, 38, 25]
+    let note: [UInt8] = [0xb0, 91, 0, 0x90, 69, 100]
+    let vl = Wire.select(97, 112, 0)
+    func play(_ program: [UInt8], _ pitch: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + program + range + note + pitch)
+        return s.render(frames: 8192)
+    }
+    for bend: [UInt8] in [[0xe0, 0, 0], [0xe0, 0, 32], [0xe0, 127, 127]] {
+        #expect(play(vl, bend) == play(Wire.select(0, 0, 0), bend))
+    }
+    s.send(Wire.xgOn + range + Wire.xg([8, 0, 0x70, 62]) + vl)
+    let state = try s.snapshot()
+    s.send(Wire.xgOn)
+    try s.restore(state)
+    s.send(note + [0xe0, 0, 0])
+    #expect(abs(frequency(s.render(frames: 8192)) - 391.995) < 1)
+}

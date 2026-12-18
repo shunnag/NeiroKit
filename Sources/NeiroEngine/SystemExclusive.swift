@@ -322,7 +322,10 @@ extension Synth {
         case 0x13: ch.pointee.cc[91] = value
         case 0x14: ch.pointee.cc[94] = value
         case 0x15...0x1c: ch.pointee.modify[low - 0x15] = Int8(value - 64)
-        case 0x23: if (40...88).contains(value) { ch.pointee.bendSemitones = value - 64 }
+        case 0x23:
+            guard (40...88).contains(value) else { return }
+            ch.pointee.bendSemitones = value - 64
+            ch.pointee.vl.setUpper(value - 64)
         case 0x1d...0x22, 0x24...0x28, 0x4d...0x66:
             ch.pointee.xgControls.set(XGControls.index(low), value)
         case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
@@ -332,6 +335,10 @@ extension Synth {
         case 0x69...0x6c: ch.pointee.xgPitch.data[low - 0x69] = UInt8(value); return
         case 0x6d: ch.pointee.lowVelocity = value; return
         case 0x6e: ch.pointee.highVelocity = value; return
+        case 0x70:
+            guard (40...88).contains(value) else { return }
+            ch.pointee.vl.lower = UInt8(value)
+        case 0x71: ch.pointee.vl.depth = UInt8(value)
         case 0x72, 0x73: voiceFilters.pointee.set(mid, low - 0x72, value); return
         case 0x76, 0x77: voiceFilters.pointee.set(mid, low - 0x74, value); return
         default: return
