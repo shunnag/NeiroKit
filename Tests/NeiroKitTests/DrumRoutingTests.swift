@@ -310,3 +310,39 @@ private func shortDrums(_ destination: Fixture.Patch? = nil) throws -> SoundFont
     _ = s.render(frames: 2048)
     #expect(s.activeVoices == 0)
 }
+
+@Test func drumRouterUsesNamedAuxiliaryPatchesForAbsentGSKeys() throws {
+    let finger = SoundFontAddress(bank: 24, program: 115)
+    let beep = SoundFontAddress(bank: 11, program: 124)
+    let ethnic = SoundFontAddress(bank: 128, program: 49)
+    let patches = [Wire.patch(24, 115, "024:115 Finger Snaps"), Wire.patch(11, 124, "MC-500 Beep"),
+                   gsKit(49, "Ethnic", first: 25)]
+    let font = try kitFont(patches)
+    let midi = try MIDIFile(events: [
+        .init(time: 0, bytes: Wire.xgOn),
+        .init(time: 0, bytes: [0x99, 19, 80]),
+        .init(time: 0.01, bytes: [0x99, 23, 100])
+    ], duration: 0.05)
+    let needed = try font.requiredPresets(for: midi)
+    #expect(needed.contains(finger))
+    #expect(needed.contains(beep))
+    #expect(!needed.contains(ethnic))
+    for source in [font, try font.preparing(for: midi)] {
+        let s = try Synthesizer(soundFont: source, configuration: .init(profile: .xg))
+        #expect(s.noteTarget(key: 19, velocity: 99, channel: 9)?.preset == finger)
+        for n: UInt8 in [23, 24] {
+            #expect(s.noteTarget(key: n, velocity: 96, channel: 9)?.preset == beep)
+        }
+        for n: UInt8 in [0, 12, 85, 86, 87, 90, 91, 127] {
+            #expect(s.noteTarget(key: n, velocity: 88, channel: 9) == nil)
+        }
+    }
+    let ext = try kitFont(patches, first: 22)
+    let native = try Synthesizer(soundFont: ext, configuration: .init(profile: .xg))
+    #expect(native.noteTarget(key: 19, velocity: 88, channel: 9)?.preset == kit)
+    let other = try kitFont([Wire.patch(24, 115, "Clav"), Wire.patch(11, 124, "Noise"), patches[2]])
+    let s = try Synthesizer(soundFont: other, configuration: .init(profile: .xg))
+    #expect(s.noteTarget(key: 19, velocity: 90, channel: 9)?.preset == ethnic)
+    #expect(s.noteTarget(key: 19, velocity: 90, channel: 9)?.key == 25)
+    #expect(s.noteTarget(key: 23, velocity: 90, channel: 9) == nil)
+}

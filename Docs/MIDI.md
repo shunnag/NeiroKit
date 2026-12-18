@@ -90,7 +90,7 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 
 `64 / 0 / PC` の専用音色が見つからないときは、[41種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。Scratch Split（PC 68）は `7:124` の Scratch 2 を優先し、元の音源にないときは `4:124` の Scratch でも代用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
 
-XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=4) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
+XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=171) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=5) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
 
 GS に同じ効果音が単鍵で収録されていない場合、MSB 64 に対応する単体音色も探します。たとえばキット 2 の 60（Burst）では PC 88 の音色、または GS `9:125` の Burst Noise を使えます。GS キットの 72 は銃声なので代替には使いません。選択結果の `selection()` はキットを指し、`noteTarget(key:velocity:)` は個々の音色と発音する鍵を返します。
 
@@ -99,13 +99,14 @@ XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC に
 | XG のキー | GS 配列の SF2 を使う場合の例 |
 | --- | --- |
 | 13・14 | スルドの 86・87 |
-| 19 | フィンガースナップの 26。収録されていなければ無音 |
+| 19 | フィンガースナップの 26、[単体の音色](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) `24:115`、[Ethnic キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)の 25 の順 |
+| 23・24 | シーケンサーのクリック。22・23、SFX キットの 21・22、[単体の MC-500 Beep](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=163) `11:124` の順 |
 | 25〜28 | Brush キットの 38・39・40。電子ドラムの 28 は Reverse Cymbal を優先 |
 | 29 | スネアロールの 25。なければスネアを押鍵中に繰り返す |
 | 33・34 | キックの 35 とリムの 37 |
 | Symphony キットの 41〜53 | ティンパニ列を避け、ジャズまたは標準キットのタムやシンバルを使用 |
 
-代替ロールは初回の音をそのまま使い、35、30、36、31 ms の間隔で強弱を付けて繰り返します。発音数はレイヤーごとに 1 のままです。Note Off を受けない設定なら単発にし、演奏中に設定を変えた場合も次の打音を止めます。音量変更や消音は曲の元のキーで行います。
+この代替では XG の鍵を 13〜84 に限定し、対応する音が音源内になければ発音しません。代替ロールは初回の音をそのまま使い、35、30、36、31 ms の間隔で強弱を付けて繰り返します。発音数はレイヤーごとに 1 のままです。Note Off を受けない設定なら単発にし、演奏中に設定を変えた場合も次の打音を止めます。音量変更や消音は曲の元のキーで行います。
 
 `selection` はパートの選択、`noteTarget` は発音する個別の鍵とプリセットを示します。`SoundFont.hasRegion` は SF2 の生の鍵域を調べます。ファイルの演奏に必要な音色を先読みするときは、[曲ごとの準備](Live.md)を使うと代替キットも含まれます。手動の割り当て、SF2 の直接選択、XG 専用キットにはこの読み替えを使いません。
 

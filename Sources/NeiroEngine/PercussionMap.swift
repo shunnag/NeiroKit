@@ -115,8 +115,41 @@ extension PercussionMap {
 // A hidden kit is used only when present in the current bank. Scanning
 // the file records every such destination for independent preparation.
 extension ToneMap {
+    // Inspect alternate GS percussion sources at configuration time.
+    // Limit the Ethnic kit to its documented, single-zone snap.
+    static func ethnicSnap(_ bank: Bank) -> Tone? {
+        guard let p = bank.find(128, 49) else { return nil }
+        let label = p.pointee.normalizedLabel
+        guard label == "ethnic" || label == "ethnickit" || label == "ethnicset" else { return nil }
+        return p.pointee.regions.contains { $0.lowKey == 25 && $0.highKey == 25 && $0.highVelocity > 0 } ? p : nil
+    }
+
+    func xgAuxiliary(_ key: Int, _ sampleKey: inout Int) -> Tone? {
+        if let standard, standard.pointee.gsDrumKeys & (1 << sampleKey) != 0 { return standard }
+        if key == 19 {
+            if let fingerSnap {
+                sampleKey = fingerSnap.pointee.percussionKey
+                return fingerSnap
+            }
+            sampleKey = 25
+            return ethnicSnap
+        }
+        if bank.layout.gsKitKeys & (1 << (sampleKey - 1)) != 0, let kit = bank.find(128, 56) {
+            sampleKey -= 1
+            return kit
+        }
+        if let beep {
+            sampleKey = beep.pointee.percussionKey
+            return beep
+        }
+        return nil
+    }
+
     func xgDrum(_ selected: Tone, _ sampleKey: inout Int) -> Tone? {
         let key = sampleKey, pc = selected.pointee.program
+        // The GS high keys carry castanets and surdos. On an XG
+        // standard kit those are lower notes, not extra keys at 85–87.
+        guard (13...84).contains(key) else { return nil }
         let brush = (40...42).contains(pc)
         let electronic = pc == 24 || pc == 25
         var kit: Tone? = selected
@@ -164,6 +197,7 @@ extension ToneMap {
         default: break
         }
         if let kit, kit.pointee.gsDrumKeys & (1 << sampleKey) != 0 { return kit }
+        if key == 19 || key == 23 || key == 24 { return xgAuxiliary(key, &sampleKey) }
         // Some electronic kits leave holes for the common percussion.
         if (35...84).contains(key), let standard, standard.pointee.gsDrumKeys & (1 << key) != 0 {
             sampleKey = key

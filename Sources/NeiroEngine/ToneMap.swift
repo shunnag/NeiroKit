@@ -125,7 +125,7 @@ struct ToneMap {
     let bank: Bank
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
-    let standard, jazz, brushes, reverse: Tone?
+    let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
     init(_ bank: Bank) {
@@ -137,12 +137,15 @@ struct ToneMap {
         standard = drum(0)
         jazz = drum(32)
         brushes = drum(40)
-        if let p = bank.find(0, 119), p.pointee.normalizedLabel == "reversecymbal",
-           !p.pointee.regions.isEmpty {
-            reverse = p
-        } else {
-            reverse = nil
+        func individual(_ b: Int, _ p: Int, _ label: String) -> Tone? {
+            guard let tone = bank.find(b, p), tone.pointee.normalizedLabel == label,
+                  !tone.pointee.regions.isEmpty else { return nil }
+            return tone
         }
+        reverse = individual(0, 119, "reversecymbal")
+        fingerSnap = individual(24, 115, "fingersnaps")
+        beep = individual(11, 124, "mc500beep")
+        ethnicSnap = Self.ethnicSnap(bank)
         for i in bank.presets.indices {
             let preset = bank.presets[i]
             if preset.bank >= 128 || (preset.bank != 0 && preset.label.effect) { continue }
