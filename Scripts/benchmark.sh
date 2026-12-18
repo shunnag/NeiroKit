@@ -9,7 +9,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare]
-       Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare-timing]
+       Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
@@ -18,20 +18,20 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare]
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 --suite runs the offline audio cases with one engine build per version.
-Its saturation tests use only the current engine.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
 --reset times one or eight new notes immediately following a panic, GM On,
 GS Reset (SC-55 and SC-88Pro) or XG On (XG and XGlite) in the same callback.
+The xg-edited cases also change all four drum setups before each reset.
 --saturation times eight new notes after sending 64 held or released notes
 to one or more XG and SC-55 parts. --compare-timing repeats the workloads
 on 0.12.0. Which parts retain their voices can change the PCM hashes.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
---compare checks PCM against the local Git tag 0.12.0, including effects.
+--compare checks PCM against the local Git tag 0.13.0, including effects.
 With --live-cpu or --xg-cpu, --compare-timing checks the workload and every
 onset against 0.10.0. It shows both PCM hashes, allowing differences such as
 the SF2 modulation envelope correction in 0.11.0.
@@ -78,7 +78,7 @@ done
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $trialCount == yes && $device == no && $attack == no && $reset == no && $saturation == no && $suite == no ||
       $suite == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ) ||
-      $saturation == yes && ( $suite == yes || $attack == yes || $reset == yes || $compare == yes || $duration == yes ||
+      $saturation == yes && ( $suite == yes || $attack == yes || $reset == yes || $duration == yes ||
                               $live == yes || $gs == yes || $sweep == yes ) ||
       $attack == yes && $reset == yes ||
       ( $attack == yes || $reset == yes ) && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
@@ -105,8 +105,10 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.12.0
-    if [[ $timing == yes && $saturation == no ]]; then tag=0.10.0; fi
+    tag=0.13.0
+    if [[ $timing == yes ]]; then
+        if [[ $saturation == yes ]]; then tag=0.12.0; else tag=0.10.0; fi
+    fi
     git archive "refs/tags/$tag" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
@@ -130,20 +132,20 @@ run_swift() {
     xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
         "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
     echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
-    if [[ $saturation == yes ]]; then
-        "$work/$name" "$bank" "$frames" "$workload" --saturation | tee "$work/$name.csv"
-        cut -d, -f1-6 "$work/$name.csv" > "$work/$name.hashes"
+    local fields=1-6,13
+    if [[ $timing == yes ]]; then fields=1-6; fi
+    if [[ $saturation == no && $reset == no ]]; then
+        "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
     else
-        if [[ $reset == yes ]]; then
-            "$work/$name" "$bank" "$frames" "$workload" --reset | tee "$work/$name.csv"
-        else
-            "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
-        fi
-        if [[ $suite == yes && $benchmark == Attacks ]]; then
-            "$work/$name" "$bank" "$frames" "$workload" --reset | tee -a "$work/$name.csv"
-        fi
-        cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
+        : > "$work/$name.csv"
     fi
+    if [[ $reset == yes || ( $suite == yes && $benchmark == Attacks ) ]]; then
+        "$work/$name" "$bank" "$frames" "$workload" --reset | tee -a "$work/$name.csv"
+    fi
+    if [[ $saturation == yes || ( $suite == yes && $benchmark == Attacks ) ]]; then
+        "$work/$name" "$bank" "$frames" "$workload" --saturation | tee -a "$work/$name.csv"
+    fi
+    cut -d, -f"$fields" "$work/$name.csv" > "$work/$name.hashes"
 }
 swift_case() {
     if [[ $compare == yes ]]; then run_swift "v$tag" "$@" "${baseline[@]}"; fi
@@ -151,10 +153,6 @@ swift_case() {
     if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/current.hashes"; fi
 }
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
-if [[ $suite == yes ]]; then
-    echo "# current, XG and SC-55 voice limits"
-    "$work/current" "$bank" "$frames" "$notes" --saturation
-fi
 if [[ $gs == yes || $suite == yes ]]; then swift_case GS "$seconds"; fi
 if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes ]]; then exit 0; fi
 # Compile C++ drivers with Clang and link the Swift runtime with swiftc.

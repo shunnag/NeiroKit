@@ -46,6 +46,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         neiro_live_render_planar(live, left, right, frames, 0)
     }
 
+    let edited = prefix == "xg-edited-"
     let count = load.keys
     let first = 69 - count / 2
     let budget = Double(frames) * 1e6 / Double(rate)
@@ -66,6 +67,22 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         if reset != nil {
             // Give each reset playing voices and both system sends. Any
             // leaked audio from this chord would also corrupt the onset.
+            if edited {
+                // Edit two keys on each of the four XG kits outside the
+                // measured block. Include the receive and EQ settings.
+                for setup: UInt8 in 0x30...0x33 {
+                    for key: UInt8 in [32, 69] {
+                        for field: UInt8 in [2, 9, 0x20, 0x21, 0x50] {
+                            let n: UInt8 = field == 9 ? 1 : 69
+                            let data: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, setup, key, field, n, 0xf7]
+                            let ok = data.withUnsafeBufferPointer {
+                                neiro_live_send_sysex(live, 0, $0.baseAddress, $0.count, 0)
+                            }
+                            check(ok != 0, "Drum edit rejected")
+                        }
+                    }
+                }
+            }
             send(0xb0, 91, 112)
             send(0xb0, 93, 105)
             for key: UInt8 in 44...51 { send(0x90, key, 103) }
@@ -156,7 +173,8 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
             let xg: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7]
             profiles = [(NEIRO_AUTO, "panic-", []), (NEIRO_GM, "gm-", gm),
                         (NEIRO_SC55, "sc55-", gs), (NEIRO_SC88_PRO, "pro-", gs),
-                        (NEIRO_XG, "xg-", xg), (NEIRO_XG_LITE, "lite-", xg)]
+                        (NEIRO_XG, "xg-", xg), (NEIRO_XG_LITE, "lite-", xg),
+                        (NEIRO_XG, "xg-edited-", xg)]
             loads = [.single, .chord]
         } else if saturation {
             profiles = [(NEIRO_XG, "xg-", nil), (NEIRO_SC55, "sc55-", nil)]

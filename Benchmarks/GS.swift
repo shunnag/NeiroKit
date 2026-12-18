@@ -95,6 +95,13 @@ private func measure(_ live: OpaquePointer, _ program: Int, _ line: Timeline, ra
     }
     func reset() {
         neiro_live_panic(live)
+        // Pin the system returns before comparing insertions. A bank
+        // can send to chorus even when CC93 is zero.
+        dt1([0x40, 1, 0x3b, 8])
+        dt1([0x40, 1, 0x3c, 80])
+        dt1([0x40, 1, 0x3d, 3])
+        dt1([0x40, 1, 0x3e, 19])
+        dt1([0x40, 1, 0x59, 80])
         dt1([0x40, 0x41, 0x22, 1])
         dt1([0x40, 3, 0, UInt8(program >> 8), UInt8(program & 127)])
         dt1([0x40, 3, 0x1b, 2])
