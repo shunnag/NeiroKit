@@ -47,7 +47,7 @@ struct XGTalking {
         }
         speed = p[2]
         target = next
-        amount = exp2(Double(p[3]) * (6.0 / 127))
+        amount = exp2(Double(p[3]) * (6.0 / 127)) - 1
         volume = Double(p[4]) / 64
         decay = curves.peakDecay
     }

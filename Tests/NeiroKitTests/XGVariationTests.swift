@@ -85,3 +85,20 @@ private let note: [UInt8] = [0xb0, 91, 0, 93, 0, 10, 0, 0x90, 69, 124]
     #expect(fast.suffix(900).elementsEqual(target.suffix(900)))
     #expect(!slow.suffix(900).elementsEqual(target.suffix(900)))
 }
+
+@Test func xgRotorDriveSetsMotionDepthAndAutoPanDistanceNeedsCircularMotion() throws {
+    let s = try Fixture.synth()
+    func play(_ settings: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + settings + note)
+        return s.render(frames: 3400)
+    }
+    let still = fx(0x56) + param(2, 0) + param(3, 0)
+    let dry = play(still)
+    #expect(play(still + param(1, 100) + param(12, 60)).elementsEqual(dry))
+    #expect(stride(from: 0, to: dry.count, by: 2).allSatisfy { dry[$0] == dry[$0 + 1] })
+    for direction in 0...5 {
+        let pan = fx(0x47) + param(4, direction)
+        let equal = play(pan + param(3, 0)).elementsEqual(play(pan + param(3, 127)))
+        #expect(equal == (direction != 3 && direction != 4))
+    }
+}

@@ -167,10 +167,9 @@ struct XGMotion {
         case 0x56:
             // Two radii (roughly 19 and 15 cm), counter-rotating at
             // the selected speed. Aim the mics at the same two azimuths.
-            base = SIMD2(0.00055, 0.00044) * rate
+            base = SIMD2(0.00055 * depth, 0.00044 * amount) * rate
             offset = Phase.offset(p[12] * 3)
             lPan = SIMD2(min(1, Double(127 - p[4]) / 63), min(1, Double(p[4] - 1) / 63))
-            rPan = SIMD2(depth, amount) * 5
         case 0x45:
             width = 0.00085 * rate * depth
         case 0x46:
@@ -286,7 +285,7 @@ struct XGMotion {
     }
 
     // First-order complementary crossover. The shelves and independent
-    // drive stages follow the split, as in the MU100 diagram on p. 15.
+    // motion depths follow the split (MU100 p. 15 and MU100B, Japanese, p. 104).
     mutating func split(_ x: SIMD2<Double>, _ k: Double) -> SIMD2<Double> {
         let sample = (x.x + x.y) * 0.5
         let v = (sample - s1.x) * k
@@ -296,8 +295,7 @@ struct XGMotion {
     }
 
     mutating func rotor(_ pair: SIMD2<Double>) -> SIMD2<Double> {
-        let drive = pair * rPan
-        let level = pair * lPan / SIMD2(sqrt(1 + drive.x * drive.x), sqrt(1 + drive.y * drive.y))
+        let level = pair * lPan
         push(level)
         let turn = phase.pair(offset)
         let across = SIMD2(phase.sine(1 << 62), phase.sine((1 << 62) &- offset))
@@ -305,7 +303,7 @@ struct XGMotion {
         let horn = SIMD2(tap(base.y * (1 - across.x), 1), tap(base.y * (1 - across.y), 1))
         move(level != .zero, 2 * base.x)
         advance(1)
-        return bass * (1 + 0.28 * turn) + horn * (1 + 0.6 * across)
+        return bass * (1 + (0.42 * depth) * turn) + horn * (1 + (0.8 * amount) * across)
     }
 
     private mutating func vibrato(_ pair: SIMD2<Double>, _ l: Double, _ r: Double) -> SIMD2<Double> {
@@ -390,7 +388,7 @@ struct XGMotion {
             default: v = wave
             }
             let pan = v * depth
-            let distance = 1 - (1 - (shape == 3 || shape == 4 ? wave : front)) * 0.35 * amount
+            let distance = shape == 3 || shape == 4 ? 1 - (1 - wave) * 0.35 * amount : 1
             return mono * SIMD2(sqrt(1 - pan), sqrt(1 + pan)) * distance
         case 0x48: return phaser(x, wave, other)
         default: return wah(pair, wave)
