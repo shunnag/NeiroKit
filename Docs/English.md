@@ -223,6 +223,7 @@ Use `neiro_synth_advance` to skip audio. To set a mix level, start with a full-s
 - SMF formats 0 and 1, tempo changes, PPQ and SMPTE timing, split SysEx events and up to two MIDI ports per file (FF 21).
 - Two independent 16-channel input streams, 32 parts, running status, percussion, pitch bend, RPN, NRPN, pressure, modulation, portamento, volume, expression, pan, sustain and sostenuto.
 - GM1, selected GS and XG messages, receive switches, master and part parameters, shared drum setups, per-key edits, GS two-band part EQ and XG five-band master EQ, GS delay, SC-88Pro Gate Reverb and XG Variation types 05–08 in system and insertion modes. Instrument aliases and effects are approximations. See the [MIDI support table](MIDI.md) for limitations and the device manuals used for testing.
+- XG Native Bulk Dump input in XG mode. The engine checks the device, block address, byte count and checksum. It applies supported fields of the system, reverb, chorus, Variation, multi EQ, two multi part blocks and drum key data. See the [Yamaha MU100 data format](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=36). XGlite ignores these messages. There is no outbound dump service.
 - Uncompressed SF2 with 16-bit or 24-bit samples, layered zones, loops, envelopes, LFOs, filters, common modulators, exclusive classes, 32-tap resampling, chorus and reverb. The default limit is 64 sample voices for live instruments and 256 for ordinary synths, configurable up to 1,024. Layers use separate voices.
 - SF3, DLS and SMF format 2 are unsupported.
 

@@ -91,7 +91,8 @@ public struct MIDIMapping: Equatable, Codable, Sendable {
 
 public struct MIDIConfiguration: Equatable, Codable, Sendable {
     public var profile: MIDIProfile
-    /// Zero through fifteen, corresponding to SysEx device bytes 10h through 1Fh.
+    /// Zero through fifteen. Device bytes are 10h...1Fh for GS DT1 and XG
+    /// parameter changes, 00h...0Fh for XG bulk dumps.
     public var deviceNumber: UInt8
     public var mappings: [MIDIMapping]
 

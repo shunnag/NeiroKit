@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import NeiroKit
+import Testing
+
+private func synth(_ profile: MIDIProfile = .xg, device: UInt8 = 0) throws -> Synthesizer {
+    try Synthesizer(soundFont: Wire.combined(), configuration: .init(profile: profile, deviceNumber: device))
+}
+
+private func dump(_ address: [UInt8], _ data: [UInt8], device: UInt8 = 0) -> [UInt8] {
+    let body = [UInt8(data.count >> 7), UInt8(data.count & 127)] + address + data
+    let sum = body.reduce(0) { $0 + Int($1) }
+    return [0xf0, 0x43, device, 0x4c] + body + [UInt8((128 - sum % 128) % 128), 0xf7]
+}
+
+private let multiPart: [UInt8] = [
+    2, 0, 0, 1, 17, 1, 1, 0, 70, 7, 11, 89, 68, 69, 55, 9, 119, 111, 29, 31, 37,
+    61, 65, 62, 63, 65, 60, 59, 66, 64, 64, 64, 10, 0, 0, 68, 64, 64, 0, 0, 0
+]
+private let equalizer: [UInt8] = [2, 67, 12, 7, 1, 63, 28, 7, 0, 68, 34, 6, 0, 59, 46, 7, 0, 70, 52, 7, 0]
+private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73, 63, 60]
+
+@Test func xgBulkSystemUsesTheBulkDeviceNumberAndWaitsForEOX() throws {
+    let s = try synth(device: 2)
+    let mute: [UInt8] = [0xf0, 0x43, 2, 0x4c, 0, 7, 0, 0, 0, 0, 4, 0, 0, 0, 0, 64, 0x35, 0xf7]
+    #expect(mute == dump([0, 0, 0], [0, 4, 0, 0, 0, 0, 64], device: 2))
+    s.send([0x90, 69, 127])
+    s.send(Array(mute.dropLast()), port: .b)
+    #expect(peak(s.render(frames: 512)) > 0)
+    s.send(0xf7, port: .b)
+    #expect(peak(s.render(frames: 512)) == 0)
+}
+
+@Test func xgBulkAgreesWithIndividualEditsForEightBlockTypes() throws {
+    let bulk = try synth(), reference = try synth()
+    var second = [UInt8](repeating: 64, count: 0x3f)
+    for i in 0...16 { second[i] = i == 2 ? 0 : 1 }
+    second[0x41 - 0x30] = 70
+    second[0x67 - 0x30] = 1
+    second[0x68 - 0x30] = 33
+    second[0x6d - 0x30] = 12
+    second[0x6e - 0x30] = 126
+    let variation: [UInt8] = [7, 0, 1, 4, 0, 96, 2, 3, 0, 98, 0, 7, 3, 32, 3, 0, 0, 65, 0, 0, 0, 63,
+                              70, 60, 22, 30, 1, 127, 64, 64, 64, 64, 64]
+    let blocks: [([UInt8], [UInt8], [Int])] = [
+        ([0, 0, 0], [0, 4, 2, 0, 118, 13, 66], [4]),
+        ([2, 1, 0], [2, 0, 28, 6, 10, 5, 0, 0, 0, 0, 0, 0, 88, 27], [2]),
+        ([2, 1, 32], [66, 0, 20, 12, 46, 0, 0, 0, 0, 0, 0, 0, 71, 40, 32], [2]),
+        ([2, 1, 64], variation, Array(repeating: 2, count: 11)),
+        ([2, 64, 0], equalizer, []),
+        ([8, 0, 0], multiPart, Array(repeating: 1, count: 9) + [2]),
+        ([8, 0, 48], second, []),
+        ([0x30, 69, 0], drum, [])
+    ]
+    for (address, data, widths) in blocks {
+        let before = try bulk.snapshot()
+        bulk.send(dump(address, data))
+        if address == [8, 0, 0] { reference.send(Wire.xg([8, 0, 7, data[7]])) }
+        var i = 0, field = 0
+        while i < data.count {
+            let width = field < widths.count ? widths[field] : 1
+            if address != [8, 0, 0] || i != 7 {
+                let current = [address[0], address[1], address[2] + UInt8(i)]
+                reference.send(Wire.xg(current + data[i..<(i + width)]))
+            }
+            i += width
+            field += 1
+        }
+        let after = try bulk.snapshot()
+        #expect(before != after, "Unchanged block \(address)")
+        #expect(try after.elementsEqual(reference.snapshot()), "Different settings at \(address)")
+    }
+    for s in [bulk, reference] {
+        s.send([0x91, 60, 106, 63, 99, 0xc1, 2], port: .b)
+        s.send([0x99, 69, 110])
+    }
+    let expected = reference.render(frames: 4000)
+    #expect(peak(expected) > 0)
+    #expect(bulk.render(frames: 4000).elementsEqual(expected))
+}
+
+@Test func xgBulkRejectsIncompleteForeignAndMalformedBlocksWithoutPartialEdits() throws {
+    let s = try synth()
+    let original = try s.snapshot()
+    var badSum = dump([2, 64, 0], equalizer)
+    badSum[10] ^= 1
+    var wrongCount = dump([8, 0, 0], multiPart)
+    wrongCount[5] -= 1
+    wrongCount[9] += 1 // checksum still balances
+    var badPart = multiPart
+    badPart[0x23] = 127
+    var badDrum = drum
+    badDrum[10] = 9
+    var badEQ = equalizer
+    badEQ[20] = 2
+    for message in [badSum, wrongCount, dump([8, 0, 0], badPart), dump([0x31, 60, 0], badDrum),
+                    dump([2, 64, 0], badEQ), dump([2, 64, 1], equalizer), dump([2, 64, 0], equalizer, device: 1),
+                    dump([0, 0, 0], [0, 4, 0, 0, 0, 0, 127]), dump([0, 0, 0], [0, 4, 0, 0, 0, 0]),
+                    dump([8, 32, 0], multiPart), dump([0, 0, 0x7e], [0])] {
+        s.send(message)
+        #expect(try original.elementsEqual(s.snapshot()))
+    }
+    for profile in [MIDIProfile.xgLite, .xgLiteExtended, .gm, .sc88Pro, .automatic] {
+        let other = try synth(profile)
+        let before = try other.snapshot()
+        other.send(dump([0, 0, 0], [0, 4, 0, 0, 0, 0, 64]))
+        #expect(try before.elementsEqual(other.snapshot()))
+    }
+}

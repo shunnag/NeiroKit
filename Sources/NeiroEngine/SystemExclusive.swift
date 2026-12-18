@@ -78,6 +78,10 @@ extension Synth {
             tune(port)
             return
         }
+        if s[0] == 0x43 && s[1] == device && s[2] == 0x4c {
+            if !dual && profile == Profile.xg { xgBulk(port, s) }
+            return
+        }
         if s[1] != id { return }
         if s[0] == 0x41 && (s[2] == 0x42 || s[2] == 0x16) && s[3] == 0x12 &&
             n >= 9 && n <= (s[2] == 0x42 ? 136 : 264) {
@@ -255,7 +259,7 @@ extension Synth {
             return
         }
         if high == 2 && mid == 1 {
-            let pair = low == 0 || low == 0x20 || low == 0x40 || ((0x42...0x54).contains(low) && low & 1 == 0)
+            let pair = xgEffectPair(low)
             if length == (pair ? 2 : 1) { modules[0].effects.xgParameter(low, pair ? value * 128 + data[1] : value) }
             return
         }
@@ -264,40 +268,46 @@ extension Synth {
             return
         }
         if high != 8 || mid >= 32 { return }
-        let ch = channels + mid
-        if low == 9 && length == 2 {
-            let n = data.nibbles
-            if n < 0 { return }
-            ch.pointee.detuneHz = Float(n - 128) * 0.1
+        if low == 9 {
+            if length != 2 || data.nibbles < 0 { return }
+            channels[mid].detuneHz = Float(data.nibbles - 128) * 0.1
+            update(mid)
         } else if length == 1 {
-            switch low {
-            case 1: ch.pointee.cc[0] = value; return
-            case 2: ch.pointee.cc[32] = value; return
-            case 3: return choose(mid, value)
-            case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
-            case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
-            case 6: if let a = Assignment(rawValue: value) { ch.pointee.assignment = a }; return
-            case 7: return setRhythm(mid, value)
-            case 8: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
-            case 0x0b: ch.pointee.cc[7] = value
-            case 0x0c: ch.pointee.velocityDepth = value; return
-            case 0x0d: ch.pointee.velocityOffset = value; return
-            case 0x0e: ch.pointee.setPan(value)
-            case 0x0f: ch.pointee.lowKey = value; return
-            case 0x10: ch.pointee.highKey = value; return
-            case 0x11: ch.pointee.dry = value
-            case 0x12: ch.pointee.cc[93] = value
-            case 0x13: ch.pointee.cc[91] = value
-            case 0x14: ch.pointee.cc[94] = value
-            case 0x15...0x1c: ch.pointee.modify[low - 0x15] = Int8(value - 64)
-            case 0x23: if (40...88).contains(value) { ch.pointee.bendSemitones = value - 64 }
-            case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
-            case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
-            case 0x6d: ch.pointee.lowVelocity = value; return
-            case 0x6e: ch.pointee.highVelocity = value; return
-            default: return
-            }
-        } else { return }
-        update(mid)
+            xgPart(mid, low, value, refresh: true)
+        }
+    }
+
+    func xgPart(_ mid: Int, _ low: Int, _ value: Int, refresh: Bool) {
+        let ch = channels + mid
+        switch low {
+        case 1: ch.pointee.cc[0] = value; return
+        case 2: ch.pointee.cc[32] = value; return
+        case 3: return choose(mid, value)
+        case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
+        case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
+        case 6: if let a = Assignment(rawValue: value) { ch.pointee.assignment = a }; return
+        case 7: return setRhythm(mid, value)
+        case 8: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
+        case 0x0b: ch.pointee.cc[7] = value
+        case 0x0c: ch.pointee.velocityDepth = value; return
+        case 0x0d: ch.pointee.velocityOffset = value; return
+        case 0x0e: ch.pointee.setPan(value)
+        case 0x0f: ch.pointee.lowKey = value; return
+        case 0x10: ch.pointee.highKey = value; return
+        case 0x11: ch.pointee.dry = value
+        case 0x12: ch.pointee.cc[93] = value
+        case 0x13: ch.pointee.cc[91] = value
+        case 0x14: ch.pointee.cc[94] = value
+        case 0x15...0x1c: ch.pointee.modify[low - 0x15] = Int8(value - 64)
+        case 0x23: if (40...88).contains(value) { ch.pointee.bendSemitones = value - 64 }
+        case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
+        case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
+        case 0x67: if value <= 1 { ch.pointee.cc[65] = value * 127 }; return
+        case 0x68: ch.pointee.cc[5] = value; return
+        case 0x6d: ch.pointee.lowVelocity = value; return
+        case 0x6e: ch.pointee.highVelocity = value; return
+        default: return
+        }
+        if refresh { update(mid) }
     }
 }

@@ -122,7 +122,7 @@ swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg --map 
 
 `resolve` は起動直後のチャンネルに CC0、CC32、PC を送り、要求と実際の選択結果を表示します。`--channel` は 1〜16、既定は `mt32` が 2、ほかは 1 です。直前の演奏に依存する選択を調べるには、同じシンセへ連続して MIDI を送ります。`probe`、`play`、`render` でも設定を使えます。`--profile` は JSON の初期モードだけを上書きします。
 
-- `profile` の既定は `automatic`。`deviceNumber` は 0〜15 で、SysEx の機器 ID `10`〜`1F` に対応します。初期値は 0 です。
+- `profile` の既定は `automatic`。`deviceNumber` は 0〜15 で、GS の DT1 と XG のパラメーター変更では機器 ID `10`〜`1F`、XG の一括転送では `00`〜`0F` に対応します。初期値は 0 です。
 - `mappings` 内の各規則は有効な `map`、`kind`、`variation`、`program` の組に一致します。`automatic` は初期化前の自動モード用で、全モードを対象にする指定ではありません。
 - `kind` の既定は `melodic`。`variation` の既定は 0、GS は CC0、XG 通常音色・効果音・VL 音色は CC32 です。GM、MT-32、各キットは 0 固定です。`program` と `variation` の範囲は 0〜127 です。
 - `target` は SF2 の `bank` と `program` を持つオブジェクトです。明示的な `null` で無音を選べます。重複、範囲外、存在しない宛先、65,536 件を超える規則は拒否します。失敗しても再生中のシンセの設定やノートは変わりません。
@@ -205,6 +205,20 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
 
+### XG の一括転送
+
+XG モードで [XG Native Bulk Dump](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=36) を受信します。`F0 43 0n 4C` の後に、データ長 2 バイト、アドレス 3 バイト、データ、チェックサム、`F7` が続きます。データ長からチェックサムまでの和の下位 7 ビットが 0 で、開始位置と長さが一致するブロックだけを処理します。1 通ごとに、次の表のうち個別のパラメーター変更にも対応している設定を反映します。
+
+| [MU100 のアドレス](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=39)（16 進） | データ長（バイト、10 進） | 対象 |
+| --- | ---: | --- |
+| `00 00 00` | 7 | 調律、音量、減衰、移調 |
+| `02 01 00`、`02 01 20`、`02 01 40` | 14、15、33 | リバーブ、コーラス、Variation |
+| `02 40 00` | 21 | 5バンド EQ |
+| `08 nn 00`、`08 nn 30` | 41、63 | パート 1〜32 の音色、入力、調律、受信スイッチなど |
+| `3n rr 00` | 16 | DrumS1〜4 のキー 13〜91 |
+
+XGlite には適用しません。機種固有の波形や物理モデル用データの取り込み、ダンプの送信、要求への応答は行いません。
+
 ### イコライザー
 
 - GS の `40 02 00`〜`03` は低域周波数、低域ゲイン、高域周波数、高域ゲインの順です。200／400 Hz と 3／6 kHz のシェルフを ±12 dB で設定できます。パートの直接音は `40 4x 20`、挿入エフェクトの出力は `40 03 1F` で個別に切り替えます。初期値はオンです。初代 SC-55 と Mode 2 では使えません。[SC-88Pro の信号経路](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=47)
@@ -227,7 +241,7 @@ SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_O
 
 XG Variation はタイプ MSB `05`（Delay L,C,R）、`06`（Delay L,R）、`07`（Echo）、`08`（Cross Delay）で LSB `00` を扱います。System 接続では CC94、リターン、パン、リバーブ／コーラスへの送りを使用します。Insertion 接続では指定した 1 パートの直接音に対して Dry/Wet を適用します。初期状態は Insertion で対象パートは未指定です。未知のタイプはバイパスします。[XG のタイプ番号](https://dk.yamaha.com/files/download/other_assets/2/318072/MU50E2.pdf#page=24) と [MU80 のパラメーター](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=3) を参照しました。
 
-**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。すべての GS／XG 機種、SysEx 一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、独立した XG Insertion Effect ブロック、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
+**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、独立した XG Insertion Effect ブロック、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
 
 ### 実装時の参照資料
 

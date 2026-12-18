@@ -44,7 +44,7 @@ extension Synth {
     }
 
     // IDs 0..15 are the XG drum offsets. GS DT1 and NRPN share this path.
-    func drumParameter(_ kit: Kit, _ note: Int, _ id: Int, _ value: Int) {
+    func drumParameter(_ kit: Kit, _ note: Int, _ id: Int, _ value: Int, refresh: Bool = true) {
         var key = kit.pointee.keys[note]
         let offset = Int8(value - 64)
         switch id {
@@ -68,6 +68,7 @@ extension Synth {
         default: return
         }
         kit.pointee.keys[note] = key
+        if !refresh { return }
         let slots = voices.slots
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].key == note && slots[i].percussion {
             let ch = channels[slots[i].channel]

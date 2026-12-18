@@ -157,7 +157,8 @@ void neiro_synth_free(NeiroSynth *synth);
 void neiro_synth_reset(NeiroSynth *synth);
 /* Prepare before streaming. Copies all rules, validates their destinations,
  * then resets. Returns 0 without modifying the synth on failure. Device
- * number 0..15 corresponds to Roland/Yamaha device byte 10h..1Fh.
+ * number 0..15 corresponds to device bytes 10h..1Fh for GS DT1 and XG
+ * parameter changes, 00h..0Fh for XG bulk dumps.
  * Resets keep the chosen profile, device number, rules and host gain. */
 int neiro_synth_configure(NeiroSynth *synth, unsigned profile, unsigned device,
                           const NeiroMappingRule *rules, size_t count);
