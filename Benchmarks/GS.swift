@@ -37,12 +37,20 @@ private struct Event {
     let status, a, b: UInt8
 }
 
+private enum Mixer: String, CaseIterable {
+    case held, pan, sends, combined, spread
+    var keys: Int { self == .combined ? 8 : 32 }
+}
+
 private struct Timeline {
     let events: [Event]
     let blocks: [(time: UInt64, end: Int)]
     let microsecondsPerTick: Double
 
-    init(rate: Int, frames: Int, seconds: Int) {
+    let mixer: Mixer?
+
+    init(rate: Int, frames: Int, seconds: Int, mixer: Mixer? = nil) {
+        self.mixer = mixer
         var base = mach_timebase_info_data_t()
         check(mach_timebase_info(&base) == KERN_SUCCESS, "Clock conversion unavailable")
         let scale = Double(base.numer) / Double(base.denom)
@@ -55,22 +63,46 @@ private struct Timeline {
         func add(_ frame: Int, _ status: UInt8, _ a: UInt8, _ b: UInt8) {
             if frame < total { queue.append(Event(time: tick(frame), status: status, a: a, b: b)) }
         }
-        for start in stride(from: 0, to: total, by: beat) {
-            let n = start / beat
-            add(start, 0xb0, 64, n % 3 == 2 ? 0 : 127)
-            for i in 0..<8 {
-                let key = UInt8(43 + n % 8 + 4 * i)
-                add(start, 0x90, key, 115)
-                add(start + beat * 4 / 5, 0x80, key, 0)
+        if let mixer {
+            // Repeat a playable chord. Compare simultaneous messages and
+            // the same controls at different sample offsets. The small
+            // chord at 200 Hz represents a lighter automation stream.
+            for start in stride(from: 0, to: total, by: rate) {
+                for i in 0..<mixer.keys {
+                    let key = UInt8(42 + i)
+                    add(start, 0x90, key, 115)
+                    add(start + 9 * rate / 10, 0x80, key, 0)
+                }
             }
-        }
-        for t in stride(from: 0, to: total, by: rate / 200) {
-            let i = t / (rate / 200)
-            add(t, 0xe0, UInt8(i % 128), UInt8(60 + i % 8))
-            // Use the breath controller to isolate the insertion from
-            // profile-specific changes to the modulation wheel depth.
-            add(t, 0xb0, 2, UInt8(i % 80))
-            add(t + 9, 0xb0, 11, UInt8(64 + i % 64))
+            let step = rate / (mixer == .combined ? 200 : 1000)
+            for t in stride(from: 0, to: total, by: step) where mixer != .held {
+                let n = t / step
+                let offset = mixer == .spread ? step / 4 : 0
+                if mixer != .sends { add(t, 0xb0, 10, UInt8(n % 128)) }
+                if mixer != .pan {
+                    add(t + offset, 0xb0, 91, UInt8(127 - n % 128))
+                    add(t + 2 * offset, 0xb0, 93, UInt8(n % 80))
+                    add(t + 3 * offset, 0xb0, 94, UInt8(n % 64))
+                }
+            }
+        } else {
+            for start in stride(from: 0, to: total, by: beat) {
+                let n = start / beat
+                add(start, 0xb0, 64, n % 3 == 2 ? 0 : 127)
+                for i in 0..<8 {
+                    let key = UInt8(43 + n % 8 + 4 * i)
+                    add(start, 0x90, key, 115)
+                    add(start + beat * 4 / 5, 0x80, key, 0)
+                }
+            }
+            for t in stride(from: 0, to: total, by: rate / 200) {
+                let i = t / (rate / 200)
+                add(t, 0xe0, UInt8(i % 128), UInt8(60 + i % 8))
+                // Use the breath controller to isolate the insertion from
+                // profile-specific changes to the modulation wheel depth.
+                add(t, 0xb0, 2, UInt8(i % 80))
+                add(t + 9, 0xb0, 11, UInt8(64 + i % 64))
+            }
         }
         queue.sort { $0.time < $1.time }
         events = queue
@@ -151,15 +183,17 @@ private func measure(_ live: OpaquePointer, _ program: Int, _ line: Timeline, ra
     times.sort()
     let late = times.count { $0 > budget }
     func cost(_ p: Double) -> Double { times[Int(ceil(p * Double(count))) - 1] }
-    print(String(format: "%d,%d,gs-%04x,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%016llx",
-                 rate, frames, program, count, index, onset, cpu, 100 * cpu / budget,
+    let label = line.mixer.map { "mix-" + $0.rawValue } ?? String(format: "gs-%04x", program)
+    print(String(format: "%d,%d,%@,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%016llx",
+                 rate, frames, label, count, index, onset, cpu, 100 * cpu / budget,
                  cost(0.5), cost(0.99), cost(1), late, hash))
 }
 
 @main private struct GS {
     static func main() {
         let args = CommandLine.arguments
-        guard args.count == 4, let frames = Int(args[2]), (1...4096).contains(frames),
+        let mixing = args.count == 5 && args[4] == "--mixer"
+        guard args.count == 4 || mixing, let frames = Int(args[2]), (1...4096).contains(frames),
               let seconds = Int(args[3]), (1...60).contains(seconds) else { exit(2) }
         let source = neiro_bank_open_ex(args[1], NEIRO_BANK_MAPPED.rawValue, nil)
         check(source != nil, "Cannot open SF2")
@@ -182,8 +216,15 @@ private func measure(_ live: OpaquePointer, _ program: Int, _ line: Timeline, ra
                 return
             }
             defer { neiro_live_free(live) }
-            let line = Timeline(rate: rate, frames: frames, seconds: seconds)
-            for kind in groups.joined() { measure(live, kind, line, rate: rate, frames: frames) }
+            if mixing {
+                for kind in Mixer.allCases {
+                    let line = Timeline(rate: rate, frames: frames, seconds: seconds, mixer: kind)
+                    measure(live, 0, line, rate: rate, frames: frames)
+                }
+            } else {
+                let line = Timeline(rate: rate, frames: frames, seconds: seconds)
+                for kind in groups.joined() { measure(live, kind, line, rate: rate, frames: frames) }
+            }
         }
     }
 }

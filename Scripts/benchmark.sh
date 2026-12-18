@@ -5,18 +5,20 @@ set -euo pipefail
 
 usage() {
     cat <<'HELP'
-Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare] [--all-presets]
+Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing] [--all-presets]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
-       Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare]
+       Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
-       Scripts/benchmark.sh --gs-cpu [--bank FILE] [--frames N] [--seconds N] [--compare]
+       Scripts/benchmark.sh (--gs-cpu | --mixer-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--built-in [--quantum 64|128]]
-       Scripts/benchmark.sh --suite [--bank FILE] [--frames N] [--seconds N] [--notes N] [--compare] [--all-presets]
+       Scripts/benchmark.sh --suite [--bank FILE] [--frames N] [--seconds N] [--notes N] [--compare | --compare-timing] [--all-presets]
        Scripts/benchmark.sh --metal
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
+Add --against COMMIT to either comparison to build a trusted local revision
+instead of the default tag. Use a hexadecimal commit ID (7 to 40 digits).
 --suite runs the offline audio cases with one engine build per version.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
@@ -26,15 +28,16 @@ and without older voices. --notes is the number of trials (default 500).
 GS Reset (SC-55 and SC-88Pro) or XG On (XG and XGlite) in the same callback.
 The xg-edited cases also change all four drum setups before each reset.
 --saturation times eight new notes after sending 64 held or released notes
-to one or more XG and SC-55 parts. --compare-timing repeats the workloads
-on 0.12.0. Which parts retain their voices can change the PCM hashes.
+to one or more XG and SC-55 parts.
+--mixer-cpu moves CC10 and the GS effect sends on 8 and 32 held keys.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
---compare checks PCM against the local Git tag 0.13.0, including effects.
-With --live-cpu or --xg-cpu, --compare-timing checks the workload and every
-onset against 0.10.0. It shows both PCM hashes, allowing differences such as
-the SF2 modulation envelope correction in 0.11.0.
+--compare requires identical PCM with the local Git tag 0.14.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.14.0
+and counts changed PCM hashes. Changes in SF2 response can also move an
+amplitude threshold. Any onset difference fails this check. Mapped and
+prepared output must still match on the current build.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --trim skips eligible SF2 default delays. --compare-trim measures both policies.
@@ -46,7 +49,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
+against='' offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -60,6 +63,10 @@ while (($#)); do
         --live-cpu) offline=yes; live=yes ;;
         --xg-cpu) offline=yes; live=yes; xg=yes ;;
         --gs-cpu) offline=yes; gs=yes ;;
+        --mixer-cpu) offline=yes; mixer=yes ;;
+        --against)
+            [[ -z $against && ${2:-} =~ ^[0-9a-fA-F]{7,40}$ ]] || { usage >&2; exit 2; }
+            against=$2; shift ;;
         --compare) offline=yes; compare=yes ;;
         --compare-timing) offline=yes; timing=yes ;;
         --all-presets) offline=yes; sweep=yes ;;
@@ -75,6 +82,8 @@ while (($#)); do
     esac
     shift
 done
+if [[ $mixer == yes && $gs == yes ]]; then usage >&2; exit 2; fi
+if [[ $mixer == yes ]]; then gs=yes; fi
 if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $trialCount == yes && $device == no && $attack == no && $reset == no && $saturation == no && $suite == no ||
       $suite == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ) ||
@@ -83,7 +92,8 @@ if [[ $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $attack == yes && $reset == yes ||
       ( $attack == yes || $reset == yes ) && ( $live == yes || $sweep == yes || $gs == yes || $duration == yes ) ||
       $live == yes && $sweep == yes ||
-      $timing == yes && ( ( $live != yes && $saturation != yes ) || $compare == yes ) ||
+      -n $against && $timing == no && $compare == no ||
+      $timing == yes && $compare == yes ||
       $gs == yes && ( $live == yes || $sweep == yes ) ||
       -n $quantum && ( $builtin != yes || ! $quantum =~ ^(64|128)$ ) ]]; then
     usage >&2
@@ -105,11 +115,14 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.13.0
-    if [[ $timing == yes ]]; then
-        if [[ $saturation == yes ]]; then tag=0.12.0; else tag=0.10.0; fi
+    tag=0.14.0
+    revision=refs/tags/$tag
+    if [[ -n $against ]]; then
+        revision=$(git rev-parse --verify "$against^{commit}")
+        tag=${revision:0:12}
+        echo "# Reference commit $revision"
     fi
-    git archive "refs/tags/$tag" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
+    git archive "$revision" Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh | tar -x -C "$work"
 fi
 if [[ -z $bank ]]; then
     swift build -c release --product neiro >&2
@@ -126,6 +139,24 @@ if [[ $compare == yes ]]; then
 fi
 Scripts/compile-engine.sh "$work/Engine.o"
 current=(-ISources/NeiroCore/include "$work/Engine.o")
+# Keep the full hashes for comparisons between two current builds, including
+# mapped vs prepared and the combined all-preset output. Only strip the final
+# hash field when timing different versions with intentional sound changes.
+compare_versions() {
+    local a="$work/$1.hashes" b="$work/$2.hashes"
+    if [[ $timing == no ]]; then
+        diff -u "$a" "$b"
+        return
+    fi
+    local file
+    for file in "$a" "$b"; do
+        sed -E 's/(,|combined PCM hash )[0-9a-f]{16}$/\1-/' "$file" > "$file.events"
+    done
+    diff -u "$a.events" "$b.events" || return 1
+    awk 'NR==FNR {before[FNR]=$0;next} before[FNR]!=$0 {changed++}
+         END {printf "# Matched workloads, %d PCM hashes differ (%s vs %s)\n", changed, a, b}' \
+        a="$1" b="$2" "$a" "$b"
+}
 run_swift() {
     local name=$1 benchmark=$2 workload=$3
     shift 3
@@ -133,11 +164,13 @@ run_swift() {
         "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
     echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
     local fields=1-6,13
-    if [[ $timing == yes ]]; then fields=1-6; fi
-    if [[ $saturation == no && $reset == no ]]; then
+    if [[ $saturation == no && $reset == no && $mixer == no ]]; then
         "$work/$name" "$bank" "$frames" "$workload" | tee "$work/$name.csv"
     else
         : > "$work/$name.csv"
+    fi
+    if [[ $mixer == yes || ( $suite == yes && $benchmark == GS ) ]]; then
+        "$work/$name" "$bank" "$frames" "$workload" --mixer | tee -a "$work/$name.csv"
     fi
     if [[ $reset == yes || ( $suite == yes && $benchmark == Attacks ) ]]; then
         "$work/$name" "$bank" "$frames" "$workload" --reset | tee -a "$work/$name.csv"
@@ -150,7 +183,7 @@ run_swift() {
 swift_case() {
     if [[ $compare == yes ]]; then run_swift "v$tag" "$@" "${baseline[@]}"; fi
     run_swift current "$@" "${current[@]}"
-    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/current.hashes"; fi
+    if [[ $compare == yes ]]; then compare_versions "v$tag" current; fi
 }
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
 if [[ $gs == yes || $suite == yes ]]; then swift_case GS "$seconds"; fi
@@ -175,7 +208,6 @@ if [[ $live == yes || $suite == yes ]]; then
         shift
         link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
         echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
-        if [[ $timing == yes ]]; then fields=1-6; fi
         if [[ $xg == no ]]; then
             "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
         fi
@@ -186,7 +218,7 @@ if [[ $live == yes || $suite == yes ]]; then
     }
     if [[ $compare == yes ]]; then run_live "v$tag" "${baseline[@]}"; fi
     run_live instrument "${current[@]}"
-    if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/instrument.hashes"; fi
+    if [[ $compare == yes ]]; then compare_versions "v$tag" instrument; fi
     if [[ $suite == no ]]; then exit 0; fi
 fi
 if [[ $device == yes ]]; then
@@ -221,7 +253,7 @@ fi
 run_render mapped "${current[@]}"
 run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
 diff -u "$work/mapped.hashes" "$work/prepared.hashes"
-if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/mapped.hashes"; fi
+if [[ $compare == yes ]]; then compare_versions "v$tag" mapped; fi
 run_controllers() {
     local name=$1
     shift
@@ -235,5 +267,5 @@ if [[ $compare == yes ]]; then
 fi
 run_controllers controllers "${current[@]}"
 if [[ $compare == yes ]]; then
-    diff -u "$work/controllers-v$tag.hashes" "$work/controllers.hashes"
+    compare_versions "controllers-v$tag" controllers
 fi
