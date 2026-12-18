@@ -88,6 +88,8 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 
 通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。通常のドラムパートになっているチャンネル 10 は CC0 と CC32 を受け付けません。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
 
+`64 / 0 / PC` の専用音色が見つからないときは、[40種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。`sfxKit` のノート単位の変換は行いません。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
+
 VL 音色は [PLG100-VL のバンク選択](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10) と [代替音の指定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=34) に合わせます。XG・XGlite とも、手動規則、SF2 のバンク `CC0 × 128 + CC32` を順に検索します。CC0 が 97 の場合のみ、次にバンク 0 の同じ PC を試します。該当音色がなければ無音です。規則の `kind` は `vl`、`variation` は CC32 です。81 と 97 は同じ手動規則を使います。パートの移調や音量は代替後も有効です。物理モデル合成や VL 専用の音色編集には対応していません。
 
 併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら MU80 の音色表も参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。
@@ -201,7 +203,7 @@ SwiftPM では `<NeiroCore.h>`、XCFramework では `<NeiroKit/NeiroCore.h>` を
 | GS | System Mode Set、GS Reset、DT1 の機器 ID・サイズ・チェックサム、マップ選択、入力の変更、受信スイッチ、音量・パン・移調・スケール調律、リズムマップ 1／2、ドラムパラメーター |
 | XG | XG System On、システムとマルチパートの主要な設定、受信スイッチ、鍵域・ベロシティ範囲、CC71〜74、DrumS1〜4 のパラメーターと初期化 |
 | イコライザー | GS のパート選択式2バンド EQ、XG のマスター5バンド EQ |
-| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、SC-88Pro Gate Reverb、[XG の 5 ブロック](#xg-のエフェクト) |
+| エフェクト | CC91 リバーブ、CC93 コーラス、GS の CC94 ディレイ（Mode 2 と初代 SC-55 は除く）、[SC-88Pro の挿入 64 種類](#gs-の挿入エフェクト)、[XG の 5 ブロック](#xg-のエフェクト) |
 
 XG の初期ドラムは [MU80 の Multi モード](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=64) に合わせ、A10 を DrumS1、B10 を DrumS3 とします。同じセットアップを選ぶパートでキーごとの設定を共有します。通常の DRUM モードではドラム NRPN を適用しません。
 
@@ -227,19 +229,53 @@ XGlite には適用しません。機種固有の波形や物理モデル用デ�
 - XG の `02 40 00` は5種類のプリセットです。タイプを変更すると5バンドすべてを再設定します。`01`・`05`・`09`・`0D`・`11` が各ゲイン、続く2バイトが周波数と Q、`04`・`14` は両端のシェルフとピーキングの切り替えです。値は各アドレスに1バイトずつ指定します。エフェクトを含む出力全体に適用します。[MU80 のパラメーター表](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=15) と [プリセットの周波数](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=97) を参照しています。Flat 以外の既定ゲインは NeiroKit の近似値です。
 - フィルターは [双一次変換](https://www.w3.org/TR/audio-eq-cookbook/) によるステレオの2次セクションで、サンプルレートに応じて係数を決めます。ゲインがすべて 0 dB のときはフィルターを通しません。
 
-### 挿入エフェクトと Variation
+### GS の挿入エフェクト
 
-SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=70) は、指定した複数のパートをまとめて処理します。自動設定または SC-88Pro で、次の GS DT1 を送ります。表中のアドレスと値は16進です。モード変更時には以前のエフェクトの残響を消去します。
+`automatic` または `sc88Pro` で SC-88Pro の64種類を選べます。1台分の処理を複数パートで共有します。次の表は GS DT1 のアドレスと値で、すべて16進です。[機器の信号経路](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=47) と [受信アドレス表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=198) を参照してください。
 
 | アドレス | データと効果 |
 | --- | --- |
-| `40 4x 22` | `01` で対象に追加、`00` で解除。x が 0 のときはパート 10 |
-| `40 03 00` | `01 56` で Gate Reverb の初期値を設定。`00 00` や未実装の種類はバイパス |
-| `40 03 03`〜`05` | 通常・逆向き・右から左・左から右の4種類、プリディレイ、ゲート時間 |
-| `40 03 12`〜`14`、`16` | 原音と残響の比率、低域・高域の増減、出力レベル |
-| `40 03 17`〜`19` | リバーブ、コーラス、ディレイへの送り。対象パートの個別の送りを置き換えます |
+| `40 4x 22` | `01` で対象パートに追加、`00` で解除。x が 0 のときはパート 10 |
+| `40 03 00` | タイプを2バイトで指定し、そのタイプのパラメーターと処理履歴を初期化。`00 00` や未定義のタイプはバイパス |
+| `40 03 03`〜`16` | タイプごとのパラメーターを1バイトずつ設定。`16` は出力レベル |
+| `40 03 17`〜`19` | リバーブ、コーラス、ディレイへの送り。対象パートの個別の送りを置き換える |
+| `40 03 1B`、`1D` | 制御元 1、2。`00` はオフ、`01`〜`5F` は CC1〜95、`60` はチャンネルプレッシャー、`61` はピッチベンド |
+| `40 03 1C`、`1E` | 制御の深さ。`40` が中立。対象はタイプごとに決まる |
+| `40 03 1F` | 出力の EQ を `01` でオン、`00` でオフ |
 
-内部では32本の反射音と2つのシェルビングフィルターで近似します。Mode 2 ではグループ A でのみ使用でき、ディレイへは送りません。パラメーター番号と時間の換算は Roland の [エフェクト一覧](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=180)、[換算表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=184)、[アドレス表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=198) に従います。
+パートの割り当て、送り、制御元と深さ、EQ スイッチはタイプ変更をまたいで保持します。Mode 2 ではグループ A のみで使え、ディレイへの送りと EQ は使えません。モノラル入力のタイプでは、各パートの左右の位置を取り除いてから合成します。Lo-Fi 2 はノイズを設定してパートを割り当てると、ノートがない間も音が出ます。
+
+| タイプ | 件数 | 主な処理 |
+| --- | ---: | --- |
+| `01 00`〜`01 03`、`01 10`〜`01 11` | 6 | EQ、スペクトラム、エンハンサー、母音、歪み |
+| `01 20`〜`01 26`、`01 30`〜`01 31` | 9 | フェイザー、ワウ、ロータリー、フランジャー、トレモロ、パン、コンプレッサー、リミッター |
+| `01 40`〜`01 44` | 5 | コーラス、Space D |
+| `01 50`〜`01 57` | 8 | ディレイ、リバーブ、Gate Reverb |
+| `01 60`〜`01 61`、`01 70`〜`01 73` | 6 | ピッチシフター、立体定位、Lo-Fi |
+| `02 00`〜`02 0B`、`03 00` | 13 | 直列の複合エフェクト、Rotary Multi |
+| `04 00`〜`04 06`、`05 00` | 8 | ギター、ベース、エレクトリックピアノ、鍵盤用の複合エフェクト |
+| `11 00`〜`11 08` | 9 | 左右独立の並列エフェクト |
+
+[パラメーター一覧](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=178)、[時間などの換算表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=184)、[コントローラーの説明](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=95) をもとにしています。`60` と `61` は説明の並びから上記のように解釈しました。Rotary Multi は [本文の `03 00`](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=79) と [一覧の `02 0C`](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=182) の両方を受け付けます。件数には1回だけ含めています。
+
+音響処理は独自の近似です。たとえば `01 56` の Gate Reverb には32本の反射音を、立体定位には左右の時間差やレベル差を使います。機種特有の歪み、スピーカーの指向性、定位、ノイズ成分、初期値や操作の効き方は実機と異なります。[全タイプのテスト](../Tests/NeiroKitTests/GSProgramsTests.swift) では出力、レベル 0 での消音、設定の保存・復元、バッファを分けたときの波形を検査しています。
+
+#### Swift でパート 1 にロータリーをかける
+
+```swift
+let synth = try Synthesizer(soundFont: font, configuration: .init(profile: .sc88Pro))
+func gs(_ addressAndData: [UInt8]) {
+    let checksum = (0 &- addressAndData.reduce(0, &+)) & 0x7F
+    synth.send([0xF0, 0x41, 0x10, 0x42, 0x12] + addressAndData + [checksum, 0xF7])
+}
+gs([0x40, 0x41, 0x22, 1])
+gs([0x40, 0x03, 0, 0x01, 0x22])
+gs([0x40, 0x03, 0x1B, 1])       // CC1 で速度を制御
+gs([0x40, 0x03, 0x1C, 0x7F])
+synth.send([0xC0, 16, 0xB0, 1, 127, 0x90, 60, 100])
+let pcm = synth.render(frames: 48_000)
+synth.send([0x80, 60, 0])
+```
 
 ### XG のエフェクト
 
@@ -260,6 +296,12 @@ SC-88Pro の [Gate Reverb](https://static.roland.com/assets/media/pdf/SC-88PRO_O
 - 演奏中の操作はモジュレーション、ベンド、チャンネルプレッシャー、AC1、AC2 の順で深さを設定します。Variation は `02 01 5C`〜`60`、挿入は `03 nn 0D`〜`11` です。初期値 `40` は効果なしです。操作対象はタイプごとに異なります。
 - パート単位では上の 5 入力とポリフォニックキープレッシャーを、音程、カットオフ、振幅、音程・フィルター・音量の LFO 深さに割り当てられます。`08 nn 1D`〜`28` と `08 nn 4D`〜`66` を使います。AC1 と AC2 の既定は CC16 と CC17 です。XG 初期状態ではチャンネルプレッシャーによるビブラートはオフです。音源のモジュレーターによる制御は独立して働きます。
 
+#### GS と XG のピッチ変換
+
+GS の `01 60`、`01 61`、Keyboard Multi の `05 00`、XG Variation の [Pitch Change](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=18) は、過去の入力を異なる速度で読み出します。2つの読み出し位置を切り替えるときは、[波形の類似度を使う手法](https://audiolabs-erlangen.de/media/pages/resources/MIR/PCD_AudioLabs/3ad3c07ecd-1723702917/2016_DriedgerMueller_TSMOverview_AppliedSciences_ePrint.pdf#page=7) を参考に、重なりの大きい位置を SIMD で探して音の打ち消しを抑えます。
+
+単独で使うときは、新しく鳴ったボイスの立ち上がりを分け、先に鳴っていた音の位相合わせによる遅れを抑えます。先読みはしません。設定したプリディレイや SF2 のアタック時間は残ります。XG の挿入と直列につないだ場合や Ensemble Detune では、この立ち上がりの分離を行いません。打楽器や複雑な和音では音色が変わることがあります。[ピッチとタイミングのテスト](../Tests/NeiroKitTests/PitchShifterTests.swift) も参照してください。
+
 #### Swift でオルガンに回転効果をかける
 
 ```swift
@@ -278,7 +320,7 @@ synth.send([0x80, 60, 0])
 
 エフェクト名、パラメーターと範囲は [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=10)、[日本語の用語解説](https://jp.yamaha.com/files/download/other_assets/1/316751/MU100BJ.pdf#page=104)、初期値は [XG 1.35 の表](https://data.yamaha.com/files/download/other_assets/7/321747/efctparamdeflt.pdf) も参照しました。残響の反射経路、変調波形、アンプ、歪み、フィルター、制御の深さは独自の近似です。Talking Modulator の共鳴帯域には[日本語母音の計測例](https://www.nict.go.jp/publication/journal/16/083-084/Journal_Vol16_No083-084_pp077-093.pdf#page=9)を参考にしました。
 
-**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、Gate Reverb 以外の GS 挿入エフェクト、XG のマイク入力用ハーモニー、MU100 以降の機種で追加された一部のエフェクト、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
+**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、SC-8850 で追加された GS 挿入エフェクト、XG のマイク入力用ハーモニー、MU100 以降の機種で追加された一部のエフェクト、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
 
 ### 実装時の参照資料
 
