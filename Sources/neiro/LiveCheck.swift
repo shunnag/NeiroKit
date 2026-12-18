@@ -10,6 +10,7 @@ struct LiveCheck {
     let file: MIDIFile
     let bank: SoundFont
     let configuration: MIDIConfiguration
+    let polyphony: Int
 
     private func frame(_ seconds: Double) -> Int { Int((seconds * Double(rate)).rounded()) }
 
@@ -32,9 +33,9 @@ struct LiveCheck {
 
     func run() throws {
         let ref = try MIDIRenderer(file: file, soundFont: bank, sampleRate: rate,
-                                   polyphony: 256, tail: 0, configuration: configuration)
+                                   polyphony: polyphony, tail: 0, configuration: configuration)
         let ready = try prepare()
-        let live = try LiveInstrument(prepared: ready, sampleRate: Double(rate), polyphony: 256,
+        let live = try LiveInstrument(prepared: ready, sampleRate: Double(rate), polyphony: polyphony,
                                       configuration: configuration)
         guard ref.totalFrames > 0 else { throw NeiroError.invalidMIDI("No frames to compare.") }
         var base = mach_timebase_info_data_t()
@@ -92,7 +93,8 @@ struct LiveCheck {
         }
         print("frames=\(ref.position) messages=\(event) sysex=\(sysEx) presets=\(ready.presets.count) " +
               "bytes=\(ready.preparedSampleBytes) peak=\(peak) hash=\(String(hash, radix: 16)) " +
-              "diff=\(differences) first=\(first) max=\(maxError) overruns=\(live.overruns)")
+              "diff=\(differences) first=\(first) max=\(maxError) overruns=\(live.overruns) " +
+              "polyphony=\(polyphony)")
         guard differences == 0 && live.overruns == 0 else { throw NeiroError.output("Live playback mismatch.") }
     }
 }

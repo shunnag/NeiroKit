@@ -16,6 +16,7 @@ struct Command {
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
 
     Playback, probe, verify-live and resolve accept --map <config.json> and --profile <name>.
+    Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
     Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
 
@@ -49,7 +50,10 @@ struct Command {
             let map = try option("--map")
             let profile = try option("--profile")
             let channel = try option("--channel")
+            let voices = try option("--polyphony")
             guard let command = args.first, channel == nil || command == "resolve",
+                  voices == nil || ["play", "render", "verify-live"].contains(command),
+                  let polyphony = Int(voices ?? "256"), (1...1024).contains(polyphony),
                   (command != "inspect" && command != "check-gm") || (profile == nil && map == nil),
                   ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3,
                    "verify-live": 3, "render": 4, "resolve": 5][command] == args.count else {
@@ -92,12 +96,13 @@ struct Command {
                 let file = try MIDIFile(contentsOf: URL(fileURLWithPath: args[2]))
                 print(String(format: "%d MIDI events · %.3f seconds", file.events.count, file.duration))
                 if command == "verify-live" {
-                    try LiveCheck(file: file, bank: bank, configuration: config).run()
+                    try LiveCheck(file: file, bank: bank, configuration: config, polyphony: polyphony).run()
                 } else if command == "play" {
                     let player = MIDIPlayer()
-                    try await player.play(file, soundFont: bank, configuration: config)
+                    try await player.play(file, soundFont: bank, polyphony: polyphony, configuration: config)
                 } else {
-                    let renderer = try MIDIRenderer(file: file, soundFont: bank, configuration: config)
+                    let renderer = try MIDIRenderer(file: file, soundFont: bank, polyphony: polyphony,
+                                                    configuration: config)
                     try renderer.writeWave(to: URL(fileURLWithPath: args[3]))
                     print("Wrote \(renderer.totalFrames) stereo frames at 48000 Hz")
                 }

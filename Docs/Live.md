@@ -187,10 +187,10 @@ NeiroLive *instrument(NeiroBank *bank, double rate, NeiroErrorInfo *error) {
 ## 実曲でライブ入力を検査する
 
 ```sh
-swift run -c release neiro verify-live /path/to/bank.sf2 /path/to/song.mid --profile xg
+swift run -c release neiro verify-live /path/to/bank.sf2 /path/to/song.mid --profile xg --polyphony 64
 ```
 
-`MIDIRenderer` で元の SF2 を使った出力と、曲に必要な音色を事前展開した `LiveInstrument` に各イベントを時刻付きで渡した出力を比較します。音源と曲はローカルのものを使います。音声機器は開かず、録音も保存しません。設定は 48 kHz・最大256ボイス・遅延の省略なしです。31〜1,024 フレームでブロック長を変えながら、両チャンネルの Float32 ビット列を照合します。
+`MIDIRenderer` で元の SF2 を使った出力と、曲に必要な音色を事前展開した `LiveInstrument` に各イベントを時刻付きで渡した出力を比較します。音源と曲はローカルのものを使います。音声機器は開かず、録音も保存しません。48 kHz、遅延の省略なしで比較します。`--polyphony` は SF2 レイヤー数の上限で、1〜1,024、既定は 256 です。上の例では `LiveInstrument` の既定と同じ 64 にそろえています。実際に使う上限で [パートの予約](MIDI.md#同時発音数と予約)や、音の重なり方を確認してください。31〜1,024 フレームでブロック長を変えながら、両チャンネルの Float32 ビット列を照合します。
 
 - `frames` は曲末までのフレーム数です。曲末ちょうどのメッセージ、プレイヤーが追加する全離鍵とその残響は含みません。`messages` は比較中に投入した件数、`sysex` はそのうちの SysEx 件数です。
 - `diff=0`、`first=-1`、`overruns=0` なら出力差とキュー超過はありません。`peak=0` は両者が一致していても無音です。音色や音響の実機との近さ、機器までの伝送遅延は別の指標です。

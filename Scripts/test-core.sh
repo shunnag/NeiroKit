@@ -24,6 +24,32 @@ test ! -e "$work/invalid.sf2"
 } > "$work/one.mid"
 "$cli" verify-live "$work/sine.sf2" "$work/one.mid" |
     grep -E 'frames=24000 messages=3 sysex=1 .*diff=0 .*overruns=0'
+# Two simultaneous pitches exercise stealing at a limit of one.
+{
+    printf 'MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0'
+    printf 'MTrk\x00\x00\x00\x0d\x00\x90\x3c\x64\x00\x90\x43\x64'
+    printf '\x81\x70\xff\x2f\x00'
+} > "$work/two.mid"
+for limit in 1 2 1024; do
+    "$cli" verify-live "$work/sine.sf2" "$work/two.mid" --profile xg --polyphony "$limit" |
+        grep -E "frames=12000 .*diff=0 .*overruns=0 polyphony=$limit$" > "$work/verify-$limit.txt"
+    "$cli" render "$work/sine.sf2" "$work/two.mid" "$work/out-$limit.wav" --profile xg --polyphony "$limit"
+done
+cmp "$work/out-2.wav" "$work/out-1024.wav"
+if cmp -s "$work/out-1.wav" "$work/out-2.wav"; then
+    echo "Voice limit did not change the chord" >&2
+    exit 1
+fi
+for bad in 0 1025 1.5 --unknown; do
+    if "$cli" verify-live "$work/sine.sf2" "$work/two.mid" --polyphony "$bad" 2>/dev/null; then
+        echo "Unexpected polyphony $bad" >&2
+        exit 1
+    fi
+done
+if "$cli" probe "$work/sine.sf2" --polyphony 1 2>/dev/null; then
+    echo "Unexpected voice limit accepted for probe" >&2
+    exit 1
+fi
 target="$(uname -m)-apple-macos15.0"
 xcrun swiftc -O -whole-module-optimization -target "$target" -swift-version 6 \
     -DNEIRO_ENGINE_TESTS -module-name NeiroEngine -parse-as-library -I Sources/NeiroCore/include \
