@@ -238,3 +238,55 @@ private func parameter(_ slot: UInt8, _ number: UInt8, _ value: UInt8) -> [UInt8
     let reflected = s.render(frames: 2000)
     #expect(peak(reflected) > 0.0001 && peak(reflected, channel: 1) > 0.0001)
 }
+
+@Test func xgNeutralInsertPreservesSoundFontSendsAndTheirDelay() throws {
+    for generator in [15, 16] {
+        let zone = Fixture.Zone(generators: [(generator, 400), (33, -32768), (34, -32768), (53, 0)])
+        let s = try Fixture.synth(Fixture.sf2(zones: [zone]))
+        func play(_ program: [UInt8]) -> [Float] {
+            s.send(Wire.xgOn + program + noDry + direct)
+            return s.render(frames: 5000)
+        }
+        let reference = play([])
+        #expect(peak(reference) > 0.001)
+        // A unity effect must not replace the SoundFont send with CC91
+        // or CC93. Both controllers are zero in this test.
+        for slot: UInt8 in 0...2 {
+            let neutral = assignment(slot, 1) + parameter(slot, 10, 1)
+            let wet = play(neutral)
+            #expect(firstFrame(wet) == firstFrame(reference))
+            let difference = zip(wet, reference).map { abs($0 - $1) }.max() ?? 1
+            #expect(difference < 0.00001)
+        }
+    }
+}
+
+@Test func xgPostInsertionDrumSendsRespectIndividualKeys() throws {
+    let s = try burst()
+    let setup = Wire.xgOn + Wire.xg([3, 0, 0, 1, 0]) + Wire.xg([3, 0, 12, 9])
+        + Wire.xg([3, 0, 11, 1]) + Wire.xg([8, 9, 0x11, 0])
+    for (control, id) in [(UInt8(91), UInt8(5)), (93, 6)] {
+        let send: [UInt8] = [0xb9, 91, 0, 93, 0, control, 127]
+        for key: UInt8 in [69, 70] {
+            s.send(setup + Wire.xg([0x30, 69, id, 0]) + send + [0x99, key, 127])
+            let signal = s.render(frames: 5000)
+            #expect((peak(signal) > 0.001) == (key == 70))
+        }
+    }
+}
+
+@Test func xgUnequalLayerSendsDoNotDependOnRenderSize() throws {
+    let sound = Fixture.sf2(zones: [
+        .init(generators: [(16, 700), (33, -32768), (34, -32768), (53, 0)]),
+        .init(generators: [(16, 100)] + Fixture.base + [(53, 1)])
+    ])
+    let a = try Fixture.synth(sound), b = try Fixture.synth(sound)
+    for s in [a, b] {
+        s.send(Wire.xgOn + assignment(1, 0x49) + noDry + direct)
+    }
+    // Layer one ends at frame 100, inside the second 64-frame chunk.
+    let blocks = [1, 63, 3, 25, 1, 7, 1, 14, 88, 97, 18, 6819]
+    let output = a.render(frames: blocks.reduce(0, +))
+    #expect(peak(output) > 0.0001)
+    #expect(blocks.flatMap { b.render(frames: $0) }.elementsEqual(output))
+}

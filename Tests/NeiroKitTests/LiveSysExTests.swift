@@ -178,3 +178,47 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
     #expect(peak(actual) > 0.01 && actual.elementsEqual(expected))
     #expect(live.overruns == 0)
 }
+
+@Test func liveXGChainKeepsTimestampedEditsAndLayerEndsAcrossBlockSizes() throws {
+    let data = Fixture.sf2(zones: [
+        .init(generators: [(16, 420), (33, -32768), (34, -32768), (53, 0)]),
+        .init(generators: [(15, 130), (16, 230)] + Fixture.base + [(53, 1)])
+    ])
+    let bank = try Fixture.bank(data)
+    let live = try configured(bank), ref = try Synthesizer(soundFont: bank)
+    let setup = [Wire.xgOn, Wire.xg([3, 0, 0, 0x53, 0]), Wire.xg([3, 0, 12, 0]),
+                 Wire.xg([3, 1, 0, 0x49, 0]), Wire.xg([3, 1, 12, 0]),
+                 Wire.xg([2, 1, 0x40, 0x47, 0]), Wire.xg([2, 1, 0x5b, 0]),
+                 Wire.xg([2, 1, 0x5c, 95]), Wire.xg([2, 1, 0x2e, 40])]
+    for command in setup {
+        try #require(live.sendSystemExclusive(command, at: clock(0)))
+        ref.send(command)
+    }
+    let events: [(Int, [UInt8])] = [
+        (3, [0x90, 69, 120]), (19, [0xb0, 93, 70]), (78, [0x90, 61, 89]),
+        (132, [0xb0, 1, 97]), (441, Wire.xg([2, 1, 0x22, 12])),
+        (992, [0x80, 69, 0]), (1032, Wire.xg([2, 1, 2, 35])),
+        (2088, [0x80, 61, 0]), (3521, [0xb0, 91, 0])
+    ]
+    var expected = [Float]()
+    var last = 0
+    for (frame, bytes) in events {
+        if bytes[0] == 0xf0 { try #require(live.sendSystemExclusive(bytes, at: clock(frame))) }
+        else { try #require(live.send(bytes[0], bytes[1], bytes[2], at: clock(frame))) }
+        expected += ref.render(frames: frame - last)
+        ref.send(bytes)
+        last = frame
+    }
+    let n = 12_199
+    expected += ref.render(frames: n - last)
+    var actual = [Float]()
+    var frame = 0
+    while frame < n {
+        let size = min(n - frame, 1 + (frame % 113))
+        actual += pcm(live, size, at: clock(frame))
+        frame += size
+    }
+    #expect(peak(Array(actual.suffix(4000))) > 0.00001)
+    #expect(actual.elementsEqual(expected))
+    #expect(live.overruns == 0)
+}

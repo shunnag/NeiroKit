@@ -7,6 +7,8 @@ struct XGRack {
     private let dsp: UnsafeMutablePointer<XGProcessor>
     private let lines: UnsafeMutablePointer<Variation>
     private let parts: UnsafeMutablePointer<Float>
+    private let sends: UnsafeMutablePointer<XGPartSends>
+    private let ends: UnsafeMutablePointer<SIMD4<Double>>
     private var assigned = SIMD4<UInt8>(repeating: 127)
     private var system = false
     private(set) var mask: UInt32 = 0
@@ -25,6 +27,8 @@ struct XGRack {
             (dsp + i).initialize(to: XGProcessor(rate, corners, motion, space, variation: i == 2))
         }
         parts = try storage.buffer(repeating: Float(0), count: 6 * Mix.blockSize).baseAddress!
+        sends = try storage.buffer(repeating: XGPartSends(), count: 32).baseAddress!
+        ends = try storage.buffer(repeating: .zero, count: primary ? 3 * Mix.blockSize : 1).baseAddress!
         restore(XGPrograms(), VariationSettings())
     }
 
@@ -36,6 +40,7 @@ struct XGRack {
     var active: Bool { mask != 0 || system }
 
     mutating func clear() {
+        sends.update(repeating: XGPartSends(), count: 32)
         for i in 0..<3 {
             dsp[i].clear()
             lines[i].clear()
@@ -65,6 +70,7 @@ struct XGRack {
     }
 
     private mutating func route() {
+        let previous = mask
         mask = 0
         hasTail = false
         let v = variation
@@ -76,6 +82,11 @@ struct XGRack {
             assigned[i] = enabled ? UInt8(part) : 127
             if assigned[i] < 32 { mask |= 1 << part }
             if dsp[i].hasTail || lines[i].hasTail { hasTail = true }
+        }
+        var newParts = mask & ~previous
+        while newParts != 0 {
+            sends[newParts.trailingZeroBitCount] = XGPartSends()
+            newParts &= newParts &- 1
         }
     }
 
@@ -170,6 +181,11 @@ struct XGRack {
 
     func clearMix() {
         parts.update(repeating: 0, count: mask.nonzeroBitCount * 2 * Mix.blockSize)
+        var todo = mask
+        while todo != 0 {
+            sends[todo.trailingZeroBitCount].begin()
+            todo &= todo &- 1
+        }
     }
 
     @inline(__always)
@@ -177,6 +193,7 @@ struct XGRack {
         let slot = (mask & (bit &- 1)).nonzeroBitCount
         let left = parts + slot * 2 * Mix.blockSize
         Mix.addPart(samples, count, left, left + Mix.blockSize, voice.pointee.left, voice.pointee.right)
+        sends[voice.pointee.channel].add(voice, count, ends + slot * Mix.blockSize)
     }
 
     @inline(__always)
@@ -190,7 +207,7 @@ struct XGRack {
         return system ? out * 0.5 : out
     }
 
-    private func runPart(_ part: Int, _ left: UnsafeMutablePointer<Float>,
+    private func runPart(_ part: Int, _ left: UnsafeMutablePointer<Float>, _ end: UnsafePointer<SIMD4<Double>>,
                          _ mix: inout Mix, _ count: Int, _ ch: UnsafePointer<Channel>) {
         for i in 0..<3 where assigned[i] == part {
             let delta = dsp[i].program.control(ch)
@@ -199,14 +216,24 @@ struct XGRack {
         }
         let right = left + Mix.blockSize
         let dry = Float(ch.pointee.dry) / 127
-        let room = Float(ch.pointee.cc[91]) * (0.2 / 127)
-        let chorus = Float(ch.pointee.cc[93]) * (0.2 / 127)
-        let send = system ? Float(ch.pointee.cc[94]) / 127 : 0
+        let controls = SIMD4(Float(ch.pointee.cc[91]) * (0.2 / 127), Float(ch.pointee.cc[93]) * (0.2 / 127),
+                             Float(ch.pointee.cc[94]) / 127, 1)
+        var levels = sends[part].values(controls)
+        var next = sends[part].next
+        var room = levels.x, chorus = levels.y, send = system ? levels.z : 0
         if send != 0 { mix.sends = 3 }
         else if chorus != 0 { mix.sends = max(mix.sends, 2) }
         else if room != 0 { mix.sends = max(mix.sends, 1) }
         let a = assigned[0] == part, b = assigned[1] == part, v = assigned[2] == part
         for n in 0..<count {
+            if n == next {
+                sends[part].advance(n, end)
+                next = sends[part].next
+                levels = sends[part].values(controls)
+                room = levels.x
+                chorus = levels.y
+                send = system ? levels.z : 0
+            }
             var out = SIMD2(left[n], right[n])
             if a { out = step(0, out, system: false) }
             if b { out = step(1, out, system: false) }
@@ -223,10 +250,11 @@ struct XGRack {
     }
 
     mutating func process(_ mix: inout Mix, _ count: Int, _ channels: UnsafePointer<Channel>) {
-        var todo = mask, left = parts
+        var todo = mask, left = parts, end = ends
         while todo != 0 {
             let part = todo.trailingZeroBitCount
-            runPart(part, left, &mix, count, channels + part)
+            runPart(part, left, UnsafePointer(end), &mix, count, channels + part)
+            end += Mix.blockSize
             left += 2 * Mix.blockSize
             todo &= todo &- 1
         }
