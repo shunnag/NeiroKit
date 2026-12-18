@@ -17,7 +17,9 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
-**0.8.0 の移行について**　最低対応 OS は macOS 15 と iOS 18 です。Swift と C の公開 API、保存状態の形式、0.7.0 の音量基準を維持しています。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
+**0.9.0 で追加した機能**　[時刻付き SysEx と Core MIDI SysEx7](Docs/Live.md)、[XGlite・VL-XG 音色選択、GS と XG の EQ、GS Gate Reverb、XG の一括転送](Docs/MIDI.md) に対応しました。GM の音色収録状況は `neiro check-gm`、ファイル再生とライブ合成の一致は `neiro verify-live` で確認できます。
+
+**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.9.0 でも従来の保存状態を読み込めます。[新しい設定の保存](Docs/Host.md#保存形式と互換性) には旧版で読み込めない形式を使います。公開 enum を `switch` で列挙するアプリでは新しいプロファイルと音色区分を追加してください。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
 
 **0.6 系以前から更新する場合**　Sound Blaster の実機録音に合わせ、SF2 に記録された初期減衰を 50 あたり 2 dB に統一しました。ベロシティや音量操作のカーブは従来通りです。[測定結果とミックス時の注意](Docs/Host.md#sf2-の初期減衰)
 
@@ -70,7 +72,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.8.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.9.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。

@@ -6,7 +6,9 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**Upgrading to 0.8.0.** Set deployment targets to macOS 15 or iOS 18 or later. The Swift API, C ABI, snapshot format and 0.7.0 levels remain compatible. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
+**New in 0.9.0.** Timestamped live SysEx, Core MIDI SysEx7, XGlite and VL-XG program selection, GS and XG equalizers, SC-88Pro Gate Reverb and selected XG bulk messages. Run `neiro check-gm` to check bank coverage and `neiro verify-live` to compare live and file rendering.
+
+**Upgrading.** Set deployment targets to macOS 15 or iOS 18 or later, as in 0.8.0. Existing snapshots are readable. Some new settings need version 2 snapshots that older libraries cannot read. Update exhaustive switches over MIDI profiles and tone kinds. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
 
 **Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). Velocity, CC7, CC11 and custom modulators retain their original curves. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
 
@@ -54,7 +56,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.8.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.9.0")
 ```
 
 Choose a product in your target's dependencies.
