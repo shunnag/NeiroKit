@@ -133,7 +133,7 @@ private func play(_ s: Synthesizer, _ data: [UInt8], _ frames: Int = 4400) -> [F
     let x = try instrument()
     let y = try instrument()
     let types = [0x120,0x121,0x122,0x123,0x124,0x125,0x126,0x140,0x141,0x142,0x143,0x144,
-                 0x151,0x160,0x161,0x170,0x171,0x172,0x173]
+                 0x151,0x160,0x161,0x170,0x171,0x172,0x173,0x300] + Array(0x200...0x20b)
     for type in types {
         x.reset()
         y.reset()
@@ -389,4 +389,60 @@ private func upwardCrossings(_ x: [Float], _ side: Int, from frame: Int = 0) -> 
     }
     let white = setup + set(10,127)
     #expect(!render(white).elementsEqual(render(white + set(8,1))))
+}
+
+@Test func gsInsertSeriesRetainBothHistoryWindowsAndRespectStageBalances() throws {
+    let pulse = try burst()
+    for type in [0x209,0x20a,0x20b] {
+        // LFO depths zero, feedback zero. A 10 ms tap feeds a 20 ms
+        // tap. The two delayed impulses must not share write heads.
+        let first: [(UInt8,UInt8)] = [(3,60),(5,0),(6,64),(7,127)]
+        let last: [(UInt8,UInt8)] = [(8,70),(9,64),(10,type == 0x20b ? 0 : 127),(11,64),(12,127)]
+        let fx = patch(type, edits: first + last)
+        for a: UInt8 in [0,127] {
+            for b: UInt8 in [0,127] {
+                let delayed = play(pulse, fx + set(7,a) + set(12,b))
+                let index = (a == 0 ? 0 : 440) + (b == 0 ? 0 : 880)
+                #expect(delayed.prefix(2 * index).allSatisfy { $0 == 0 })
+                #expect(tapPeak(delayed,index) > 0)
+                #expect(delayed.suffix(from: 2 * (index + 120)).allSatisfy { $0 == 0 })
+            }
+        }
+    }
+}
+
+@Test func gsInsertSeriesSelectTheDryChannelAndOnlyFilterFeedback() throws {
+    let s = try instrument()
+    let pan = Wire.gs([0x40,0,6,127]) + [0xb0,10,0]
+    for type in 0x200...0x208 {
+        let dry = patch(type) + set(12,0)
+        if type < 0x206 {
+            #expect(play(s, dry).elementsEqual(play(s, dry + pan)))
+            let left = play(s, dry + pan + set(4,1))
+            #expect(peak(left) > 0 && peak(left,channel:1) == 0)
+            #expect(!play(s, dry + set(6,0)).elementsEqual(play(s, dry + set(6,1))))
+        } else {
+            #expect(peak(play(s, dry + pan)) < 1e-5)
+        }
+        #expect(!play(s, dry).elementsEqual(play(s, dry + set(12,127))))
+    }
+    let pulse = try burst()
+    let fx = patch(0x208, edits: [(8,60),(9,90),(12,127)])
+    let full = play(pulse, fx + set(10,127))
+    let low = play(pulse, fx + set(10,0))
+    #expect(full.prefix(2*880).elementsEqual(low.prefix(2*880)))
+    #expect(tapPeak(low,880) < tapPeak(full,880))
+}
+
+@Test func gsInsertRotaryMultiAcceptsBothDocumentedIDsAndCorrectsBeforeRotating() throws {
+    let s = try instrument()
+    let data = patch(0x300)
+    let normal = play(s, data)
+    #expect(normal.elementsEqual(play(s, patch(0x20c))))
+    #expect(normal.elementsEqual(play(s, data + [0xb0,10,0])))
+    #expect(!normal.elementsEqual(play(s, data + set(4,0))))
+    #expect(!normal.elementsEqual(play(s, data + set(8,52))))
+    #expect(!normal.elementsEqual(play(s, data + set(19,127))))
+    let c = data + set(0x1d,17) + set(0x1e,127)
+    #expect(play(s,c + [0xb0,17,127]).elementsEqual(play(s, data + set(19,127))))
 }

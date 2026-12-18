@@ -10,7 +10,7 @@ struct GSDelay {
     private var taps = SIMD4<Double>.zero, gains = SIMD4<Double>.zero
     private var polarity = Pair(repeating: 1), memory = Pair.zero
     private var feedback = 0.0, damping = 1.0, wet = 0.0, depth = 0.0
-    private var cross = false
+    private var cross = false, summed = false, additive = false
     private var time = 0.0, target = 0.0, glide = 0.0, steps = 0
     private var position = Pair(repeating: 1)
     private var spread = 0.0
@@ -31,6 +31,8 @@ struct GSDelay {
 
     mutating func configure(_ type: UInt16, _ p: SIMD32<UInt8>, _ gs: GSCurves, reset: Bool) {
         code = type
+        summed = false
+        additive = false
         wet = Double(p[0x12]) / 127
         if reset {
             phase = Phase()
@@ -83,6 +85,22 @@ struct GSDelay {
         line.setSpan(max(max(taps.x, taps.y), max(taps.z, taps.w)) + 2 * depth)
     }
 
+    mutating func stage(time: UInt8, fb: UInt8, hf: UInt8, mix: UInt8, _ gs: GSCurves,
+                        additive: Bool = false) {
+        code = 0x0150
+        summed = true
+        cross = false
+        self.additive = additive
+        depth = 0
+        polarity = Pair(repeating: 1)
+        let frames = additive ? Double(time) * rate / 200 : gsDelay(time, rate)
+        taps = .init(repeating: frames)
+        feedback = additive ? 0.98 * Double(fb) / 127 : gsFeedback(fb)
+        damping = gsDamping(hf, gs)
+        wet = Double(mix) / 127
+        line.setSpan(frames)
+    }
+
     mutating func advance(_ frames: Int) {
         if code == 0x0151 { phase.advance(frames) }
     }
@@ -106,10 +124,10 @@ struct GSDelay {
         line.push(x + (cross ? Pair(returned.y, returned.x) : returned))
         if delays.x < 1 || delays.y < 1 {
             let immediate = line.pair(delays)
-            return Pair(delays.x < 1 ? immediate.x : memory.x,
-                        delays.y < 1 ? immediate.y : memory.y) * polarity
+            return Pair(delays.x < 1 ? immediate.x : past.x,
+                        delays.y < 1 ? immediate.y : past.y) * polarity
         }
-        return memory * polarity
+        return past * polarity
     }
 
     private mutating func multi(_ x: Pair) -> Pair {
@@ -139,8 +157,9 @@ struct GSDelay {
     }
 
     mutating func process(_ input: Pair) -> Pair {
-        let effect = code <= 0x0151 ? stereo(input) : multi(input)
+        let source = summed ? Pair(repeating: (input.x + input.y) * 0.5) : input
+        let effect = code <= 0x0151 ? stereo(source) : multi(source)
         line.step()
-        return input * (1 - wet) + effect * wet
+        return input * (additive ? 1 : 1 - wet) + effect * wet
     }
 }

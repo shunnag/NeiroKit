@@ -71,13 +71,14 @@ struct GSRotor {
 
     var drained: Bool { abs(splitState) < 1e-70 && line.drained }
 
-    mutating func configure(_ p: SIMD32<UInt8>, _ rate: Double, reset: Bool) {
-        let fast = p[13] >= 64
-        woofer.configure(p[fast ? 4 : 3], p[5], rate, reset: reset)
-        horn.configure(p[fast ? 8 : 7], p[9], rate, reset: reset)
+    mutating func configure(_ p: SIMD32<UInt8>, _ rate: Double, reset: Bool,
+                            start i: Int = 3, speed: Int = 13) {
+        let fast = p[speed] >= 64
+        woofer.configure(p[i + (fast ? 1 : 0)], p[i+2], rate, reset: reset)
+        horn.configure(p[i + (fast ? 5 : 4)], p[i+6], rate, reset: reset)
         if reset { horn.phase.position = 1 << 62 }
-        gain = Pair(Double(p[6]), Double(p[10])) / 127
-        offset = Phase.offset(Int(p[11]) * 180 / 127)
+        gain = Pair(Double(p[i+3]), Double(p[i+7])) / 127
+        offset = Phase.offset(Int(p[i+8]) * 180 / 127)
     }
 
     mutating func clear() {

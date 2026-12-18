@@ -15,6 +15,7 @@ struct GSChorus {
     private var base = 0.0, width = 0.0, feedback = 0.0, wet = 0.0
     private var variant: UInt16 = 0
     private var brightness = 0.0
+    private var summed = false, additive = false
     private var delays = SIMD8<Double>.zero, widths = SIMD8<Double>.zero, pans = SIMD8<Double>.zero
 
     init(_ history: UnsafeMutableBufferPointer<SIMD2<Float>>) {
@@ -31,6 +32,8 @@ struct GSChorus {
 
     mutating func configure(_ type: UInt16, _ p: SIMD32<UInt8>, _ gs: GSCurves, _ rate: Double, reset: Bool) {
         variant = type
+        summed = false
+        additive = false
         let filtered = type == 0x0123 || type == 0x0142
         let index = filtered ? 5 : 3
         if reset {
@@ -81,6 +84,30 @@ struct GSChorus {
         line.setSpan(longest)
     }
 
+    // The serial and parallel combinations use a mono send and keep
+    // the dry signal on its original channels. The multi programs have
+    // a separate return level, instead of a dry/wet balance.
+    mutating func stage(flange: Bool, preDelay: UInt8, speed: UInt8, depth: UInt8,
+                        fb: UInt8, mix: UInt8, rate: Double, reset: Bool,
+                        mono: Bool = false, additive: Bool = false,
+                        lowPass: Double = 0, updateFilter: Bool = false) {
+        variant = 0
+        summed = true
+        self.additive = additive
+        if reset { phase = Phase() }
+        preShape = lowPass > 0 ? 1 : 0
+        if reset || updateFilter {
+            pre = preShape == 0 ? StereoSection() : StereoSection(.lowPass, corner: lowPass)
+        }
+        base = Double(gsPreDelay(preDelay)) * rate / 10000
+        phase.set(additive ? Double(Int(speed) + 1) / 20 : gsRate(speed), rate)
+        width = Double(depth) / 127 * (flange ? 0.002 : 0.005) * rate
+        offset = mono ? 0 : 1 << 63
+        feedback = flange ? gsFeedback(fb) : 0
+        wet = Double(mix) / 127
+        line.setSpan(base + 2 * width)
+    }
+
     mutating func advance(_ frames: Int) {
         if frames <= 0 { return }
         let initial = secondary.position
@@ -108,7 +135,8 @@ struct GSChorus {
     }
 
     mutating func process(_ input: Pair) -> Pair {
-        let x = preShape == 0 ? input : pre.step(input)
+        let source = summed ? Pair(repeating: (input.x + input.y) * 0.5) : input
+        let x = preShape == 0 ? source : pre.step(source)
         line.push(x + level * feedback)
         var y: Pair
         if variant == 0x0140 {
@@ -127,6 +155,6 @@ struct GSChorus {
         level = feedback == 0 ? .zero : y
         line.step()
         advance(1)
-        return input * (1 - wet) + y * wet
+        return input * (additive ? 1 : 1 - wet) + y * wet
     }
 }

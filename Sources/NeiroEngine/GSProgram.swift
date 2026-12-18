@@ -7,7 +7,7 @@ struct GSProgram {
     private(set) var initial = SIMD32<UInt8>()
     private var minimum = SIMD32<UInt8>()
     private var maximum = SIMD32<UInt8>()
-    private var feedbackField = 0
+    private var feedbackFields: UInt32 = 0
     private(set) var first = 0, second = 0
     private(set) var mono = false
     private(set) var supported = true
@@ -22,7 +22,7 @@ struct GSProgram {
     // p.94 explicitly set 00 and 7F. Preserve the raw byte and saturate
     // at ±98% after applying the controller, not before.
     private mutating func feedback(_ address: Int, _ value: Int) {
-        feedbackField = address
+        feedbackFields |= 1 << address
         set(address, value)
     }
 
@@ -376,6 +376,19 @@ struct GSProgram {
             tone()
             pan()
             set(0x16, 127)
+        case 0x0200...0x020b:
+            series(code)
+        case 0x0300, 0x020c:
+            // Text on p.77 and the later SC-8850 agree on 03 00.
+            // Accept 02 0C as well, from the SC-88Pro effect list.
+            mono = true
+            first = 3
+            second = 0x13
+            set(3, 13)
+            set(4, 1, 1)
+            midEQ(5, frequency: 72)
+            rotary(10)
+            set(0x16, 96)
         default: supported = false
         }
     }
@@ -414,8 +427,86 @@ struct GSProgram {
         let lo = Int(minimum[target]), hi = Int(maximum[target])
         let scaled = raw * depth * (hi - lo)
         let delta = (scaled + (scaled < 0 ? -denominator : denominator) / 2) / denominator
-        let inverted = target == feedbackField && depth < 0 && p[target] == 127
+        let inverted = feedbackFields & (1 << target) != 0 && depth < 0 && p[target] == 127
         let start = inverted ? 128 : Int(p[target])
         p[target] = UInt8(min(hi, max(lo, start + delta)))
+    }
+}
+
+// Cascades reuse address groups. Only fields present on the current
+// program are writable, including holes between the two stages.
+extension GSProgram {
+    private mutating func midEQ(_ i: Int, frequency: Int, low: Int = 0, middle: Int = 0, high: Int = 0) {
+        gain(i, low)
+        set(i + 1, frequency)
+        set(i + 2, 1, 4)
+        gain(i + 3, middle)
+        gain(i + 4, high)
+    }
+
+    private mutating func rotary(_ i: Int) {
+        set(i, 6)
+        set(i + 1, 113)
+        set(i + 2, 24)
+        set(i + 3, 127)
+        set(i + 4, 17)
+        set(i + 5, 120)
+        set(i + 6, 88)
+        set(i + 7, 64)
+        set(i + 8, 96)
+        set(i + 9, 0)
+    }
+
+    private mutating func echoStage() {
+        set(8, 111)
+        feedback(9, 80)
+        set(10, 127)
+        set(12, 47)
+    }
+
+    private mutating func firstModulation(_ code: UInt16) {
+        let flange = code == 0x020a || code == 0x1101
+        set(3, flange ? 16 : 10)
+        set(4, flange ? 11 : (code == 0x0209 ? 9 : 8))
+        set(5, flange ? 24 : 120)
+        if flange { feedback(6, 104) }
+        set(7, 64)
+    }
+
+    private mutating func series(_ code: UInt16) {
+        let n = Int(code - 0x0200)
+        second = 12
+        if n < 6 {
+            first = 4
+            mono = true
+            set(3, 48)
+            set(4, 64)
+            set(5, n < 3 ? 1 : 3, 3)
+            set(6, 1, 1)
+        } else if n < 9 {
+            first = 3
+            set(3, 64)
+            set(4, 127)
+        } else {
+            first = n == 10 ? 6 : 7
+            firstModulation(code)
+        }
+        switch n {
+        case 0, 3, 6:
+            set(8, n == 6 ? 64 : 10)
+            set(9, 8)
+            set(10, n == 6 ? 101 : 72)
+            set(12, 64)
+        case 1, 4, 7, 11:
+            set(8, n == 4 ? 11 : 16)
+            set(9, 11)
+            set(10, n == 1 ? 40 : 24)
+            feedback(11, 104)
+            set(12, n == 11 ? 64 : n == 7 ? 47 : 31)
+        default: echoStage()
+        }
+        tone()
+        let levels = SIMD16<UInt8>(80,80,80,72,72,72,80,96,88,127,127,112,0,0,0,0)
+        set(0x16, Int(levels[n]))
     }
 }
