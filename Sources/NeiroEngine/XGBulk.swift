@@ -50,7 +50,8 @@ extension Synth {
         case (8, 0...31, 0, 0x29):
             guard data[4] < 32 || data[4] == 127, data[5] <= 1, data[6] <= 2, data[7] <= 5,
                   (40...88).contains(data[8]), data[9] <= 15, data[10] <= 15,
-                  (40...88).contains(data[0x1d]), (40...88).contains(data[0x23]) else { return }
+                  (40...88).contains(data[0x1d]), (40...88).contains(data[0x23]),
+                  voices.reserve.setXG(mid, data[0]) else { return }
             // Select once, with the requested part mode already in effect.
             // A separate mode change would overwrite the bank and program.
             channels[mid].rhythm = data[7]

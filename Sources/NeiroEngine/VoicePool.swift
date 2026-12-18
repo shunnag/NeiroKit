@@ -6,6 +6,7 @@ struct VoicePool {
     let slots: UnsafeMutableBufferPointer<Voice>
     var limit = 0, occupiedPrefix = 0
     var addedBegin = 0, addedEnd = 0
+    var reserve = VoiceReserve()
 
     init(_ count: Int, storage: Storage) throws {
         guard let tables = Tables.shared else { throw Failure.noMemory }
@@ -51,7 +52,7 @@ struct VoicePool {
         if group == 0 {
             while occupiedPrefix < limit && slots[occupiedPrefix].region != nil { occupiedPrefix += 1 }
             if occupiedPrefix < slots.count { return occupiedPrefix }
-            return oldestSlot()
+            return reserve.active ? reserve.replacement(slots, part, serial) : oldestSlot()
         }
         var candidate = -1
         for i in slots.indices {
@@ -68,6 +69,9 @@ struct VoicePool {
                 (slots[i].releasing == slots[candidate].releasing && slots[i].note < slots[candidate].note) {
                 candidate = i
             }
+        }
+        if candidate >= 0 && slots[candidate].region != nil && reserve.active {
+            return reserve.replacement(slots, part, serial)
         }
         return candidate
     }

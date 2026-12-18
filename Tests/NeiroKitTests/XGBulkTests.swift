@@ -204,3 +204,21 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     s.send([0x99, 38, 127])
     #expect(peak(s.render(frames: 1024)) > 0.01)
 }
+
+@Test func xgBulkReserveValidatesTheWholePartBeforeChangingItsAllocation() throws {
+    let s = try synth()
+    let before = try s.snapshot()
+    var patch = multiPart
+    patch[0] = 7
+    s.send(dump([8, 0, 0], patch))
+    #expect(try s.snapshot() == before)
+    patch[0] = 6
+    patch[0x23] = 89
+    s.send(dump([8, 0, 0], patch))
+    #expect(try s.snapshot() == before)
+    patch[0x23] = 66
+    s.send(dump([8, 0, 0], patch))
+    let after = try s.snapshot()
+    try #require(after.count > before.count + 32)
+    #expect(after[after.count - 32] == 6)
+}

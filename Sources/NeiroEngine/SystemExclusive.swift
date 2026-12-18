@@ -32,7 +32,7 @@ private extension Channel {
     }
 }
 
-private func blockPart(_ block: Int) -> Int {
+func blockPart(_ block: Int) -> Int {
     // In GS, block zero is the tenth part. Blocks 1..9 precede it.
     block == 0 ? 9 : block <= 9 ? block - 1 : block
 }
@@ -137,6 +137,10 @@ extension Synth {
                 if low == 5 && (40...88).contains(value) { modules[b].transpose = value - 64; tune(port) }
                 if low == 6 && value != 0 { modules[b].pan = Float(value - 64) / 63 }
             }
+            return
+        }
+        if mid == 1 && low == 0x10 && (modules[b].profile == Profile.sc55 || modules[b].profile == Profile.auto) {
+            voices.reserve.setGS(port, data)
             return
         }
         if mid == 1 && length == 1 {
@@ -304,9 +308,10 @@ extension Synth {
         }
     }
 
-    func xgPart(_ mid: Int, _ low: Int, _ value: Int, refresh: Bool) {
+    mutating func xgPart(_ mid: Int, _ low: Int, _ value: Int, refresh: Bool) {
         let ch = channels + mid
         switch low {
+        case 0: voices.reserve.setXG(mid, value); return
         case 1: ch.pointee.cc[0] = value; return
         case 2: ch.pointee.cc[32] = value; return
         case 3: return choose(mid, value, programChange: true)

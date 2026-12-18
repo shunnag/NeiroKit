@@ -705,3 +705,30 @@ private func replaceChecksum(_ data: inout Data) {
     copy.send(Wire.xg([0x30, 13, 0x60, 64]) + Wire.xg([0, 0, 0x7d, 3]))
     #expect(try copy.snapshot() == base)
 }
+
+@Test func snapshotValidatesVoiceReserveEvenWithCorrectCRC() throws {
+    let xg = try makeStateSynth(.xg), gs = try makeStateSynth(.sc55)
+    let copy = try makeStateSynth()
+    let original = try copy.snapshot()
+    xg.send(Wire.xg([8, 0, 0, 6]))
+    gs.send(Wire.gs([0x40, 1, 0x10, 0, 24] + Array(repeating: 0, count: 14)))
+    for synth in [xg, gs] {
+        let saved = try synth.snapshot()
+        try #require(saved.count == original.count + 38 + 4 + 32)
+        #expect(saved[saved.count - 35] == 16)
+        try copy.restore(saved)
+        #expect(try copy.snapshot() == saved)
+        copy.send([0x90, 69, 95])
+        let playing = try copy.snapshot()
+        for (offset, value): (Int, UInt8) in [(0, 65), (9, 5), (31, 3)] {
+            var invalid = saved
+            invalid[invalid.count - 32 + offset] = value
+            replaceChecksum(&invalid)
+            #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+            #expect(try copy.snapshot() == playing)
+            #expect(copy.activeVoices == 1)
+        }
+    }
+    try copy.restore(original)
+    #expect(try copy.snapshot() == original)
+}

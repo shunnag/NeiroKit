@@ -39,6 +39,67 @@ enum VoiceChecks {
         print("Verified \(checked) layer allocations with sparse, full and releasing pools")
     }
 
+    // Independent, exhaustive choice over a set of filled pools. Unlike
+    // the realtime code this oracle can build temporary arrays, recompute
+    // counts from scratch and compare all candidates.
+    private static func reservedAllocation(_ tone: Tone, _ storage: Storage) {
+        var checked = 0
+        for capacity in [1, 2, 3, 7, 16, 24, 32, 48, 64, 128, 256, 1024] {
+            let pool = try! VoicePool(capacity, storage: storage)
+            let slots = pool.slots
+            var seed: UInt64 = 17
+            func draw(_ n: Int) -> Int {
+                seed = seed &* 6364136223846793005 &+ 1
+                return Int(seed >> 32) % n
+            }
+            for profile in [Profile.sc55, Profile.xg] {
+                var reserve = VoiceReserve()
+                reserve.reset(profile, 0, 32)
+                let serial = UInt64(capacity + 1)
+                for trial in 0..<48 {
+                    if profile == Profile.xg && trial % 8 == 7 {
+                        for part in 0..<32 { reserve.setXG(part, 0) }
+                        for part in 0..<32 { reserve.setXG(part, draw(8)) }
+                    }
+                    let channels = [1, 2, 8, 16, 32][trial % 5]
+                    let incoming = draw(channels)
+                    var counts = Array(repeating: 0, count: 32)
+                    for i in slots.indices {
+                        let p = i < 2 && trial % 4 == 0 ? incoming : draw(channels)
+                        slots[i].region = tone.pointee.regions.baseAddress!
+                        slots[i].channel = p
+                        slots[i].note = i < 2 && trial % 4 == 0 ? serial : UInt64(draw(capacity) / 2)
+                        slots[i].volume.stage = draw(5) == 0 ? .release : .sustain
+                        counts[p] += 1
+                    }
+                    var demand = 0
+                    for part in 0..<32 where counts[part] > 0 || part == incoming {
+                        demand += Int(reserve.limits[part])
+                    }
+                    var eligible = [Int]()
+                    for i in slots.indices where slots[i].note != serial {
+                        let p = slots[i].channel
+                        let after = counts[p] - (p == incoming ? 0 : 1)
+                        if after >= reserve.limits[p] { eligible.append(i) }
+                    }
+                    if eligible.isEmpty && demand > capacity {
+                        eligible = slots.indices.filter { slots[$0].note != serial }
+                    }
+                    func order(_ i: Int) -> (Int, Int, UInt64, Int) {
+                        let p = slots[i].channel % 16
+                        let priority = p == 9 ? 0 : (p < 9 ? p + 1 : p)
+                        return (slots[i].releasing ? 0 : 1, profile == Profile.xg ? 0 : -priority, slots[i].note, i)
+                    }
+                    let expected = eligible.min { order($0) < order($1) } ?? -1
+                    let actual = reserve.replacement(slots, incoming, serial)
+                    precondition(expected == actual, "Voice reserve selection mismatch")
+                    checked += 1
+                }
+            }
+        }
+        print("Verified \(checked) saturated XG and SC-55 allocations against a complete search")
+    }
+
     static func run() {
         let handle = openBank(CommandLine.arguments[1], nil, 0)!
         defer { freeBank(handle) }
@@ -49,6 +110,7 @@ enum VoiceChecks {
         let storage = Storage()
         defer { withExtendedLifetime(storage) {} }
         allocation(tone, storage)
+        reservedAllocation(tone, storage)
         // Rate edits on a held key must preserve the oscillator phase.
         var oscillator = LFO()
         oscillator.setup(48_000, -32_768, 0, 0, 0)

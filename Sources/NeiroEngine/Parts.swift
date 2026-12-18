@@ -24,6 +24,7 @@ extension Synth {
     mutating func initialize(_ port: Int, _ profile: Int, keepDefaults: Bool) {
         let start = dual ? port * 16 : 0, end = dual ? start + 16 : 32
         if !dual { noteSerial = 0 }
+        voices.reserve.reset(profile, start, end)
         if start == 0 { voiceFilters.pointee.reset() }
         modules[dual ? port : 0].reset(profile, dual)
         for i in 0..<voices.limit where (start..<end).contains(voices.slots[i].channel) {

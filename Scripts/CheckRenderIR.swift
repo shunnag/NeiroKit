@@ -29,7 +29,7 @@ private let intrinsics = [
     "uadd.with.overflow", "usub.with.overflow", "umul.with.overflow",
     "smax", "smin", "umax", "umin", "minnum", "maxnum", "fabs", "fma",
     "copysign", "cos", "sin", "exp10", "exp2", "log2", "log10", "sqrt", "floor", "round",
-    "vector.reduce.fadd", "vector.reduce.or", "vector.reduce.and",
+    "vector.reduce.add", "vector.reduce.fadd", "vector.reduce.or", "vector.reduce.and",
 ].map { "llvm.\($0)." }
 
 private struct Graph {
@@ -100,6 +100,7 @@ private func selfTest() {
         """).check([root]).failures.count
     }
     precondition(failures("call void @llvm.memset.p0.i64()") == 0)
+    precondition(failures("%0 = call i64 @llvm.vector.reduce.add.v16i64(<16 x i64> %vec)") == 0)
     precondition(failures("call void @entry()") == 0)
     precondition(failures(#"tail call void asm sideeffect "", "n"(i32 6) #18, !noalias !60"#) == 0)
     precondition(failures("call void @entry()", "missing") == 1)
@@ -109,7 +110,7 @@ private func selfTest() {
                  "callbr void asm sideeffect \"\", \"\"() to label %ok []",
                  #"call void asm sideeffect "bl _malloc", "n"(i32 2)"#,
                  #"call void asm sideeffect "", "r"(i32 %value)"#,
-                 "call void @llvm.unknown()"] {
+                 "call void @llvm.vector.reduce.unknown.v16i64()", "call void @llvm.unknown()"] {
         precondition(failures(body) == 1, "Expected to reject \(body)")
     }
 }

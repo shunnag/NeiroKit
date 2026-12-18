@@ -29,15 +29,17 @@ struct SnapshotCodec {
     static let drumEQ: UInt32 = 512
     static let vl: UInt32 = 1024
     static let drumVelocity: UInt32 = 2048
+    static let reserve: UInt32 = 4096
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
-        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity
+        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
-                         _ filters: UnsafePointer<XGVoiceEQ>) -> UInt32 {
+                         _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
+        if reservation.edited { mask |= reserve }
         if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
@@ -78,6 +80,7 @@ struct SnapshotCodec {
         if mask & drumEQ != 0 { n += 4 * 79 * XGVoiceEQ.fields }
         if mask & vl != 0 { n += 32 * 2 }
         if mask & drumVelocity != 0 { n += 4 * 79 * 2 }
+        if mask & reserve != 0 { n += 32 }
         return n
     }
 
@@ -466,6 +469,11 @@ struct SnapshotCodec {
             try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
             mask &= mask &- 1
         }
+    }
+
+    mutating func reserve(_ reservation: inout VoiceReserve, _ first: Int, _ second: Int, _ dual: Bool) throws {
+        for i in 0..<32 { try byte(&reservation.limits[i], 0, 64) }
+        try require(reservation.validate(first, second, dual))
     }
 
     mutating func drumVelocity(_ drum: inout DrumSetup) throws {
