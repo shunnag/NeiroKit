@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: MIT
+import NeiroCore
+
+// NKSY version 1. These counts are on disk, independent of Swift's layout.
+// Keep the field order shared between save and restore.
+enum SnapshotError: Error { case invalid }
+
+struct SnapshotCodec {
+    static let headerSize = 16, moduleSize = 156, streamSize = 1031, channelSize = 344
+    static let drumSize = 11 + 128 * 16
+    static let size = headerSize + 5 + 2 * (moduleSize + streamSize) + 32 * channelSize + 36 * drumSize
+
+    let input: UnsafeRawPointer?
+    let output: UnsafeMutableRawPointer?
+    private(set) var position = 0
+
+    init(reading input: UnsafeRawPointer) {
+        self.input = input
+        self.output = nil
+    }
+
+    init(writing output: UnsafeMutableRawPointer) {
+        self.input = nil
+        self.output = output
+    }
+
+    // CRC-32/ISO-HDLC of the payload.
+    private static let table: [UInt32] = (0..<256).map { i in
+        var x = UInt32(i)
+        for _ in 0..<8 { x = (x >> 1) ^ (x & 1 == 0 ? 0 : 0xedb8_8320) }
+        return x
+    }
+
+    static func checksum(_ address: UnsafeRawPointer) -> UInt32 {
+        var x = UInt32.max
+        let bytes = UnsafeRawBufferPointer(start: address, count: size)
+        for i in headerSize..<size {
+            x = (x >> 8) ^ table[Int((x ^ UInt32(bytes[i])) & 255)]
+        }
+        return ~x
+    }
+
+    func require(_ valid: Bool) throws {
+        if !valid { throw SnapshotError.invalid }
+    }
+
+    private mutating func bits<T: FixedWidthInteger & BitwiseCopyable>(_ value: inout T) throws {
+        let width = MemoryLayout<T>.size
+        try require(position + width <= Self.size)
+        if let input {
+            value = T(littleEndian: input.loadUnaligned(fromByteOffset: position, as: T.self))
+        } else {
+            output!.storeBytes(of: value.littleEndian, toByteOffset: position, as: T.self)
+        }
+        position += width
+    }
+
+    private mutating func byte<T: FixedWidthInteger>(_ value: inout T, _ low: Int = 0, _ high: Int = 127) throws {
+        var raw = UInt8(truncatingIfNeeded: value)
+        try bits(&raw)
+        let n = low < 0 ? Int(Int8(bitPattern: raw)) : Int(raw)
+        try require(n >= low && n <= high)
+        if input != nil { value = T(n) }
+        else { try require(n == Int(value)) }
+    }
+
+    mutating func flag(_ value: inout Bool) throws {
+        var raw: UInt8 = value ? 1 : 0
+        try byte(&raw, 0, 1)
+        value = raw != 0
+    }
+
+    private mutating func word<T: FixedWidthInteger>(_ value: inout T, _ max: Int = 65_535) throws {
+        var raw = UInt16(truncatingIfNeeded: value)
+        try bits(&raw)
+        try require(raw <= max)
+        if input == nil { try require(Int(raw) == Int(value)) }
+        value = T(raw)
+    }
+
+    mutating func uint32(_ value: inout UInt32) throws { try bits(&value) }
+
+    private mutating func number(_ value: inout Float, _ low: Float = 0, _ high: Float = 1) throws {
+        var raw = value.bitPattern
+        try bits(&raw)
+        value = Float(bitPattern: raw)
+        try require(value >= low && value <= high)
+    }
+
+    mutating func header(_ crc: inout UInt32) throws {
+        var version: UInt32 = 1, magic: UInt32 = 0x5953_4b4e, size = UInt32(Self.size)
+        try bits(&version)
+        try bits(&magic)
+        try bits(&size)
+        try bits(&crc)
+        try require(version == 1 && magic == 0x5953_4b4e && size == Self.size)
+    }
+
+    mutating func module(_ m: inout ModuleState) throws {
+        let start = position
+        try byte(&m.profile, 0, Profile.mt32)
+        try number(&m.master)
+        try number(&m.attenuation)
+        try number(&m.pan, -1, 1)
+        try number(&m.tuning, -103, 103)
+        try byte(&m.transpose, -24, 24)
+        try byte(&m.mtReverb[0], 0, 3)
+        try byte(&m.mtReverb[1], 0, 7)
+        try byte(&m.mtReverb[2], 0, 7)
+        try require(m.profile == Profile.mt32 || m.mtReverb[0] == 0)
+        try effects(&m.fx)
+        try variation(&m.variation)
+        try require(position - start == Self.moduleSize)
+    }
+
+    private mutating func effects(_ s: inout EffectSettings) throws {
+        try number(&s.roomLevel, 0, 2)
+        try number(&s.chorusLevel, 0, 2)
+        try number(&s.feedback, 0, 1.25)
+        try number(&s.chorusToRoom, 0, 2)
+        try number(&s.chorusToDelay)
+        try number(&s.delayToRoom)
+        try number(&s.chorusRate, 0, 26)
+        try number(&s.chorusDepth, 0, 0.02)
+        try number(&s.chorusDelay, 0, 0.026)
+        try number(&s.chorusFeedback, -0.9, 0.9)
+        try number(&s.delayLevel, 0, 2)
+        try number(&s.delayTime)
+        try number(&s.delayFeedback, -0.95, 0.95)
+        try number(&s.leftRatio, 0, 5)
+        try number(&s.rightRatio, 0, 5)
+        try number(&s.centerLevel)
+        try number(&s.leftLevel)
+        try number(&s.rightLevel)
+        try number(&s.returnPan, -1, 1)
+        try number(&s.chorusPan, -1, 1)
+        try flag(&s.delayEnabled)
+        try byte(&s.reverbType)
+        try byte(&s.chorusType)
+    }
+
+    private mutating func variation(_ v: inout VariationSettings) throws {
+        try byte(&v.type)
+        try byte(&v.part)
+        try byte(&v.inputs, 0, 2)
+        try flag(&v.system)
+        try require(v.part < 32 || v.part == 127)
+        try number(&v.level, 0, 2)
+        try number(&v.pan, -1, 1)
+        try number(&v.toRoom, 0, 2)
+        try number(&v.toChorus, 0, 2)
+        try number(&v.dry)
+        try number(&v.wet)
+        try number(&v.damping)
+        try number(&v.extra)
+        for i in 0..<4 {
+            try word(&v.times[i], v.type >= 7 ? 3550 : 7150)
+            try require(v.times[i] > 0)
+        }
+        try number(&v.feedback.x, -0.95, 0.95)
+        try number(&v.feedback.y, -0.95, 0.95)
+    }
+
+    mutating func stream(_ s: inout MIDIStream) throws {
+        let start = position
+        try byte(&s.running, 0, 0xef)
+        try byte(&s.first)
+        try flag(&s.pending)
+        try flag(&s.exclusive)
+        try flag(&s.overflow)
+        try word(&s.length, MIDIStream.capacity)
+        try require(s.running == 0 || (s.running >= 0x80 && !s.exclusive))
+        try require(!s.pending || (s.running != 0 && s.running & 0xe0 != 0xc0))
+        try require(s.pending || s.first == 0)
+        try require(s.length == 0 || s.exclusive)
+        try require(!s.overflow || s.length == MIDIStream.capacity)
+        for i in 0..<MIDIStream.capacity { try byte(&s.sysex[i], 0, i < s.length ? 127 : 0) }
+        try require(position - start == Self.streamSize)
+    }
+
+    private mutating func tone(_ address: inout ToneAddress) throws {
+        var source = address.source.rawValue
+        try byte(&source, 0, 2)
+        address.source = ToneAddress.Source(rawValue: source)!
+        var r = address.request
+        try byte(&r.map, 0, Profile.mt32)
+        try byte(&r.kind, 0, Kind.sfxKit)
+        try byte(&r.msb)
+        try byte(&r.lsb)
+        try byte(&r.program)
+        try byte(&address.previousLSB)
+        try word(&address.bank)
+        try word(&address.program)
+        try require(address.source == .direct || (address.bank == 0 && address.program == 0))
+        try require(r.kind < Kind.sfx || r.map == Profile.xg)
+        if address.source != .midi {
+            try require(r.map == 0 && r.kind == 0 && r.msb == 0 && r.lsb == 0 &&
+                        r.program == 0 && address.previousLSB == 0)
+        }
+        address.request = r
+    }
+
+    // Drum ID 0 means melodic, 1 a private kit, 2..5 shared setups.
+    mutating func channel(_ ch: inout Channel, _ drum: inout UInt8, _ profile: Int) throws {
+        let start = position
+        for i in 0..<128 { try byte(&ch.cc[i]) }
+        for i in 0..<128 { try byte(&ch.pressure[i]) }
+        try uint32(&ch.receive.mask)
+        try require(ch.receive.mask >> Receive.count.rawValue == 0)
+        try byte(&ch.input)
+        try byte(&ch.aftertouch)
+        try byte(&ch.selection.map, 0, Profile.mt32)
+        try byte(&ch.selection.kind, 0, Kind.sfxKit)
+        try byte(&ch.selection.msb)
+        try byte(&ch.selection.lsb)
+        try byte(&ch.selection.program, 0, 255)
+        try byte(&ch.selection.resolution, 0, Int(Resolution.direct))
+        try byte(&ch.selection.reason, 0, Int(Reason.drum))
+        try tone(&ch.tone)
+        try tone(&ch.kitTone)
+        try byte(&ch.program, 0, 255)
+        try byte(&ch.rhythm, 0, profile == Profile.xg ? 5 : 2)
+        try byte(&ch.mapZero, 1, 3)
+        try byte(&ch.lastLSB)
+        try byte(&ch.kitProgram)
+        try byte(&drum, 0, 5)
+        try require(drum == 0 || ch.rhythm != 0)
+        try require(ch.tone.source == .direct || ch.program < 128)
+        try require(ch.selection.program < 128 || ch.tone.source == .direct)
+        try byte(&ch.paramMSB)
+        try byte(&ch.paramLSB)
+        var assignment = ch.assignment.rawValue
+        try byte(&assignment, 0, 2)
+        ch.assignment = Assignment(rawValue: assignment)!
+        try flag(&ch.nrpn)
+        try flag(&ch.mono)
+        try flag(&ch.randomPan)
+        try word(&ch.bend, 16_383)
+        try byte(&ch.bendSemitones, -24, 127)
+        try byte(&ch.bendCents, 0, 99)
+        try word(&ch.fine, 16_383)
+        try byte(&ch.coarse)
+        try byte(&ch.shift, -24, 24)
+        try number(&ch.detuneHz, -13, 13)
+        try byte(&ch.lowKey)
+        try byte(&ch.highKey)
+        try byte(&ch.dry)
+        try byte(&ch.velocityDepth)
+        try byte(&ch.velocityOffset)
+        try byte(&ch.lowVelocity)
+        try byte(&ch.highVelocity)
+        try byte(&ch.lastKey, -1, 127)
+        try byte(&ch.portamentoSource, -1, 127)
+        for i in 0..<12 { try byte(&ch.scale[i], -64, 63) }
+        for i in 0..<8 { try byte(&ch.modify[i], -64, 63) }
+        try require(position - start == Self.channelSize)
+    }
+
+    mutating func kit(_ drum: inout DrumSetup) throws {
+        let start = position
+        try tone(&drum.tone)
+        for i in 0..<128 {
+            var k = drum.keys[i]
+            try byte(&k.coarse, -127, 127)
+            try byte(&k.fine, -64, 63)
+            try byte(&k.level)
+            try byte(&k.pan)
+            try byte(&k.reverb)
+            try byte(&k.chorus)
+            try byte(&k.delay)
+            try byte(&k.group)
+            try byte(&k.cutoff, -64, 63)
+            try byte(&k.resonance, -64, 63)
+            try byte(&k.attack, -64, 63)
+            try byte(&k.decay, -64, 63)
+            try byte(&k.release, -64, 63)
+            try flag(&k.noteOn)
+            try flag(&k.noteOff)
+            try flag(&k.single)
+            drum.keys[i] = k
+        }
+        try require(position - start == Self.drumSize)
+    }
+}

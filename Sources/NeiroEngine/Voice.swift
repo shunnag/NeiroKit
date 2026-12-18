@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MIT
+import Darwin
+
+struct Voice {
+    var region: Layer?
+    var preset: Tone?
+    var note: UInt64 = 0, age: UInt64 = 0
+    var channel = 0, key = 0, pitchKey = 0, velocity = 0
+    var pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false
+    var fadeFrame = 0, fadeLength = 0
+    var position = 0.0, stride = 1.0, cents = 0.0
+    var left: Float = 0, right: Float = 0, gain: Float = 0, modGain: Float = 1
+    var reverbSend: Float = 0, chorusSend: Float = 0, delaySend: Float = 0, dry: Float = 1
+    var randomPosition: Float = 0
+    var glideCents = 0.0
+    var glideFrames: UInt64 = 0
+    var drumKey = DrumKey()
+    var percussion = false
+    var cutoff: Float = 0, q: Float = 0, filterLFO: Float = 0, filterEnv: Float = 0
+    var controlCutoff: Float = 0, controlMod: Float = 0
+    var pitchEnv: Float = 0, pitchVibrato: Float = 0, pitchLFO: Float = 0, volumeLFO: Float = 0
+    var volume = Envelope(), modulation = Envelope()
+    var resampler: Resampler
+    let attenuation: UnsafePointer<Float>
+    var filter = Filter()
+    var vibrato = LFO(), lfo = LFO()
+
+    mutating func off() {
+        volume.finish()
+        modulation.finish()
+    }
+
+    var releasing: Bool { volume.stage == .release || volume.stage == .done }
+
+    // SF2 source operators have a 7-bit index followed by CC, direction,
+    // polarity and curve. Negative concave maps velocity to attenuation.
+    @inline(__always)
+    private func source(_ op: UInt16, _ ch: Channel) -> Float {
+        if op == 0 { return 1 }
+        var n: Float, center: Float = 64, top: Float = 127
+        if op & 128 != 0 {
+            n = Float(ch.cc[Int(op & 127)])
+        } else {
+            switch op & 127 {
+            case 2: n = Float(velocity)
+            case 3: n = Float(pitchKey)
+            case 10: n = Float(ch.pressure[key])
+            case 13: n = Float(ch.aftertouch)
+            case 14:
+                n = Float(ch.bend)
+                top = 16_383
+                center = 8192
+            case 16: n = Float(ch.bendSemitones).plusProduct(Float(ch.bendCents), 0.01)
+            default: return 0
+            }
+        }
+        let reverse = op & 256 != 0, bipolar = op & 512 != 0
+        var x = bipolar ? (n - center) / (n < center ? center : top - center) : n / top
+        if reverse { x = bipolar ? -x : 1 - x }
+        let a = min(1, abs(x))
+        switch op >> 10 {
+        case 0: return x
+        case 1: return copysignf(concave(a), x)
+        case 2: return copysignf(1 - concave(1 - a), x)
+        case 3: return bipolar ? (x < 0 ? -1 : 1) : (x < 0.5 ? 0 : 1)
+        default: return 0
+        }
+    }
+
+    @inline(__always)
+    private func applying(_ route: Modulator.Route, to input: Float, _ mask: UInt16, _ ch: Channel) -> Float {
+        if mask & (1 << route.rawValue) == 0 { return input }
+        let m = route.modulator
+        let value: Float
+        switch route {
+        case .velocity: value = attenuation[velocity]
+        case .volume, .expression: value = attenuation[ch.cc[Int(m.source & 127)]]
+        case .pan: value = source(m.source, ch) * 0.5
+        default: value = source(m.source, ch) * source(m.amountSource, ch)
+        }
+        return input.plusProduct(value, Float(m.amount))
+    }
+
+    private func generators(_ layer: Layer, _ ch: Channel) -> Generators {
+        var g = layer.pointee.gen
+        let mask = layer.pointee.defaultMask
+        @inline(__always)
+        func apply(_ route: Modulator.Route, to g: inout Generators) {
+            let i = Int(route.modulator.destination)
+            g.values[i] = applying(route, to: g.values[i], mask, ch)
+        }
+        // Preserve the default route order, including rounding at each sum.
+        apply(.velocity, to: &g)
+        apply(.cutoff, to: &g)
+        apply(.pressure, to: &g)
+        apply(.wheel, to: &g)
+        apply(.volume, to: &g)
+        apply(.pan, to: &g)
+        apply(.expression, to: &g)
+        apply(.reverb, to: &g)
+        apply(.chorus, to: &g)
+        apply(.bend, to: &g)
+        for m in layer.pointee.modulators {
+            if m.transform != 0 && m.transform != 2 { continue }
+            var value = source(m.source, ch) * source(m.amountSource, ch)
+            if m.transform == 2 { value = abs(value) }
+            let i = Int(m.destination)
+            if m.source == 0x028a && i == Generator.pan.rawValue { value *= 0.5 }
+            g.values[i] = g.values[i].plusProduct(value, Float(m.amount))
+        }
+        return g
+    }
+
+    @inline(__always)
+    private mutating func tune(_ ch: Channel, _ layer: Layer, _ scale: Float, _ coarse: Float, _ fine: Float) {
+        let distance = Float(pitchKey) - layer.pointee.gen[.rootKey]
+        let base = Float(layer.pointee.correction).plusProduct(distance, scale.clamped(0, 1200))
+        let pitch = base.plusProduct(coarse, 100) + fine + Float((ch.coarse - 64) * 100)
+        let tuning = percussion ? Float(Int(drumKey.coarse) * 100 + Int(drumKey.fine)) :
+            ch.masterCents + Float(ch.shift * 100) + Float(ch.scale[pitchKey % 12])
+        cents = Double(pitch).plusProduct(Double(ch.fine - 8192), 100 / 8192) + Double(tuning)
+        if ch.detuneHz != 0 {
+            let hz = 440 * exp2(Double(pitchKey - 69) / 12)
+            cents = cents.plusProduct(1200, log2(max(0.01, 1 + Double(ch.detuneHz) / hz)))
+        }
+    }
+
+    @inline(__always)
+    private mutating func setLevel(_ ch: Channel, _ raw: Float) {
+        let amount = ch.cc[67] >= 64 ? raw + 30 : raw
+        gain = powf(10, -amount.clamped(0, 1440) / 200)
+        gain *= Float(drumKey.level) / 127
+        if ch.cc[7] == 0 || ch.cc[11] == 0 { gain = 0 }
+    }
+
+    // Continuous messages only affect a subset of destinations when the
+    // instrument has no custom routes. The default sources and order match
+    // a full rebuild, including any routes disabled by the instrument.
+    private mutating func change(_ ch: Channel, _ layer: Layer, _ fields: UInt8) {
+        let mask = layer.pointee.defaultMask
+        if fields & ControlChanges.pitch != 0 {
+            let fine = applying(.bend, to: layer.pointee.gen[.fineTune], mask, ch)
+            tune(ch, layer, layer.pointee.gen[.scaleTuning], layer.pointee.gen[.coarseTune], fine)
+        }
+        if fields & ControlChanges.vibrato != 0 {
+            let depth = applying(.pressure, to: layer.pointee.gen[.vibLFOPitch], mask, ch)
+            pitchVibrato = applying(.wheel, to: depth, mask, ch).plusProduct(Float(ch[.vibratoDepth]), 2)
+        }
+        if fields & ControlChanges.level != 0 {
+            let velocity = applying(.velocity, to: layer.pointee.gen[.attenuation], mask, ch)
+            let volume = applying(.volume, to: velocity, mask, ch)
+            setLevel(ch, applying(.expression, to: volume, mask, ch))
+        }
+    }
+
+    mutating func update(_ ch: Channel, _ rate: Double, initial: Bool, fields: UInt8 = ControlChanges.all) {
+        let layer = region!
+        // Refresh the control clock at the exact frame of each event.
+        dirtied = true
+        if !initial && fields != ControlChanges.all && layer.pointee.modulators.isEmpty {
+            change(ch, layer, fields)
+            return
+        }
+        var g = generators(layer, ch)
+        tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
+        pitchVibrato = g[.vibLFOPitch].plusProduct(Float(ch[.vibratoDepth]), 2)
+        setLevel(ch, g[.attenuation])
+        g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(ch[.brightness] + Int(drumKey.cutoff)), 100)
+        g[.filterQ] = g[.filterQ].plusProduct(Float(ch[.resonance] + Int(drumKey.resonance)), 2)
+        if ch.cc[67] >= 64 { g[.filterCutoff] -= 1200 }
+        g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(ch[.vibratoRate]), 25)
+        func timeOffset(_ target: Generator, _ amount: Int, in g: inout Generators) {
+            if amount > 0 && g[target] <= -32_768 { g[target] = -12_000 }
+            g[target] = g[target].plusProduct(Float(amount), 120)
+        }
+        timeOffset(.vibLFODelay, ch[.vibratoDelay], in: &g)
+        timeOffset(.volAttack, ch[.attackTime] + Int(drumKey.attack), in: &g)
+        timeOffset(.volDecay, ch[.decayTime] + Int(drumKey.decay), in: &g)
+        timeOffset(.volRelease, ch[.releaseTime] + Int(drumKey.release), in: &g)
+        timeOffset(.modAttack, ch[.attackTime] + Int(drumKey.attack), in: &g)
+        timeOffset(.modDecay, ch[.decayTime] + Int(drumKey.decay), in: &g)
+        timeOffset(.modRelease, ch[.releaseTime] + Int(drumKey.release), in: &g)
+
+        pitchLFO = g[.modLFOPitch]
+        pitchEnv = g[.modEnvPitch]
+        volumeLFO = g[.modLFOVolume]
+        filterEnv = g[.modEnvFilter]
+        filterLFO = g[.modLFOFilter]
+        cutoff = g[.filterCutoff]
+        q = g[.filterQ]
+        if ch.randomPan || drumKey.pan == 0 {
+            g[.pan] = g[.pan].plusProduct(randomPosition, 500)
+        } else {
+            g[.pan] = g[.pan].plusProduct(Float(Int(drumKey.pan) - 64), 500 / 63)
+        }
+        let angle = (g[.pan].clamped(-500, 500) + 500) * 0.00157079632679
+        left = cosf(angle)
+        right = sinf(angle)
+        dry = Float(ch.dry) / 127
+        reverbSend = (g[.reverb] / 1000).clamped(0, 1) * (Float(drumKey.reverb) / 127)
+        chorusSend = (g[.chorus] / 1000).clamped(0, 1) * (Float(drumKey.chorus) / 127)
+        delaySend = (Float(ch.cc[94]) / 127) * (Float(drumKey.delay) / 127)
+        lfo.setup(rate, g[.modLFODelay], g[.modLFOFrequency])
+        vibrato.setup(rate, g[.vibLFODelay], g[.vibLFOFrequency])
+        if initial {
+            volume.start(rate, g, pitchKey, volume: true)
+            modulation.start(rate, g, pitchKey, volume: false)
+        } else if !releasing {
+            volume.releaseFrames = timeFrames(rate, g[.volRelease])
+            modulation.releaseFrames = timeFrames(rate, g[.modRelease])
+        }
+    }
+
+    mutating func start(_ ch: Channel, tone: Tone, layer: Layer, part: Int,
+                        key: Int, sampleKey: Int, velocity: Int, serial: UInt64, rate: Double) {
+        self = Voice(resampler: resampler, attenuation: attenuation)
+        region = layer
+        preset = tone
+        position = Double(layer.pointee.begin)
+        channel = part
+        note = serial
+        self.key = key
+        let forcedKey = Int(layer.pointee.gen[.forcedKey]), forcedVelocity = Int(layer.pointee.gen[.forcedVelocity])
+        pitchKey = (0...127).contains(forcedKey) ? forcedKey : sampleKey
+        self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
+        if let kit = ch.drum {
+            percussion = true
+            drumKey = kit.pointee.keys[key]
+        }
+        // All layers of a note pan together, including after rewind.
+        randomPosition = Float(UInt32(truncatingIfNeeded: serial &* 2_654_435_761) >> 8) / 8_388_608 - 1
+        let from = ch.portamentoSource >= 0 ? ch.portamentoSource : ch.lastKey
+        if !percussion && from >= 0 && (ch.cc[65] >= 64 || ch.portamentoSource >= 0) && ch.cc[5] != 0 {
+            glideCents = Double(from - key) * 100
+            glideFrames = UInt64(rate * 0.005 * exp2(Double(ch.cc[5]) / 12))
+        }
+        pressed = true
+        update(ch, rate, initial: true)
+    }
+
+    @inline(__always)
+    func stepForPitch(_ rate: Double, _ pitch: Double) -> Double {
+        (Double(region!.pointee.sampleRate) / rate) * exp2(pitch.clamped(-24_000, 24_000) / 1200)
+    }
+
+    mutating func control(_ rate: Double, _ env: Float, audible: Bool) {
+        if steady && !dirtied {
+            if audible && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
+            return
+        }
+        let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0
+        let mod = usesLFO ? lfo.value(age) : 0
+        var pitch = cents + Double(pitchVibrato != 0 ? pitchVibrato * vibrato.value(age) : 0)
+            + Double(pitchLFO * mod) + Double(pitchEnv * env)
+        if age < glideFrames { pitch = pitch.plusProduct(glideCents, 1 - Double(age) / Double(glideFrames)) }
+        stride = stepForPitch(rate, pitch)
+        controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
+        controlMod = mod
+        steady = !usesLFO && pitchVibrato == 0 && pitchEnv == 0 && filterEnv == 0 && age >= glideFrames
+        if audible { prepareOutput(rate) }
+        dirtied = false
+    }
+
+    mutating func prepareOutput(_ rate: Double) {
+        resampler.setStride(stride)
+        modGain = volumeLFO != 0 ? powf(10, (controlMod * volumeLFO).clamped(-960, 120) / 200) : 1
+        filter.configure(rate, controlCutoff, q)
+    }
+}

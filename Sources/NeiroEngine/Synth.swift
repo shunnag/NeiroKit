@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+import NeiroCore
+
+struct MIDIStream {
+    var running = 0, first = 0
+    var pending = false, exclusive = false, overflow = false
+    var length = 0
+    let sysex: UnsafeMutablePointer<UInt8>
+    static let capacity = 1024
+
+    mutating func reset() { self = MIDIStream(sysex: sysex) }
+}
+
+struct Module {
+    var effects: Effects
+    var mix: Mix
+    var profile = Profile.auto
+    var master: Float = 1, attenuation: Float = 1, pan: Float = 0, tuning: Float = 0
+    var transpose = 0
+
+    mutating func reset(_ profile: Int, _ dual: Bool) {
+        self.profile = profile
+        master = 1
+        attenuation = 1
+        pan = 0
+        tuning = 0
+        transpose = 0
+        effects.reset(profile, dual)
+    }
+}
+
+extension Storage {
+    func streams() throws -> UnsafeMutablePointer<MIDIStream> {
+        try make(2) { MIDIStream(sysex: try buffer(repeating: UInt8(0), count: MIDIStream.capacity).baseAddress!) }
+    }
+
+    func drums(_ count: Int) throws -> Kit {
+        try make(count) { DrumSetup(keys: try buffer(repeating: DrumKey(), count: 128).baseAddress!) }
+    }
+}
+
+struct Synth: BitwiseCopyable {
+    let storage: Unmanaged<Storage>
+    var mapping: ToneMap
+    var bank: Bank { mapping.bank }
+    let rate: Double
+    var gain: Float = 0.5
+    var preferred = Profile.auto, device = 0
+    var dual = false, skipping = false
+    let channels: UnsafeMutablePointer<Channel>
+    let modules: UnsafeMutablePointer<Module>
+    let streams: UnsafeMutablePointer<MIDIStream>
+    let sharedDrums, localDrums: Kit
+    var voices: VoicePool
+    var noteSerial: UInt64 = 0
+    let samples, scratch, integerMix: UnsafeMutablePointer<Float>
+
+    init(_ bank: Bank, _ rate: Double, _ polyphony: Int, storage: Storage) throws {
+        self.storage = .passUnretained(storage)
+        self.mapping = ToneMap(bank)
+        self.rate = rate
+        channels = try storage.make(32) { Channel() }
+        modules = try storage.make(2) {
+            try Module(effects: Effects(rate: rate, storage: storage), mix: Mix(storage: storage))
+        }
+        streams = try storage.streams()
+        sharedDrums = try storage.drums(4)
+        localDrums = try storage.drums(32)
+        voices = try VoicePool(polyphony, storage: storage)
+        samples = try storage.allocate(Float.self, count: Mix.blockSize)
+        scratch = try storage.allocate(Float.self, count: 96)
+        integerMix = try storage.allocate(Float.self, count: Mix.blockSize * 2)
+        reset()
+    }
+
+    var silent: Bool {
+        voices.limit == 0 && !modules[0].effects.hasTail && (!dual || !modules[1].effects.hasTail)
+    }
+
+    func bus(_ part: Int) -> Int { dual ? part / 16 : 0 }
+    func mode(_ part: Int) -> Int { modules[bus(part)].profile }
+
+    mutating func configure(_ profile: UInt32, _ device: UInt32,
+                            _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int) throws {
+        if profile > Profile.mt32 { throw Failure(NEIRO_ERROR_PROFILE, "Unknown MIDI profile") }
+        if device > 15 { throw Failure(NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15") }
+        let next = Storage()
+        try mapping.configure(rules, count, storage: next)
+        storage.takeUnretainedValue().configuration = next
+        preferred = Int(profile)
+        self.device = Int(device)
+        reset()
+    }
+
+    mutating func advance(_ frames: Int) {
+        if frames <= 0 { return }
+        if !skipping {
+            modules[0].effects.clear()
+            modules[1].effects.clear()
+            skipping = true
+        }
+        for i in 0..<voices.limit where voices.slots[i].region != nil {
+            voices.slots[i].advance(frames, rate)
+        }
+        voices.trim()
+    }
+
+    // All destinations use the same voice, effects and timing path. Stride
+    // is one for separate channels and two for interleaved samples.
+    mutating func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+                         _ frames: Int, stride: Int, add: Bool) {
+        if frames <= 0 { return }
+        skipping = false
+        var offset = 0
+        while offset < frames {
+            let outL = left + offset * stride, outR = right + offset * stride
+            if silent {
+                if !add {
+                    outL.update(repeating: 0, count: (frames - offset) * stride)
+                    if stride == 1 { outR.update(repeating: 0, count: frames - offset) }
+                }
+                return
+            }
+            let count = min(Mix.blockSize, frames - offset)
+            modules[0].mix.clear()
+            if dual { modules[1].mix.clear() }
+            for i in 0..<voices.limit where voices.slots[i].region != nil {
+                let v = voices.slots.baseAddress! + i
+                let channel = v.pointee.channel, b = bus(channel)
+                let insert = modules[b].effects.variation.inserts(channel)
+                let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
+                modules[b].mix.add(v, samples, active, insert: insert)
+            }
+            voices.trim()
+            for b in 0..<(dual ? 2 : 1) {
+                let mix = modules[b].mix
+                let scale = gain * modules[b].master * modules[b].attenuation
+                let l = scale * min(1, 1 - modules[b].pan)
+                let r = scale * min(1, 1 + modules[b].pan)
+                if mix.sends != 0 || modules[b].effects.hasTail {
+                    modules[b].effects.apply(mix, count)
+                }
+                if add || b > 0 {
+                    for i in 0..<count {
+                        outL[stride * i] = outL[stride * i].plusProduct(mix.left[i], l)
+                        outR[stride * i] = outR[stride * i].plusProduct(mix.right[i], r)
+                    }
+                } else {
+                    // Start a new bus from positive zero just like the additive
+                    // mixer. A zero master gain must not imprint the sign of
+                    // the previous signal on PCM silence.
+                    for i in 0..<count {
+                        outL[stride * i] = Float.zero.plusProduct(mix.left[i], l)
+                        outR[stride * i] = Float.zero.plusProduct(mix.right[i], r)
+                    }
+                }
+            }
+            offset += count
+        }
+    }
+
+    mutating func mix(_ pcm: UnsafeMutablePointer<Int32>, _ frames: Int) {
+        var offset = 0
+        while offset < frames {
+            if silent { skipping = false; return }
+            let count = min(Mix.blockSize, frames - offset)
+            render(integerMix, integerMix + 1, count, stride: 2, add: false)
+            // Keep every bit of the existing Int32 mix until saturation.
+            // NaN contributes silence, infinities saturate at the endpoints.
+            for i in 0..<(2 * count) {
+                let x = integerMix[i].isNaN ? 0 : Double(integerMix[i])
+                let value = (x * 32_768).rounded() + Double(pcm[2 * offset + i])
+                pcm[2 * offset + i] = Int32(value.clamped(Double(Int32.min), Double(Int32.max)))
+            }
+            offset += count
+        }
+    }
+}

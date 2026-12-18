@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MIT
+
+struct Payload {
+    let bytes: UnsafePointer<UInt8>
+    let count: Int
+
+    subscript(_ index: Int) -> Int {
+        precondition(index >= 0 && index < count)
+        return Int(bytes[index])
+    }
+
+    var nibbles: Int {
+        var n = 0
+        for i in 0..<count {
+            if self[i] > 15 { return -1 }
+            n = (n << 4) | self[i]
+        }
+        return n
+    }
+}
+
+private extension Channel {
+    mutating func receiveSwitch(_ index: Int, _ value: Int) {
+        if value <= 1, let control = Receive(rawValue: index), control != .count {
+            receive[control] = value != 0
+        }
+    }
+
+    mutating func setPan(_ value: Int) {
+        randomPan = value == 0
+        cc[10] = value == 0 ? 64 : value
+    }
+}
+
+private func blockPart(_ block: Int) -> Int {
+    // In GS, block zero is the tenth part. Blocks 1..9 precede it.
+    block == 0 ? 9 : block <= 9 ? block - 1 : block
+}
+
+extension Synth {
+    mutating func systemExclusive(_ port: Int) {
+        let s = Payload(bytes: UnsafePointer(streams[port].sysex), count: streams[port].length)
+        let n = s.count, id = 0x10 + device
+        if n < 4 { return }
+        if (s[0] == 0x7e || s[0] == 0x7f) && (s[1] == 0x7f || s[1] == id) {
+            if s[0] == 0x7e && n == 4 && s[2] == 9 && (s[3] == 1 || s[3] == 3) {
+                initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
+            } else if s[0] == 0x7f && n == 6 && s[2] == 4 && s[3] == 1 {
+                modules[dual ? port : 0].master = Float((s[5] << 7) | s[4]) / 16_383
+            }
+            return
+        }
+        if s[1] != id { return }
+        if s[0] == 0x41 && (s[2] == 0x42 || s[2] == 0x16) && s[3] == 0x12 &&
+            n >= 9 && n <= (s[2] == 0x42 ? 136 : 264) {
+            var sum = 0
+            for i in 4..<n { sum += s[i] }
+            if sum & 127 != 0 { return }
+            let data = Payload(bytes: s.bytes + 7, count: n - 8)
+            if s[2] == 0x16 { mt32Message(port, s[4], s[5], s[6], data) }
+            else { gsMessage(port, s[4], s[5], s[6], data) }
+        } else if s[0] == 0x43 && s[2] == 0x4c && n >= 7 {
+            xgMessage(port, s[3], s[4], s[5], Payload(bytes: s.bytes + 6, count: n - 6))
+        }
+    }
+
+    private mutating func gsMessage(_ port: Int, _ high: Int, _ mid: Int, _ low: Int, _ data: Payload) {
+        let value = data[0], length = data.count
+        if high == 0 {
+            if length != 1 || value > 1 { return }
+            if mid == 0 && low == 0x7f {
+                dual = value != 0
+                initialize(0, gsProfile, keepDefaults: true)
+                if dual { initialize(1, gsProfile, keepDefaults: true) }
+            } else if mid == 1 && low < 32 && mode(low) != Profile.mt32 {
+                let part = (low & 16) + blockPart(low & 15)
+                setInput(part, (channels[part].input & ~16) | (value << 4))
+            }
+            return
+        }
+        // 40/41 address the receiving port, 50/51 the opposite group.
+        var port = port, high = high
+        if high == 0x50 || high == 0x51 { port ^= 1; high -= 0x10 }
+        if high != 0x40 && high != 0x41 { return }
+        let b = dual ? port : 0
+        if high == 0x40 && mid == 0 && low == 0x7f && length == 1 && value == 0 {
+            initialize(port, gsProfile, keepDefaults: true)
+            return
+        }
+        if modules[b].profile == Profile.xg || modules[b].profile == Profile.mt32 { return }
+        if high == 0x41 {
+            if mid >= 0x20 || length != 1 { return }
+            let offsets = SIMD16<UInt8>(255, 16, 2, 3, 4, 5, 6, 9, 10, 7, 0, 0, 0, 0, 0, 0)
+            if mid & 15 < 10 {
+                drumParameter(sharedDrums + (port * 2 + (mid >> 4)), low, Int(offsets[mid & 15]), value)
+            }
+            return
+        }
+        if mid == 0 {
+            if low == 0 && length == 4 {
+                let n = data.nibbles
+                if (24...2024).contains(n) { modules[b].tuning = Float(n - 1024) * 0.1; tune(port) }
+            } else if length == 1 {
+                if low == 4 { modules[b].master = Float(value) / 127 }
+                if low == 5 && (40...88).contains(value) { modules[b].transpose = value - 64; tune(port) }
+                if low == 6 && value != 0 { modules[b].pan = Float(value - 64) / 63 }
+            }
+            return
+        }
+        if mid == 1 && length == 1 {
+            if !dual || low < 0x40 { modules[b].effects.gsParameter(low, value) }
+            return
+        }
+
+        let part = port * 16 + blockPart(mid & 15), ch = channels + part
+        if mid >> 4 == 4 && length == 1 {
+            if low == 0 && value <= 3 {
+                ch.pointee.cc[32] = value
+                choose(part, ch.pointee.program)
+            } else if low == 1 && (1...3).contains(value) {
+                ch.pointee.mapZero = value
+                if ch.pointee.cc[32] == 0 { choose(part, ch.pointee.program) }
+            }
+            return
+        }
+        if mid >> 4 != 1 { return }
+        if low == 0 && length == 2 {
+            ch.pointee.cc[0] = value
+            choose(part, data[1])
+            return
+        }
+        if low == 0x17 && length == 2 {
+            let n = data.nibbles
+            if !(8...248).contains(n) { return }
+            ch.pointee.detuneHz = Float(n - 128) * 0.1
+        } else if low == 0x2a && length == 2 {
+            ch.pointee.fine = value * 128 + data[1]
+        } else if low == 0x40 && length == 12 {
+            for i in 0..<12 { ch.pointee.scale[i] = Int8(data[i] - 64) }
+        } else if length == 1 {
+            switch low {
+            case 0x02:
+                if value <= 16 { setInput(part, (ch.pointee.input & 16) | (value == 16 ? 64 : value)) }
+                return
+            case 0x03...0x12: return ch.pointee.receiveSwitch(low - 3, value)
+            case 0x13: if value <= 1 { ch.pointee.mono = value == 0 }; return
+            case 0x14: if value <= 2 { ch.pointee.assignment = value == 0 ? .single : .multi }; return
+            case 0x15: return setRhythm(part, value)
+            case 0x16: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
+            case 0x19: ch.pointee.cc[7] = value
+            case 0x1a: ch.pointee.velocityDepth = value; return
+            case 0x1b: ch.pointee.velocityOffset = value; return
+            case 0x1c: ch.pointee.setPan(value)
+            case 0x1d: ch.pointee.lowKey = value; return
+            case 0x1e: ch.pointee.highKey = value; return
+            case 0x21: ch.pointee.cc[93] = value
+            case 0x22: ch.pointee.cc[91] = value
+            case 0x23: return ch.pointee.receiveSwitch(Receive.bankSelect.rawValue, value)
+            case 0x24:
+                ch.pointee.receiveSwitch(Receive.bankLSB.rawValue, value)
+                if value == 0 { ch.pointee.cc[32] = 0 }
+                return
+            case 0x2c: if !dual { ch.pointee.cc[94] = value }
+            case 0x30...0x37:
+                let ids = SIMD8<Int8>(0, 1, 3, 4, 5, 6, 7, 2)
+                ch.pointee.modify[Int(ids[low - 0x30])] = Int8(value - 64)
+            default: return
+            }
+        } else { return }
+        update(part)
+    }
+
+    private mutating func xgMessage(_ port: Int, _ high: Int, _ mid: Int, _ low: Int, _ data: Payload) {
+        let value = data[0], length = data.count
+        if high == 0 && mid == 0 && (low == 0x7e || low == 0x7f) && length == 1 && value == 0 {
+            dual = false
+            initialize(port, Profile.xg, keepDefaults: true)
+            return
+        }
+        if modules[0].profile != Profile.xg || dual { return }
+        if high == 0 && mid == 0 {
+            if low == 0 && length == 4 {
+                let n = data.nibbles
+                if (0...2047).contains(n) { modules[0].tuning = Float(n - 1024) * 0.1; tune(port) }
+            } else if length == 1 {
+                if low == 4 { modules[0].master = Float(value) / 127 }
+                if low == 5 { modules[0].attenuation = Float(127 - value) / 127 }
+                if low == 6 && (40...88).contains(value) { modules[0].transpose = value - 64; tune(port) }
+                if low == 0x7d && value < 4 { sharedDrums[value].keys.update(repeating: DrumKey(), count: 128) }
+            }
+            return
+        }
+        if high == 2 && mid == 1 {
+            let pair = low == 0 || low == 0x20 || low == 0x40 || ((0x42...0x54).contains(low) && low & 1 == 0)
+            if length == (pair ? 2 : 1) { modules[0].effects.xgParameter(low, pair ? value * 128 + data[1] : value) }
+            return
+        }
+        if (0x30...0x33).contains(high) && length == 1 && low < 16 {
+            drumParameter(sharedDrums + (high & 3), mid, low, value)
+            return
+        }
+        if high != 8 || mid >= 32 { return }
+        let ch = channels + mid
+        if low == 9 && length == 2 {
+            let n = data.nibbles
+            if n < 0 { return }
+            ch.pointee.detuneHz = Float(n - 128) * 0.1
+        } else if length == 1 {
+            switch low {
+            case 1: ch.pointee.cc[0] = value; return
+            case 2: ch.pointee.cc[32] = value; return
+            case 3: return choose(mid, value)
+            case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
+            case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
+            case 6: if let a = Assignment(rawValue: value) { ch.pointee.assignment = a }; return
+            case 7: return setRhythm(mid, value)
+            case 8: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
+            case 0x0b: ch.pointee.cc[7] = value
+            case 0x0c: ch.pointee.velocityDepth = value; return
+            case 0x0d: ch.pointee.velocityOffset = value; return
+            case 0x0e: ch.pointee.setPan(value)
+            case 0x0f: ch.pointee.lowKey = value; return
+            case 0x10: ch.pointee.highKey = value; return
+            case 0x11: ch.pointee.dry = value
+            case 0x12: ch.pointee.cc[93] = value
+            case 0x13: ch.pointee.cc[91] = value
+            case 0x14: ch.pointee.cc[94] = value
+            case 0x15...0x1c: ch.pointee.modify[low - 0x15] = Int8(value - 64)
+            case 0x23: if (40...88).contains(value) { ch.pointee.bendSemitones = value - 64 }
+            case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
+            case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
+            case 0x6d: ch.pointee.lowVelocity = value; return
+            case 0x6e: ch.pointee.highVelocity = value; return
+            default: return
+            }
+        } else { return }
+        update(mid)
+    }
+}

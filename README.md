@@ -3,11 +3,11 @@
 [![macOS and iOS](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml/badge.svg)](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**macOS 13・iOS 16 以降で MIDI キーボードの演奏と MIDI ファイルの再生ができるフレームワークです。** ユーザーが選んだ SoundFont 2 で音を合成し、AVAudioEngine またはアプリのミキサーに渡せます。
+**macOS 15・iOS 18 以降で MIDI キーボードの演奏と MIDI ファイルの再生ができるフレームワークです。** ユーザーが選んだ SoundFont 2 で音を合成し、AVAudioEngine またはアプリのミキサーに渡せます。
 
 [English guide](Docs/English.md) · [ライブ演奏と測定](Docs/Live.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GS・XG・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
 
-MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクトを Swift と C++17 で実装しています。Core MIDI と音声ノードのコールバックは Objective-C++ で接続します。サードパーティーのライブラリへの依存はありません。
+MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクト、ライブ入力キューを [Swift で実装](Sources/NeiroEngine/) しています。Core MIDI と音声ノードのコールバック登録には [Objective-C](Sources/NeiroAudio/) を使います。サードパーティーのライブラリへの依存はありません。
 
 | 用途 | 使う API |
 | --- | --- |
@@ -17,7 +17,9 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
-**0.7.0 で音色間の音量バランスが変わります。** Sound Blaster の実機録音に合わせ、SF2 に記録された初期減衰を 50 あたり 2 dB に統一しました。ベロシティや音量操作のカーブは従来通りです。[測定結果とミックス時の注意](Docs/Host.md#sf2-の初期減衰)
+**0.8.0 の移行について**　最低対応 OS は macOS 15 と iOS 18 です。Swift と C の公開 API、保存状態の形式、0.7.0 の音量基準を維持しています。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
+
+**0.6 系以前から更新する場合**　Sound Blaster の実機録音に合わせ、SF2 に記録された初期減衰を 50 あたり 2 dB に統一しました。ベロシティや音量操作のカーブは従来通りです。[測定結果とミックス時の注意](Docs/Host.md#sf2-の初期減衰)
 
 ## iPhone・iPad で試す
 
@@ -25,7 +27,7 @@ Xcode の iOS アプリに下記の `NeiroKit` プロダクトを追加し、[So
 
 ## Mac で試す
 
-macOS 13 以降と Swift 6.2 以降を使用します。アプリと XCFramework のビルドには Xcode が必要です。
+macOS 15 以降と Swift 6.2 以降を使用します。アプリと XCFramework のビルドには Xcode が必要です。
 
 ```sh
 git clone https://github.com/shunnag/NeiroKit.git
@@ -66,7 +68,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.7.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.8.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。

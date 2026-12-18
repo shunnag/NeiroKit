@@ -120,7 +120,7 @@ int load_settings(NeiroSynth *s, const void *bytes, size_t size) {
 | 13,403 | 共有ドラム設定 4 組、各 2,059 バイト |
 | 21,639 | パート別ドラム設定 32 組、各 2,059 バイト |
 
-合計は 87,527 バイトです。容量は API に問い合わせてください。SF2 やファイルへの参照は入りません。受信途中の SysEx はデータの一部を含むため、保存ファイルは利用者のローカルに置いてください。[実装](../Sources/NeiroCore/Snapshot.cpp) と [動作テスト](../Tests/NeiroKitTests/SnapshotTests.swift) で各フィールドと互換性を確認できます。
+合計は 87,527 バイトです。容量は API に問い合わせてください。SF2 やファイルへの参照は入りません。受信途中の SysEx はデータの一部を含むため、保存ファイルは利用者のローカルに置いてください。[実装](../Sources/NeiroEngine/Snapshot.swift) と [動作テスト](../Tests/NeiroKitTests/SnapshotTests.swift) で各フィールドと互換性を確認できます。
 
 ## レベルを決める
 

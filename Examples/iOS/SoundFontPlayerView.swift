@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Add this view to an iOS 16+ SwiftUI app that links NeiroKit.
+// Add this view to an iOS 18+ SwiftUI app that links NeiroKit.
 import Foundation
 import NeiroKit
 import SwiftUI

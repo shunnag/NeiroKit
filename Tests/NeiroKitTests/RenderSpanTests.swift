@@ -29,8 +29,29 @@ import Testing
     }
 }
 
-/// A one-frame request always uses the individual-sample path. Compare it
-/// with large and irregular requests through envelope, loop and filter changes.
+@Test func mutedVoicesProduceBitExactSilence() throws {
+    let synth = try Fixture.synth(polyphony: 8)
+    synth.send([0x90, 60, 127])
+    let audible = synth.render(frames: 256)
+    #expect(audible.contains { $0 > 0 } && audible.contains { $0 < 0 })
+    synth.setGain(0)
+    #expect(synth.activeVoices > 0)
+    #expect(synth.render(frames: 257).allSatisfy { $0.bitPattern == 0 })
+    var left = [Float](repeating: 1, count: 129)
+    var right = left
+    left.withUnsafeMutableBufferPointer { l in
+        right.withUnsafeMutableBufferPointer { r in
+            synth.render(left: l, right: r)
+        }
+    }
+    #expect(left.allSatisfy { $0.bitPattern == 0 })
+    #expect(right.allSatisfy { $0.bitPattern == 0 })
+    synth.setGain(1)
+    #expect(peak(synth.render(frames: 256)) > 0)
+}
+
+/// Compare large and irregular requests to single-frame requests through
+/// envelope, loop and filter changes. VoiceChecks also tests scalar ticks.
 @Test func batchedRenderingPreservesIndividualSamples() throws {
     for depth in [16, 24] {
         for loop in [0, 1, 3] {

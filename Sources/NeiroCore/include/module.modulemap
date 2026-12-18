@@ -1,0 +1,4 @@
+module NeiroCore {
+    header "NeiroCore.h"
+    export *
+}

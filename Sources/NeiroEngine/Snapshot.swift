@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+
+struct ModuleState {
+    var profile = Profile.auto
+    var master: Float = 1, attenuation: Float = 1, pan: Float = 0, tuning: Float = 0
+    var transpose = 0
+    var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
+    var fx = EffectSettings()
+    var variation = VariationSettings()
+}
+
+private extension DrumSetup {
+    mutating func copy(from source: DrumSetup) {
+        keys.update(from: source.keys, count: 128)
+        preset = source.preset
+        tone = source.tone
+    }
+}
+
+private extension MIDIStream {
+    mutating func copy(from source: MIDIStream) {
+        let destination = sysex
+        self = MIDIStream(running: source.running, first: source.pending ? source.first : 0,
+                          pending: source.pending, exclusive: source.exclusive, overflow: source.overflow,
+                          length: source.length, sysex: destination)
+        // Never persist bytes from a completed or discarded message.
+        let count = overflow ? 0 : length
+        destination.update(from: source.sysex, count: count)
+        (destination + count).update(repeating: 0, count: Self.capacity - count)
+    }
+}
+
+// Stage all fields before changing the synth. No sample data, delay history
+// or pointers are serialized. Resolve addresses against the destination bank.
+private struct Snapshot {
+    var dual = false
+    var serial: UInt32 = 0
+    let modules: UnsafeMutablePointer<ModuleState>
+    let streams: UnsafeMutablePointer<MIDIStream>
+    let channels: UnsafeMutablePointer<Channel>
+    var drumIDs = SIMD32<UInt8>()
+    let shared, local: Kit
+
+    init(_ storage: Storage) throws {
+        modules = try storage.make(2) { ModuleState() }
+        streams = try storage.streams()
+        channels = try storage.make(32) { Channel() }
+        shared = try storage.drums(4)
+        local = try storage.drums(32)
+    }
+
+    mutating func transfer(_ codec: inout SnapshotCodec) throws {
+        try codec.flag(&dual)
+        try codec.uint32(&serial)
+        for i in 0..<2 { try codec.module(&modules[i]) }
+        for i in 0..<2 { try codec.stream(&streams[i]) }
+        for i in 0..<32 {
+            try codec.channel(&channels[i], &drumIDs[i], modules[dual ? i / 16 : 0].profile)
+        }
+        for i in 0..<4 { try codec.kit(&shared[i]) }
+        for i in 0..<32 { try codec.kit(&local[i]) }
+        try codec.require(codec.position == SnapshotCodec.size)
+    }
+
+    mutating func capture(_ s: Synth) throws {
+        dual = s.dual
+        serial = UInt32(truncatingIfNeeded: s.noteSerial)
+        for i in 0..<(dual ? 2 : 1) {
+            let m = s.modules[i]
+            modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
+                                     pan: m.pan, tuning: m.tuning, transpose: m.transpose,
+                                     mtReverb: m.effects.mtReverb, fx: m.effects.settings,
+                                     variation: m.effects.variation.settings)
+        }
+        for i in 0..<2 { streams[i].copy(from: s.streams[i]) }
+        channels.update(from: s.channels, count: 32)
+        for i in 0..<32 {
+            guard let kit = channels[i].drum else { continue }
+            if kit == s.localDrums + i { drumIDs[i] = 1 }
+            for j in 0..<4 where kit == s.sharedDrums + j { drumIDs[i] = UInt8(j + 2) }
+            guard drumIDs[i] != 0 else { throw SnapshotError.invalid }
+        }
+        for i in 0..<4 { shared[i].copy(from: s.sharedDrums[i]) }
+        for i in 0..<32 { local[i].copy(from: s.localDrums[i]) }
+    }
+
+    private func resolve(_ s: Synth, _ address: ToneAddress) -> Choice {
+        switch address.source {
+        case .direct:
+            guard let p = s.bank.find(address.bank, address.program) else { return .silent(Reason.missing) }
+            return Choice(p, Resolution.direct)
+        case .midi:
+            let choice = s.mapping.resolve(address.request, address.previousLSB)
+            if choice.resolution == Resolution.retained { return .silent(choice.reason) }
+            return choice
+        case .none: return .silent(0)
+        }
+    }
+
+    func bind(_ s: Synth) {
+        for i in 0..<4 { shared[i].preset = resolve(s, shared[i].tone).preset }
+        for i in 0..<32 { local[i].preset = resolve(s, local[i].tone).preset }
+        for i in 0..<32 {
+            let m = modules[dual ? i / 16 : 0]
+            let ch = channels + i
+            ch.pointee.masterCents = m.tuning.plusProduct(Float(m.transpose), 100)
+            ch.pointee.lastKit = resolve(s, ch.pointee.kitTone).preset
+            let choice = resolve(s, ch.pointee.tone)
+            ch.pointee.preset = choice.preset
+            // Keep ignored requests visible after restoring the sounding tone.
+            if ch.pointee.selection.resolution == Resolution.retained || ch.pointee.tone.source == .none { continue }
+            if ch.pointee.tone.source == .midi {
+                let r = ch.pointee.tone.request
+                if r.map == Profile.xg && r.kind == Kind.melodic && choice.preset != nil {
+                    ch.pointee.lastLSB = choice.variation
+                }
+                if r.kind == Kind.drum && r.program != ch.pointee.selection.program {
+                    ch.pointee.selection.resolution = choice.preset != nil ? Resolution.fallback : Resolution.silent
+                    continue
+                }
+            }
+            ch.pointee.selection.resolution = choice.resolution
+            ch.pointee.selection.reason = choice.reason
+        }
+    }
+
+    func commit(_ s: inout Synth) {
+        for i in 0..<s.voices.limit { s.voices.slots[i].region = nil }
+        s.voices.trim()
+        s.dual = dual
+        s.skipping = false
+        s.noteSerial = UInt64(serial)
+        for i in 0..<2 {
+            let m = modules[i]
+            s.modules[i].profile = m.profile
+            s.modules[i].master = m.master
+            s.modules[i].attenuation = m.attenuation
+            s.modules[i].pan = m.pan
+            s.modules[i].tuning = m.tuning
+            s.modules[i].transpose = m.transpose
+            s.modules[i].effects.clear()
+            s.modules[i].effects.mtReverb = m.mtReverb
+            s.modules[i].effects.settings = m.fx
+            s.modules[i].effects.variation.restore(m.variation)
+            s.streams[i].copy(from: streams[i])
+        }
+        for i in 0..<4 { s.sharedDrums[i].copy(from: shared[i]) }
+        for i in 0..<32 { s.localDrums[i].copy(from: local[i]) }
+        s.channels.update(from: channels, count: 32)
+        for i in 0..<32 {
+            let id = Int(drumIDs[i])
+            s.channels[i].drum = id == 0 ? nil : id == 1 ? s.localDrums + i : s.sharedDrums + (id - 2)
+        }
+    }
+}
+
+@_cdecl("neiro_synth_snapshot_size")
+public func snapshotSize(_ handle: OpaquePointer?) -> Int {
+    handle == nil ? 0 : SnapshotCodec.size
+}
+
+@_cdecl("neiro_synth_snapshot")
+public func saveState(_ handle: OpaquePointer?, _ buffer: UnsafeMutableRawPointer?, _ capacity: Int) -> Int {
+    guard let handle, let buffer, UInt(bitPattern: capacity) >= SnapshotCodec.size else { return 0 }
+    let storage = Storage()
+    defer { withExtendedLifetime(storage) {} }
+    do {
+        var image = try Snapshot(storage)
+        try image.capture(Instrument(handle).pointee)
+        var writer = SnapshotCodec(writing: buffer)
+        var crc: UInt32 = 0
+        try writer.header(&crc)
+        try image.transfer(&writer)
+        crc = SnapshotCodec.checksum(buffer)
+        writer = SnapshotCodec(writing: buffer)
+        try writer.header(&crc)
+        return SnapshotCodec.size
+    } catch { return 0 }
+}
+
+@_cdecl("neiro_synth_restore")
+public func restoreState(_ handle: OpaquePointer?, _ buffer: UnsafeRawPointer?, _ size: Int) -> Int32 {
+    guard let handle, let buffer, size == SnapshotCodec.size else { return 0 }
+    let storage = Storage()
+    defer { withExtendedLifetime(storage) {} }
+    do {
+        var reader = SnapshotCodec(reading: buffer)
+        var crc: UInt32 = 0
+        try reader.header(&crc)
+        guard crc == SnapshotCodec.checksum(buffer) else { return 0 }
+        var image = try Snapshot(storage)
+        try image.transfer(&reader)
+        let synth = Instrument(handle)
+        image.bind(synth.pointee)
+        image.commit(&synth.pointee)
+        return 1
+    } catch { return 0 }
+}

@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MIT
+import Darwin
+
+private extension Envelope {
+    @inline(__always)
+    func limit(_ n: Int) -> Int { stage == .sustain || stage == .done ? n : min(n, remaining) }
+}
+
+private struct Filtered: SampleProcessor {
+    var filter: Filter
+    var amplitude: Float
+    let multiplier, delta, gain, modGain: Float
+
+    @inline(__always)
+    mutating func process(_ x: Float) -> Float {
+        let output = filter.processActive(x) * gain * amplitude * modGain
+        amplitude = delta.plusProduct(amplitude, multiplier)
+        return output
+    }
+}
+
+extension Voice {
+    @inline(__always)
+    private func loops(_ layer: Layer) -> Bool {
+        let mode = Int(layer.pointee.gen[.modes]) & 3
+        return mode == 1 || (mode == 3 && !releasing)
+    }
+
+    // A nil bank advances the same modulation clock without reading PCM.
+    @inline(__always)
+    mutating func tick(_ bank: Bank?, _ rate: Double) -> Float {
+        var amplitude = volume.next()
+        if volume.stage == .done { region = nil; return 0 }
+        let env = modulation.next()
+        if volume.stage == .delay { age &+= 1; return 0 }
+        if dirtied || age & 15 == 0 { control(rate, env, audible: bank != nil) }
+        else if bank != nil && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
+        age &+= 1
+        let layer = region!
+        let loop = loops(layer)
+        if loop && position >= Double(layer.pointee.loopEnd) {
+            wrapped = true
+            let begin = Double(layer.pointee.loopBegin)
+            let length = Double(layer.pointee.loopEnd - layer.pointee.loopBegin)
+            position = begin + fmod(position - begin, length)
+        }
+        if position >= Double(layer.pointee.end) { region = nil; return 0 }
+        guard let bank else { position += stride; return 0 }
+        let sample = resampler.sample(bank, layer, position, loop, wrapped)
+        position += stride
+        if fadeFrame < fadeLength {
+            amplitude *= Float(fadeFrame) / Float(fadeLength)
+            fadeFrame += 1
+        }
+        return filter.process(sample) * gain * amplitude * modGain
+    }
+
+    mutating func render(_ bank: Bank, _ rate: Double, _ samples: UnsafeMutablePointer<Float>,
+                         _ frames: Int, scratch: UnsafeMutablePointer<Float>) -> Int {
+        // Group the exact control ticks of this request. A MIDI event always
+        // ends the request, so cached pitch steps cannot pass a controller.
+        var steps = SIMD4<Double>()
+        let vibratoOnly = frames >= 17 && frames <= 64 && region != nil && pitchVibrato != 0 &&
+            pitchLFO == 0 && pitchEnv == 0 && filterEnv == 0 && filterLFO == 0 && volumeLFO == 0 &&
+            age >= glideFrames && fadeFrame == fadeLength
+        if vibratoOnly {
+            var i = (16 - Int(age & 15)) & 15
+            if i == 0 && dirtied { i = 16 }
+            while i < frames {
+                let pitch = cents + Double(pitchVibrato * vibrato.value(age &+ UInt64(i)))
+                steps[i / 16] = stepForPitch(rate, pitch)
+                i += 16
+            }
+        }
+        var n = 0
+        while n < frames, let layer = region {
+            var count = min(frames - n, 16 - Int(age & 15))
+            let available = modulation.limit(volume.limit(count))
+            if available >= 1 && volume.stage != .done && fadeFrame == fadeLength {
+                count = available
+                if volume.stage == .delay {
+                    (samples + n).update(repeating: 0, count: count)
+                    volume.move(count)
+                    modulation.move(count)
+                    age &+= UInt64(count)
+                    n += count
+                    continue
+                }
+                if dirtied || age & 15 == 0 {
+                    if vibratoOnly && !dirtied {
+                        stride = steps[n / 16]
+                        resampler.setStride(stride)
+                    } else {
+                        control(rate, modulation.level, audible: true)
+                    }
+                }
+                let loop = loops(layer)
+                var amp = volume.level
+                let multiplier = volume.multiplier, delta = volume.delta
+                let gain = gain, modGain = modGain
+                var filtered = Filtered(filter: filter, amplitude: amp, multiplier: multiplier,
+                                        delta: delta, gain: gain, modGain: modGain)
+                var unfiltered = Unfiltered()
+                // A steady voice can cross the next control tick but not an
+                // envelope boundary. Otherwise stop at the first of the two.
+                var length = count
+                if steady {
+                    length = frames - n
+                    if volume.remaining != 0 { length = min(length, volume.remaining) }
+                    if modulation.remaining != 0 { length = min(length, modulation.remaining) }
+                }
+                let output = samples + n
+                var success: Bool
+                while true {
+                    if filter.bypass {
+                        success = resampler.span(bank, layer, &position, stride, loop, wrapped, output, length,
+                                                 scratch: scratch, processor: &unfiltered)
+                    } else {
+                        success = resampler.span(bank, layer, &position, stride, loop, wrapped, output, length,
+                                                 scratch: scratch, processor: &filtered)
+                    }
+                    // Only the shorter control interval may fit in scratch
+                    // or stop in time for a loop boundary.
+                    if success || length == count { break }
+                    length = count
+                }
+                if success {
+                    count = length
+                    modulation.move(count)
+                    if !filter.bypass {
+                        filter = filtered.filter
+                        volume.level = filtered.amplitude
+                    } else if volume.remaining == 0 || (multiplier == 1 && delta == 0) {
+                        for i in n..<(n + count) { samples[i] = samples[i] * gain * amp * modGain }
+                    } else {
+                        for i in n..<(n + count) {
+                            samples[i] = samples[i] * gain * amp * modGain
+                            amp = delta.plusProduct(amp, multiplier)
+                        }
+                        volume.level = amp
+                    }
+                    if volume.remaining != 0 { volume.remaining -= count }
+                    age &+= UInt64(count)
+                    n += count
+                    continue
+                }
+            }
+            let end = n + (available == 0 ? 1 : count)
+            while n < end && region != nil {
+                samples[n] = tick(bank, rate)
+                n += 1
+            }
+        }
+        return n
+    }
+
+    mutating func advance(_ frames: Int, _ rate: Double) {
+        // A control step, envelope transition or wrap takes the same tick
+        // as an audible frame. Batch only the frames between these events.
+        var frames = frames
+        while frames != 0, let layer = region {
+            if volume.stage == .done { region = nil; break }
+            var n = dirtied || age & 15 == 0 ? 0 : min(frames, 16 - Int(age & 15))
+            n = modulation.limit(volume.limit(n))
+            if n != 0 && volume.stage != .delay {
+                let end = Double(loops(layer) ? layer.pointee.loopEnd : layer.pointee.end)
+                var moved = 0
+                while moved < n && position < end {
+                    position += stride
+                    moved += 1
+                }
+                n = moved
+            }
+            if n != 0 {
+                volume.move(n)
+                modulation.move(n)
+                age &+= UInt64(n)
+                frames -= n
+            } else {
+                _ = tick(nil, rate)
+                frames -= 1
+            }
+        }
+        filter.x1 = 0
+        filter.x2 = 0
+        filter.y1 = 0
+        filter.y2 = 0
+        fadeFrame = 0
+        fadeLength = Int((rate * 0.002).rounded())
+    }
+}

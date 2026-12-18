@@ -39,7 +39,7 @@ let tone = synth.selection(channel: 1)  // API のスロット番号は 0 始ま
 ```
 
 - C では `neiro_synth_configure(synth, NEIRO_MT32, 0, NULL, 0)` を使います。プロファイル番号は 7 です。初期状態で A・B それぞれの MIDI チャンネル 2〜9 を通常音色、10 をリズムに使います。1 と 11〜16 は無音です。チャンネルを再割り当てしても、問い合わせ用のスロットは A が 1〜9、B が 17〜25 のままです。
-- 通常音色の初期 PC は順に `68, 48, 95, 78, 41, 3, 110, 122`、ベンド幅は上下 12 半音です。RPN 0 の CC6 で 0〜24 半音に変更できます。バンク選択は無視します。手動の規則、SF2 のバンク 127 の同じ PC、[楽器の種類から選んだ GM 代替音色](../Sources/NeiroCore/MT32.cpp) の順に探します。候補がなければ 0:0、さらに SF2 内で最初の通常音色の順に試します。
+- 通常音色の初期 PC は順に `68, 48, 95, 78, 41, 3, 110, 122`、ベンド幅は上下 12 半音です。RPN 0 の CC6 で 0〜24 半音に変更できます。バンク選択は無視します。手動の規則、SF2 のバンク 127 の同じ PC、[楽器の種類から選んだ GM 代替音色](../Sources/NeiroEngine/MT32.swift) の順に探します。候補がなければ 0:0、さらに SF2 内で最初の通常音色の順に試します。
 - リズムの PC は固定です。手動の規則は `map: mt32`、`kind: drum`、`variation: 0`、`program: 0` で、CM-32L 配列のキットを割り当てます。既定では 128:127 を使います。発音キーは 35〜51、54、56、60〜73、75〜108 の 67 個です。音の長さと Note Off への反応は SF2 に依存します。
 - 専用キットがなければ 128:0 を使い、35 と 44 を 36 と 46 に読み替えます。76〜108 の効果音は 128:56 にある GS の効果音 52〜84 に対応します。標準キットのみで効果音キットがない場合、この範囲は無音です。演奏中のキーの読み替えはキットの選択結果に影響しません。
 
@@ -180,6 +180,6 @@ XG Variation はタイプ MSB `05`（Delay L,C,R）、`06`（Delay L,R）、`07`
 
 ### 実装時の参照資料
 
-[音色番号の定義](../Sources/NeiroCore/Programs.hpp) は有効な番号をビットで表現しています。参照した範囲は [SC-55 の音色表](https://cdn.roland.com/assets/media/pdf/SC-55_OM.pdf#page=68)、[SC-88Pro のマップとドラム表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=156)、[MU80 の音色と効果音表](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=25) です。
+[音色番号の定義](../Sources/NeiroEngine/Programs.swift) は有効な番号をビットで表現しています。参照した範囲は [SC-55 の音色表](https://cdn.roland.com/assets/media/pdf/SC-55_OM.pdf#page=68)、[SC-88Pro のマップとドラム表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=156)、[MU80 の音色と効果音表](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=25) です。
 
 受信処理では Roland の [MIDI Implementation](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=190) と [DT1 と各アドレス](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=195)、Yamaha の [MIDI Data Format](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=10)、[エフェクト](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=15)、[マルチパートとドラム設定](https://data.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=18) を参照しました。

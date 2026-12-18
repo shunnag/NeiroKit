@@ -2,9 +2,11 @@
 
 [日本語](../README.md) · [SwiftUI for iOS](../Examples/iOS/) · [MIDI profile reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
 
-NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files and turns MIDI byte streams into stereo PCM on macOS 13+ and iOS 16+. The Swift, Objective-C++ and C++17 implementation includes a MIDI decoder, a tempo map, a SoundFont 2 reader, a sample synthesizer and effects. `MIDIPlayer` uses AVAudioEngine. Apps with their own audio graphs can render directly to buffers. The package has no third-party dependencies.
+NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files and turns MIDI byte streams into stereo PCM on macOS 15+ and iOS 18+. The [Swift engine](../Sources/NeiroEngine/) handles MIDI, SoundFont 2 loading, synthesis, effects and the live event queue. A small [Objective-C adapter](../Sources/NeiroAudio/) installs the Core MIDI and audio callbacks. `MIDIPlayer` uses AVAudioEngine. Apps with their own audio graphs can render directly to buffers. The package has no third-party dependencies.
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
+
+**Upgrading to 0.8.0.** Set deployment targets to macOS 15 or iOS 18 or later. The Swift API, C ABI, snapshot format and 0.7.0 levels remain compatible. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
 
 **Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). Velocity, CC7, CC11 and custom modulators retain their original curves. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
 
@@ -16,7 +18,7 @@ The host controls the audio session category, activation and background behavior
 
 ## Try the Mac player
 
-Use macOS 13 or later, Swift 6.2 or later and Xcode.
+Use macOS 15 or later, Swift 6.2 or later and Xcode.
 
 ```sh
 git clone https://github.com/shunnag/NeiroKit.git
@@ -48,7 +50,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.7.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.8.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -116,10 +118,12 @@ Activate the host's audio session before checking the output rate. Use the actua
 - Send complete MIDI 1.0 channel voice messages with `live.send(0x90, 60, 106)` and `live.send(0x80, 60)`. Pass a Core MIDI host timestamp in `at:` to schedule an event. Zero requests the next render. Late events move to the first frame, and future events use the nearest sample offset. Timestamps are host ticks.
 - Use `try live.makeMIDIInputPort(client: client)` to create an input on your Core MIDI client. Use `MIDIPortConnectSource` to connect a selected endpoint. Disconnect the source, dispose the port and call `live.panic()` on teardown. If you already receive MIDI 1.0 packets, forward the borrowed list with `live.receive(events)`. A group filter can select one UMP group from 0 through 15. Live input skips SysEx and MIDI 2.0 channel voice messages.
 - Multiple threads can submit events. Use one output consumer per instrument. Hosts providing their own buffers can call `live.render(left:right:at:)` with the first frame's output time. Zero drains pending events without applying their timestamps. The input and pending queues hold 1,024 events each. An overflow increments `overruns` and triggers a reset to avoid stuck notes. A panic resets controllers, programs, notes, pending events and tails on the next nonempty render.
-- The initializer above fixes the selected preset on all channels and ignores program changes. To switch programs, call `font.preparing(_:maximumSampleBytes:)` with all required presets and pass the resulting bank to `LiveInstrument(prepared:sampleRate:)`. Only those presets are available for lookup. The default 64 MiB allowance covers shared decoded PCM. Metadata, voice state and effects require additional memory.
+- The initializer above fixes the selected preset on all channels and ignores program changes. To switch programs, call `font.preparing(_:maximumSampleBytes:)` with all required presets and pass the resulting bank to `LiveInstrument(prepared:sampleRate:)`. Prepare the resolved destinations reported by `Synthesizer.selection(channel:)`. A subset retains the original GS/XG layout hints, including when a second subset is made. Only the selected presets are playable. The default 64 MiB allowance covers shared decoded PCM. Metadata, voice state and effects require additional memory.
 - The default is to preserve SF2 timing. `trimDefaultDelay: true` skips the common envelope delay if the earliest layer starts at the normal SF2 minimum of 1/1,024 s. It retains relative layer offsets, attacks and any actual silence in the PCM. `limiting: true` uses a linked stereo limiter with no lookahead. Raw float output may exceed ±1.
 
 `lastRenderFrameCount` shows the most recent render size. Try 128 or 64 frames when the route supports them. A 64-frame block lasts 1.33 ms at 48 kHz. The total input-to-output time also depends on event delivery, callback timing, the attack and the output device. The library never changes the system output settings.
+
+During setup the engine decodes selected samples, builds filter tables and allocates the voice pool. The live callbacks then use fixed storage and atomic queues. Run `Scripts/check-realtime.sh` to inspect optimized LLVM IR for each supported slice. The check follows direct calls from the audio and MIDI callbacks and rejects unexpected external calls, indirect calls and Swift runtime operations such as reference counting. It cannot predict OS scheduling or the cost of a host's own callbacks.
 
 ### Benchmarks
 

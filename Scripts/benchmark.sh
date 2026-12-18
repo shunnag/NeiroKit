@@ -61,11 +61,10 @@ done
 if ((frames > 4096 || seconds > 60 || notes > 10000)); then usage >&2; exit 2; fi
 if [[ -n $bank && $bank != /* ]]; then bank="$PWD/$bank"; fi
 cd "$(dirname "$0")/.."
-root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/neiro-bench.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 if [[ $metal == yes ]]; then
-    xcrun clang++ -std=c++17 -O3 -fobjc-arc -mmacosx-version-min=13.0 Benchmarks/Dispatch.mm \
+    xcrun clang++ -std=c++17 -O3 -fobjc-arc -mmacosx-version-min=15.0 Benchmarks/Dispatch.mm \
         -framework Metal -framework Foundation -o "$work/dispatch"
     "$work/dispatch"
     exit
@@ -85,20 +84,35 @@ if [[ -z $bank ]]; then
 fi
 [[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
 cxx=$(xcrun -f clang++)
-flags=(-std=c++17 -mmacosx-version-min=13.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
+flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
 compile() {
     local core=$1 dest=$2
     mkdir "$dest"
     (cd "$dest" && printf '%s\0' "$core"/*.cpp |
         xargs -0 -n 1 -P 4 "$cxx" "${flags[@]}" -I"$core/include" -c)
 }
-compile "$root/Sources/NeiroCore" "$work/current"
-current=(-ISources/NeiroCore/include "$work"/current/*.o)
+Scripts/compile-engine.sh "$work/Engine.o"
+current=(-ISources/NeiroCore/include "$work/Engine.o")
+# Compile only the benchmark driver with Clang. Let Swift link the engine
+# and its system runtime, including when comparing an older C++ tag.
+link_client() {
+    local output=$1 client=$2
+    shift 2
+    local -a includes=() objects=()
+    for arg in "$@"; do
+        case "$arg" in
+            -I*|-D*) includes+=("$arg");;
+            *) objects+=("$arg");;
+        esac
+    done
+    "$cxx" "${flags[@]}" "${includes[@]}" -c "$client" -o "$output.o"
+    xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$output.o" "${objects[@]}" -lc++ -o "$output"
+}
 if [[ $live == yes ]]; then
     run_live() {
         local name=$1
         shift
-        "$cxx" "${flags[@]}" "$@" Benchmarks/Instrument.cpp -o "$work/$name"
+        link_client "$work/$name" Benchmarks/Instrument.cpp "$@"
         echo "# $name, timestamped live input (SF2 default delay trimmed when eligible)"
         "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
         cut -d, -f1-6,13 "$work/$name.csv" > "$work/$name.hashes"
@@ -111,10 +125,12 @@ if [[ $live == yes ]]; then
     if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/instrument.hashes"; fi
     exit
 fi
-"$cxx" "${flags[@]}" -fobjc-arc "${current[@]}" -ISources/NeiroAudio/include \
-    Sources/NeiroAudio/Audio.mm Benchmarks/LiveLatency.mm -framework CoreMIDI \
-    -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
 if [[ $device == yes ]]; then
+    audio=(-fobjc-arc -ISources/NeiroCore/include -ISources/NeiroAudio/include)
+    xcrun clang -O3 -mmacosx-version-min=15.0 "${audio[@]}" -c Sources/NeiroAudio/Audio.m -o "$work/Audio.o"
+    "$cxx" "${flags[@]}" "${audio[@]}" -c Benchmarks/LiveLatency.mm -o "$work/Latency.o"
+    xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$work/Engine.o" "$work/Audio.o" "$work/Latency.o" -lc++ \
+        -framework CoreMIDI -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
     args=(--notes "$notes")
     if [[ $builtin == yes ]]; then args+=(--built-in); fi
     if [[ $trim != no ]]; then args+=("$trim"); fi
@@ -126,12 +142,12 @@ fi
 run_render() {
     local name=$1
     shift
-    "$cxx" "${flags[@]}" "$@" Benchmarks/Render.cpp -o "$work/$name"
+    link_client "$work/$name" Benchmarks/Render.cpp "$@"
     echo "# $name, 48000 Hz"
     "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
     cut -d, -f1-4,13 "$work/$name.csv" > "$work/$name.hashes"
     if [[ $sweep == yes ]]; then
-        "$cxx" "${flags[@]}" "$@" Benchmarks/Presets.cpp -o "$work/sweep"
+        link_client "$work/sweep" Benchmarks/Presets.cpp "$@"
         "$work/sweep" "$bank" | tee -a "$work/$name.hashes"
     fi
 }
@@ -144,5 +160,5 @@ run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
 diff -u "$work/mapped.hashes" "$work/prepared.hashes"
 if [[ $compare == yes ]]; then diff -u "$work/v$tag.hashes" "$work/mapped.hashes"; fi
 echo "# controllers, 96000 Hz, 64 frames"
-"$cxx" "${flags[@]}" "${current[@]}" Benchmarks/Controllers.cpp -o "$work/controllers"
+link_client "$work/controllers" Benchmarks/Controllers.cpp "${current[@]}"
 "$work/controllers" "$bank"

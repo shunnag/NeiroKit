@@ -15,9 +15,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>NeiroPlayer</string>
     <key>CFBundleExecutable</key><string>NeiroPlayer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>11</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>0.8.0</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>CFBundleDocumentTypes</key><array>
         <dict>

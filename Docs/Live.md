@@ -2,7 +2,7 @@
 
 [導入](../README.md) · [SwiftUI の演奏画面](../Examples/Live/) · [iOS アプリの作り方](../Examples/iOS/) · [C API](../Sources/NeiroCore/include/NeiroCore.h) · [English](English.md#live-performance)
 
-`LiveInstrument` は macOS 13・iOS 16 以降で使える低遅延の演奏用シンセです。選んだ音色の波形を演奏前に展開し、出力側が要求したフレームだけを合成します。音声セッション・接続する機器・バッファの設定はアプリで決めます。
+`LiveInstrument` は macOS 15・iOS 18 以降で使える低遅延の演奏用シンセです。選んだ音色の波形を演奏前に展開し、出力側が要求したフレームだけを合成します。音声セッション・接続する機器・バッファの設定はアプリで決めます。
 
 | やりたいこと | 使う API |
 | --- | --- |
@@ -97,7 +97,8 @@ func fill(_ live: LiveInstrument, left: UnsafeMutableBufferPointer<Float>,
 - 入力は複数スレッドから送れます。出力は 1 楽器につき 1 系統とし、`makeSourceNode` と手動レンダーを並行して使わないでください。準備した音色のデータは別々の楽器から共有できます。
 - 受信キューと時刻待ちキューは各 1,024 件です。長い曲の全イベントをまとめて投入する用途には `MIDIRenderer` を使ってください。入力あふれは `overruns` に記録され、自動で全消音し、離鍵の欠落による鳴り続けを防ぎます。`send` は不正なメッセージや受信キュー超過で `false` を返します。
 - `panic()` は次の空でないレンダーで待機イベント、発音、残響を破棄し、チャンネルとコントローラーを初期状態に戻します。楽器の固定音色は維持します。切断時や演奏をやり直すときに使います。
-- ネイティブの入力と出力のコールバック内では SF2 のファイルを読まず、ヒープ確保やロック待ちを行いません。`Scripts/check-realtime.sh` は対応する Clang で呼び出し先も含めて静的に検査します。ホスト側のコードや OS のスケジュールを含めた時間の保証はありません。
+- ライブ演奏では Release ビルドを使用します。選択した波形の展開、補間係数の計算、発音用メモリの確保は初期化時に済ませます。入力キューは Swift の `Synchronization.Atomic` を使います。演奏中のコールバックから SF2 のファイルを読む処理やヒープ確保、ロック待ちを省いています。
+- [`Scripts/check-realtime.sh`](../Scripts/check-realtime.sh) は macOS、iOS、シミュレータの各アーキテクチャで最適化後の LLVM IR を調べます。Objective-C のコールバックから Swift の呼び出し先までたどり、間接呼び出し、参照カウント操作、許可していない外部関数の呼び出しを検出します。対応する Clang では関数の `nonblocking` 属性も検査します。ホスト側のコードや OS のスケジュールを含めた時間の保証はありません。
 
 ## 音色とメモリ
 
@@ -113,6 +114,8 @@ func prepareBand(_ font: SoundFont, rate: Double) throws -> LiveInstrument {
     return try LiveInstrument(prepared: ready, sampleRate: rate, configuration: .init(profile: .gm))
 }
 ```
+
+GS と XG の音色を収めた SF2 では、元のバンクの判定情報を引き継ぎます。たとえば、SC-88 の音色を別の番号のピアノで再生する場合は、`Synthesizer.selection(channel:)` の `target` が示すプリセットだけを準備できます。判定に使ったほかの音色の波形は不要です。
 
 指定したプリセットが元の SF2 に存在しない場合は準備に失敗します。準備したバンクに含まれる音色だけが音色検索や代替の対象です。演奏中に足りない音色をディスクから追加読み込みすることはありません。[音色マップ](MIDI.md) で使う代替先も準備に含めてください。
 

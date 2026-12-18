@@ -112,3 +112,44 @@ private let second = SoundFontAddress(bank: 0, program: 1)
         }
     }
 }
+
+/// A live instrument may only need the resolved targets. Other patches whose
+/// labels identified a mixed GM/GS/XG layout must not need to be decoded.
+@Test func preparedSubsetsPreserveMapAliases() throws {
+    let source = try Wire.combined()
+    let requests: [(MIDIProfile, UInt8, UInt8, UInt8, UInt16, UInt16)] = [
+        (.automatic, 8, 2, 3, 8, 0),
+        (.sc88, 8, 2, 3, 8, 0),
+        (.sc55Map, 8, 1, 3, 0, 3),
+        (.sc55Map, 16, 1, 0, 2, 0),
+        (.xg, 0, 64, 33, 2, 33)
+    ]
+    for (profile, msb, lsb, program, bank, preset) in requests {
+        let config = MIDIConfiguration(profile: profile)
+        let request = Wire.select(msb, lsb, program)
+        let reference = try Synthesizer(soundFont: source, configuration: config)
+        reference.send(request)
+        let selected = try #require(reference.selection())
+        let target = try #require(selected.target)
+        #expect(target == SoundFontAddress(bank: bank, program: preset))
+        #expect(selected.resolution == .alias)
+        reference.send([0x90, 60, 100])
+        let expected = reference.render(frames: 1024)
+        #expect(peak(expected) > 0)
+        let ready = try source.preparing([second, target])
+        for subset in [ready, try ready.preparing([target])] {
+            let synth = try Synthesizer(soundFont: subset, configuration: config)
+            synth.send(request)
+            #expect(synth.selection() == selected)
+            let live = try LiveInstrument(prepared: subset, sampleRate: 48_000, configuration: config)
+            try #require(live.send(0xb0, 0, msb))
+            try #require(live.send(0xb0, 32, lsb))
+            try #require(live.send(0xc0, program))
+            try #require(live.send(0x90, 60, 100))
+            var actual = [Float](repeating: .zero, count: expected.count)
+            actual.withUnsafeMutableBufferPointer { live.render(into: $0) }
+            #expect(actual.elementsEqual(expected))
+            #expect(live.overruns == 0)
+        }
+    }
+}

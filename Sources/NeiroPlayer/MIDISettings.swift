@@ -238,7 +238,7 @@ private struct RuleEditor: View {
                 Picker("マップ", selection: $map) {
                     ForEach(MIDIProfile.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                .onChange(of: map) { value in
+                .onChange(of: map) { _, value in
                     if value != .xg && (kind == .sfx || kind == .sfxKit) { kind = .melodic }
                 }
                 Picker("種類", selection: $kind) {
@@ -329,7 +329,7 @@ private struct PresetChoices: View {
                 if choices.isEmpty { Text("一致する音色はありません。").foregroundStyle(.secondary) }
             }
             .onAppear { if let selected { proxy.scrollTo(selected, anchor: .center) } }
-            .onChange(of: choices) { rows in
+            .onChange(of: choices) { _, rows in
                 if let id = rows.first { proxy.scrollTo(id, anchor: .top) }
             }
             .onMoveCommand { direction in

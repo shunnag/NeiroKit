@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT
+// A one-frame render request can use the fast path. Use the actual scalar
+// tick as the oracle, including full generator updates on every message.
+enum VoiceChecks {
+    static func run() {
+        let handle = openBank(CommandLine.arguments[1], nil, 0)!
+        defer { freeBank(handle) }
+        let bank = UnsafePointer<Bank>(handle).pointee
+        let tone = bank.presets.baseAddress!
+        let first = tone.pointee.regions[0]
+        let tables = Tables.shared!
+        let storage = Storage()
+        defer { withExtendedLifetime(storage) {} }
+        let output = try! storage.allocate(Float.self, count: 64)
+        let scratch = try! storage.allocate(Float.self, count: 96)
+        let layer = try! storage.make(1) { first }
+        let decoded = try! storage.allocate(Float.self, count: first.end - first.begin)
+        bank.decode(start: first.begin, count: first.end - first.begin, into: decoded)
+        let route = Modulator(source: 0x81, destination: UInt16(Generator.filterCutoff.rawValue),
+                              amount: -700, amountSource: 0, transform: 0)
+        let custom = try! storage.copy([route])
+        var verified = 0
+        for rate: Double in [8_000, 44_100, 48_000, 96_000] {
+            for variant in 0..<64 {
+                var r = first
+                r.pcm = variant & 1 == 0 ? nil : UnsafePointer(decoded)
+                r.gen[.modes] = variant & 2 == 0 ? 1 : 3
+                r.loopBegin = r.begin + 29
+                r.loopEnd = r.loopBegin + [1, 7, 32, 85][(variant >> 2) & 3]
+                r.gen[.filterCutoff] = variant & 4 == 0 ? 13_500 : 8_400
+                r.gen[.filterQ] = variant & 4 == 0 ? 0 : 40
+                r.gen[.volDelay] = variant & 8 == 0 ? -12_000 : -32_768
+                r.gen[.volAttack] = -11_500
+                r.gen[.volHold] = -11_000
+                r.gen[.volDecay] = -10_000
+                r.gen[.volSustain] = 80
+                r.gen[.volRelease] = -6_000
+                if variant & 16 != 0 {
+                    r.gen[.modEnvPitch] = 200
+                    r.gen[.modLFOVolume] = 3
+                    r.gen[.modLFOFilter] = 230
+                }
+                if variant & 32 != 0 { r.modulators = custom }
+                layer.pointee = r
+                var channel = Channel()
+                var voice = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
+                let key = 35 + variant
+                voice.start(channel, tone: tone, layer: layer, part: 0, key: key, sampleKey: key,
+                            velocity: 127, serial: 1, rate: rate)
+                var scalar = voice
+                for block in 0..<70 {
+                    if voice.region == nil { break }
+                    if block == 51 { voice.off(); scalar.off() }
+                    if block % 7 == 2 {
+                        channel.bend = 7000 + 44 * block
+                        channel.cc[1] = block
+                        channel.cc[11] = 120 - block
+                        channel.aftertouch = block
+                        let fields = ControlChanges.pitch | ControlChanges.level | ControlChanges.vibrato
+                        voice.update(channel, rate, initial: false, fields: fields)
+                        scalar.update(channel, rate, initial: false)
+                    }
+                    let count = 1 + (block * 23 + variant) % 64
+                    let written = voice.render(bank, rate, output, count, scratch: scratch)
+                    var i = 0
+                    while i < count && scalar.region != nil {
+                        let sample = scalar.tick(bank, rate)
+                        precondition(i < written && sample.bitPattern == output[i].bitPattern,
+                                     "Voice mismatch \(rate) \(variant) \(block) \(i)")
+                        i += 1
+                    }
+                    precondition(i == written && scalar.age == voice.age && scalar.position == voice.position)
+                    precondition((scalar.region == nil) == (voice.region == nil))
+                    verified += i
+                }
+            }
+        }
+        print("Verified \(verified) frames against scalar voice and full controller updates")
+    }
+}

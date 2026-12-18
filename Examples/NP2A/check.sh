@@ -19,8 +19,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/neiro-port.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 if [ -z "$search" ]; then
     # The synthesizer is identical for both guest CPU configurations.
-    mkdir "$out/lib"
-    (cd "$out/lib" && xcrun clang++ -std=c++17 -O2 -I"$src/include" -c "$src"/*.cpp)
+    "$here/../../Scripts/compile-engine.sh" "$out/Engine.o"
 fi
 
 check_core() {
@@ -34,14 +33,14 @@ check_core() {
         i286) set -- -I"$up/i286c" ;;
     esac
     for file in "$here/NeiroPort.c" "$here/Check.c" "$up/cbus/mpu98ii.c" "$up/sound/sound.c"; do
-        xcrun clang -std=gnu11 -O2 -I"$host/port/include" -I"$up" "$@" \
+        xcrun clang -std=gnu11 -O2 -mmacosx-version-min=15.0 -I"$host/port/include" -I"$up" "$@" \
             "$headers" -DSUPPORT_SOUND_SB16 -DSUPPORT_SMPU98 -DVAEG_FIX \
             -DOSLANG_UTF8 -DOSLINEBREAK_LF -c "$file" -o "$dir/$(basename "$file").o"
     done
     if [ -n "$search" ]; then
         xcrun clang -F"$search" -framework NeiroKit -Xlinker -rpath -Xlinker "$search" "$dir"/*.o -o "$dir/check"
     else
-        xcrun clang++ "$out/lib"/*.o "$dir"/*.o -o "$dir/check"
+        xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$out/Engine.o" "$dir"/*.o -o "$dir/check"
     fi
     "$dir/check" "$bank" > "$dir/result"
     cat "$dir/result"

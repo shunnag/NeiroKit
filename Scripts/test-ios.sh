@@ -19,7 +19,7 @@ cat > Package.swift <<'SWIFT'
 import PackageDescription
 let package = Package(
     name: "NeiroHost",
-    platforms: [.iOS(.v16), .macOS(.v13)],
+    platforms: [.iOS(.v18), .macOS(.v15)],
     dependencies: [.package(path: "NeiroKit")],
     targets: [
         .testTarget(name: "NeiroKitTests", dependencies: [
@@ -43,11 +43,11 @@ import json, sys
 phones = [(tuple(map(int, runtime.rsplit("iOS-", 1)[1].split("-"))), d["udid"])
           for runtime, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime
           for d in devices if "iPhone" in d["name"]]
-print(max((p for p in phones if p[0][0] >= 16), default=((), ""))[1])
+print(max((p for p in phones if p[0][0] >= 18), default=((), ""))[1])
 ')
     fi
     if [[ -z $device ]]; then
-        echo 'No iOS 16+ simulator. Install a runtime or use --build-only.' >&2
+        echo 'No iOS 18+ simulator. Install a runtime or use --build-only.' >&2
         exit 1
     fi
     xcodebuild "${args[@]}" -destination "platform=iOS Simulator,id=$device" test

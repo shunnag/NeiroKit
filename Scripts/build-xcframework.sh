@@ -7,7 +7,7 @@ work=$(mktemp -d "$PWD/.build/framework.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 bundle="$work/NeiroKit.xcframework"
 
-# The C++ implementation is private. Only the public C ABI goes into each slice.
+# Only the public C ABI header is installed in each framework slice.
 mkdir "$work/core"
 cp Sources/NeiroCore/include/NeiroCore.h "$work/core"
 cp Sources/NeiroAudio/include/NeiroAudio.h "$work/core"
@@ -25,7 +25,7 @@ MAP
 build_variant() {
     local sdk_name=$1 platform=$2 triple=$3 module=$4 minimum=$5
     shift 5
-    local sdk root framework version resources modules info_key arch dir src
+    local sdk root framework version resources modules info_key arch dir
     local -a binaries=()
     sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
     root="$work/$sdk_name"
@@ -62,8 +62,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>11</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
+    <key>CFBundleVersion</key><string>12</string>
+    <key>CFBundleShortVersionString</key><string>0.8.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>
@@ -73,18 +73,17 @@ PLIST
         echo "Building $sdk_name $arch"
         dir="$root/$arch"
         mkdir "$dir"
-        for src in Sources/NeiroCore/*.cpp; do
-            xcrun --sdk "$sdk_name" clang++ -target "$arch-apple-$triple" -isysroot "$sdk" -O3 -std=c++17 \
-                -ISources/NeiroCore/include -c "$src" -o "$dir/$(basename "$src").o"
-        done
-        xcrun --sdk "$sdk_name" clang++ -target "$arch-apple-$triple" -isysroot "$sdk" -O3 -std=c++17 \
-            -fobjc-arc -I"$work/core" -c Sources/NeiroAudio/Audio.mm -o "$dir/Audio.mm.o"
+        Scripts/compile-engine.sh "$dir/Engine.o" "$sdk_name" "$arch-apple-$triple"
+        xcrun --sdk "$sdk_name" clang -target "$arch-apple-$triple" -isysroot "$sdk" -O3 \
+            -fobjc-arc -I"$work/core" -c Sources/NeiroAudio/Audio.m -o "$dir/Audio.m.o"
         xcrun --sdk "$sdk_name" swiftc -target "$arch-apple-$triple" -sdk "$sdk" -I "$work/core" -swift-version 6 -O \
             -parse-as-library -whole-module-optimization -enable-library-evolution \
             -module-name NeiroKit -emit-module -emit-module-path "$dir/NeiroKit.swiftmodule" \
             -emit-module-interface-path "$modules/$arch-apple-$module.swiftinterface" \
             -emit-library -Xlinker -install_name -Xlinker "@rpath/${version#"$root/"}"/NeiroKit \
-            Sources/NeiroKit/*.swift "$dir"/*.o -lc++ -framework AVFAudio -framework CoreMIDI -o "$dir/NeiroKit"
+            -Xlinker -unexported_symbol -Xlinker '_$s11NeiroEngine*' \
+            -Xlinker -unexported_symbol -Xlinker '_nk_*' \
+            Sources/NeiroKit/*.swift "$dir"/*.o -framework AVFAudio -framework CoreMIDI -o "$dir/NeiroKit"
         binaries+=("$dir/NeiroKit")
     done
     xcrun lipo -create "${binaries[@]}" -output "$version/NeiroKit"
@@ -92,9 +91,9 @@ PLIST
 }
 
 # Never combine device and simulator binaries with lipo, even on Apple silicon.
-build_variant macosx MacOSX macosx13.0 macos 13.0 arm64 x86_64
-build_variant iphoneos iPhoneOS ios16.0 ios 16.0 arm64
-build_variant iphonesimulator iPhoneSimulator ios16.0-simulator ios-simulator 16.0 arm64 x86_64
+build_variant macosx MacOSX macosx15.0 macos 15.0 arm64 x86_64
+build_variant iphoneos iPhoneOS ios18.0 ios 18.0 arm64
+build_variant iphonesimulator iPhoneSimulator ios18.0-simulator ios-simulator 18.0 arm64 x86_64
 xcodebuild -create-xcframework \
     -framework "$work/macosx/NeiroKit.framework" \
     -framework "$work/iphoneos/NeiroKit.framework" \
@@ -177,9 +176,9 @@ check_variant() {
         fi
     done
 }
-check_variant macos-arm64_x86_64 macosx macosx13.0 arm64 x86_64
-check_variant ios-arm64 iphoneos ios16.0 arm64
-check_variant ios-arm64_x86_64-simulator iphonesimulator ios16.0-simulator arm64 x86_64
+check_variant macos-arm64_x86_64 macosx macosx15.0 arm64 x86_64
+check_variant ios-arm64 iphoneos ios18.0 arm64
+check_variant ios-arm64_x86_64-simulator iphonesimulator ios18.0-simulator arm64 x86_64
 rm -rf .build/NeiroKit.xcframework
 mv "$bundle" .build/
 echo "$PWD/.build/NeiroKit.xcframework"

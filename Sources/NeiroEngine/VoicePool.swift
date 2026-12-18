@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+
+// Keep slot order, including holes, for mixing and voice stealing. A burst
+// can fill empty slots in order without rescanning the same occupied prefix.
+struct VoicePool {
+    let slots: UnsafeMutableBufferPointer<Voice>
+    var limit = 0, occupiedPrefix = 0
+    var addedBegin = 0, addedEnd = 0
+
+    init(_ count: Int, storage: Storage) throws {
+        guard let tables = Tables.shared else { throw Failure.noMemory }
+        let empty = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
+        slots = try storage.buffer(repeating: empty, count: count)
+    }
+
+    mutating func trackAdditions() {
+        addedBegin = slots.count
+        addedEnd = 0
+    }
+
+    mutating func include(_ index: Int) {
+        limit = max(limit, index + 1)
+        addedBegin = min(addedBegin, index)
+        addedEnd = max(addedEnd, index + 1)
+    }
+
+    mutating func trim() {
+        occupiedPrefix = 0
+        while limit > 0 && slots[limit - 1].region == nil { limit -= 1 }
+    }
+
+    private mutating func allocate(_ part: Int, _ tone: Tone, _ layer: Layer, _ serial: UInt64, _ rate: Double) -> Int {
+        let group = layer.pointee.gen[.exclusiveClass]
+        if group == 0 {
+            while occupiedPrefix < limit && slots[occupiedPrefix].region != nil { occupiedPrefix += 1 }
+            if occupiedPrefix < slots.count { return occupiedPrefix }
+        }
+        var candidate = -1
+        for i in slots.indices {
+            guard let r = slots[i].region else { candidate = i; continue }
+            if group != 0 && slots[i].note != serial && slots[i].channel == part &&
+                slots[i].preset == tone && r.pointee.gen[.exclusiveClass] == group {
+                slots[i].pressed = false
+                slots[i].sostenuto = false
+                slots[i].volume.finish(Int(rate * 0.005))
+            }
+            if candidate >= 0 && slots[candidate].region == nil { continue }
+            // Prefer a fading voice, then the oldest. Preserve new layers.
+            if candidate < 0 || (slots[i].releasing && !slots[candidate].releasing) ||
+                (slots[i].releasing == slots[candidate].releasing && slots[i].note < slots[candidate].note) {
+                candidate = i
+            }
+        }
+        return candidate
+    }
+
+    mutating func trigger(_ ch: Channel, _ tone: Tone, _ part: Int, _ key: Int,
+                          _ sampleKey: Int, _ velocity: Int, _ serial: UInt64, _ rate: Double) {
+        tone.pointee.play(key: sampleKey, velocity: velocity) { layer in
+            let i = allocate(part, tone, layer, serial, rate)
+            if i < 0 || (slots[i].region != nil && slots[i].note == serial) { return false }
+            slots[i].start(ch, tone: tone, layer: layer, part: part, key: key,
+                           sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate)
+            include(i)
+            return true
+        }
+    }
+}
+
+extension Synth {
+    mutating func noteOn(_ part: Int, _ key: Int, _ velocity: Int) {
+        let ch = channels[part]
+        guard var tone = ch.preset, key >= ch.lowKey, key <= ch.highKey,
+              velocity >= ch.lowVelocity, velocity <= ch.highVelocity else { return }
+        let drum = ch.drum?.pointee.keys[key]
+        if drum?.noteOn == false { return }
+        // Match Note Off to the original key when a kit remaps the sample.
+        var sampleKey = key
+        if drum != nil && mode(part) == Profile.mt32 && ch.selection.resolution != Resolution.direct {
+            guard let kit = mt32Rhythm(ch, &sampleKey) else { return }
+            tone = kit
+        }
+        var velocity = velocity
+        if ch.velocityDepth != 64 || ch.velocityOffset != 64 {
+            velocity = min(127, max(1, velocity * ch.velocityDepth / 64 + 2 * (ch.velocityOffset - 64)))
+        }
+        let mono = ch.mono && !(drum != nil && mode(part) == Profile.xg)
+        let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
+        let group = drum?.group ?? 0
+        let slots = voices.slots
+        if mono || single || group != 0 {
+            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+                if mono || (single && slots[i].key == key) || (group != 0 && slots[i].drumKey.group == group) {
+                    slots[i].pressed = false
+                    slots[i].sostenuto = false
+                    slots[i].volume.finish(Int(rate * 0.005))
+                }
+            }
+        }
+        noteSerial &+= 1
+        voices.trigger(ch, tone, part, key, sampleKey, velocity, noteSerial, rate)
+        channels[part].lastKey = key
+        channels[part].portamentoSource = -1
+    }
+
+    func noteOff(_ part: Int, _ key: Int) {
+        // Release every layer of the oldest still-depressed Note On.
+        var first = UInt64.max
+        let slots = voices.slots
+        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part &&
+            slots[i].key == key && slots[i].pressed && slots[i].drumKey.noteOff {
+            first = min(first, slots[i].note)
+        }
+        for i in 0..<voices.limit where slots[i].region != nil && slots[i].note == first &&
+            slots[i].channel == part && slots[i].key == key {
+            slots[i].pressed = false
+            if !slots[i].sostenuto && channels[part].cc[64] < 64 { slots[i].off() }
+        }
+    }
+
+    func release(_ part: Int, ignorePedals: Bool) {
+        let slots = voices.slots
+        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+            slots[i].pressed = false
+            if ignorePedals { slots[i].sostenuto = false }
+            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off() }
+        }
+    }
+
+    func update(_ part: Int, _ changes: UnsafeMutablePointer<ControlChanges>? = nil,
+                _ fields: UInt8 = ControlChanges.all) {
+        if let changes {
+            changes.pointee.pending |= 1 << part
+            changes.pointee.fields[part] |= fields
+            return
+        }
+        let slots = voices.slots, ch = channels[part]
+        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+            slots[i].update(ch, rate, initial: false, fields: fields)
+        }
+    }
+}

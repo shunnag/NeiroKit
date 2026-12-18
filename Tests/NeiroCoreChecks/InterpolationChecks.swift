@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+// Exercise the actual scalar and batched paths, including their filter callback.
+private struct Counting: SampleProcessor {
+    var count = 0
+    mutating func process(_ sample: Float) -> Float {
+        count += 1
+        return sample * Float(count)
+    }
+}
+
+enum InterpolationChecks {
+    static func run() {
+        let handle = openBank(CommandLine.arguments[1], nil, 0)!
+        defer { freeBank(handle) }
+        let bank = UnsafePointer<Bank>(handle).pointee
+        let first = bank.presets[0].regions[0]
+        precondition(first.end - first.begin >= 128)
+        let storage = Storage()
+        defer { withExtendedLifetime(storage) {} }
+        let decoded = try! storage.allocate(Float.self, count: 128)
+        for i in 0..<128 { decoded[i] = bank.sample(first, first.begin + i) }
+        let block = try! storage.allocate(Float.self, count: 64)
+        let scratch = try! storage.allocate(Float.self, count: 96)
+        var plain = Unfiltered()
+        var filter = Resampler(Tables.shared!.kernels)
+        var verified = 0, scalar = 0
+        for mode in 0...2 {
+            let r = try! storage.make(1) { Region() }
+            r.pointee.begin = mode == 2 ? 0x7fff0000 : first.begin
+            r.pointee.end = r.pointee.begin + 128
+            r.pointee.pcm = mode == 0 ? nil : UnsafePointer(decoded)
+            // Straddle every rounding boundary, including phase 512.
+            for half in stride(from: 1, to: 1024, by: 2) {
+                let at = Double(r.pointee.begin + 32) + Double(half) / 1024
+                for position in [at.nextDown, at, at.nextUp] {
+                    for step in [0.5, 1.0, 1.71875] {
+                        filter.setStride(step)
+                        var cursor = position, p = position
+                        precondition(filter.span(bank, r, &cursor, step, false, false, block, 13,
+                                                 scratch: scratch, processor: &plain))
+                        for i in 0..<13 {
+                            precondition(block[i] == filter.sample(bank, r, p, false, false))
+                            p += step
+                            verified += 1
+                        }
+                        precondition(cursor == p)
+                    }
+                }
+            }
+            for start in [0, 1, 15, 16, 36] {
+                for length in [1, 2, 3, 8, 13, 15, 16, 17, 31, 32, 33, 47, 65, 92] {
+                    r.pointee.loopBegin = r.pointee.begin + start
+                    r.pointee.loopEnd = r.pointee.loopBegin + length
+                    for wrapped in [false, true] {
+                        for loop in [false, true] {
+                            let begin = Double(wrapped ? r.pointee.loopBegin : r.pointee.begin)
+                            let end = Double(loop ? r.pointee.loopEnd : r.pointee.end)
+                            for step in [0.001, 0.089, 0.31, 0.5, 0.999, 1.0, 1.3, 3.87, 7.1] {
+                                filter.setStride(step)
+                                let positions = [begin, begin + 0.9999, begin + 14.9, end - 29.1, end - 15.25, end - 0.04]
+                                for position in positions where position >= begin && position < end {
+                                    for count in [4, 5, 8, 15, 16, 17, 32, 63, 64] {
+                                        var cursor = position, processor = Counting()
+                                        let success = filter.span(bank, r, &cursor, step, loop, wrapped, block, count,
+                                                                  scratch: scratch, processor: &processor)
+                                        if !success {
+                                            precondition(cursor == position && processor.count == 0)
+                                            scalar += 1
+                                            continue
+                                        }
+                                        var p = position
+                                        for i in 0..<count {
+                                            precondition(p < end)
+                                            let one = filter.sample(bank, r, p, loop, wrapped)
+                                            precondition(one.isFinite && one * Float(i + 1) == block[i])
+                                            p += step
+                                            verified += 1
+                                        }
+                                        precondition(cursor == p && processor.count == count)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        precondition(verified > 0 && scalar > 0)
+        print("Verified \(verified) samples and \(scalar) cursor-preserving fallbacks")
+    }
+}

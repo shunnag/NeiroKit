@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: MIT
+
+private extension Channel {
+    func allows(_ control: Int) -> Bool {
+        if control >= 120 { return true }
+        if !receive[.controlChange] { return false }
+        switch control {
+        case 0: return receive[.bankSelect]
+        case 32: return receive[.bankSelect] && receive[.bankLSB]
+        case 1: return receive[.modWheel]
+        case 5, 65, 84: return receive[.portamento]
+        case 7: return receive[.volumeCC]
+        case 10: return receive[.panCC]
+        case 11: return receive[.expressionCC]
+        case 64: return receive[.holdPedal]
+        case 66: return receive[.sostenutoPedal]
+        case 67: return receive[.softPedal]
+        case 98, 99: return receive[.nonRegistered]
+        case 100, 101: return receive[.registered]
+        default: return true
+        }
+    }
+
+    mutating func resetControllers() {
+        let previous = cc
+        cc = Channel().cc
+        cc[0] = previous[0]
+        cc[7] = previous[7]
+        cc[10] = previous[10]
+        cc[32] = previous[32]
+        for i in 71...74 { cc[i] = previous[i] }
+        cc[91] = previous[91]
+        cc[93] = previous[93]
+        cc[94] = previous[94]
+        paramMSB = 127
+        paramLSB = 127
+        nrpn = false
+        portamentoSource = -1
+        pressure = MIDIValues()
+        aftertouch = 0
+        bend = 8192
+    }
+}
+
+extension Synth {
+    mutating func controllers(_ part: Int, _ cc: Int, _ value: Int,
+                              _ changes: UnsafeMutablePointer<ControlChanges>? = nil) {
+        let ch = channels + part
+        let old = ch.pointee.cc[cc]
+        ch.pointee.cc[cc] = value
+        let slots = voices.slots
+        switch cc {
+        case 0, 32: return // Latched by the next Program Change.
+        case 1: return update(part, changes, ControlChanges.vibrato)
+        case 7, 11: return update(part, changes, ControlChanges.level)
+        case 64, 66:
+            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+                if cc == 66 && old < 64 && value >= 64 && slots[i].pressed { slots[i].sostenuto = true }
+                if cc == 66 && value < 64 { slots[i].sostenuto = false }
+                if !slots[i].pressed && !slots[i].sostenuto && ch.pointee.cc[64] < 64 { slots[i].off() }
+            }
+        case 5, 65: return
+        case 84:
+            ch.pointee.portamentoSource = value
+            return
+        case 98...101:
+            let nrpn = cc < 100
+            if ch.pointee.nrpn != nrpn {
+                ch.pointee.paramMSB = 127
+                ch.pointee.paramLSB = 127
+            }
+            ch.pointee.nrpn = nrpn
+            if cc & 1 != 0 { ch.pointee.paramMSB = value }
+            else { ch.pointee.paramLSB = value }
+            return
+        case 6, 38, 96, 97:
+            dataEntry(part, cc, value)
+            return
+        case 10: ch.pointee.randomPan = false
+        case 71...74:
+            if mode(part) == Profile.xg {
+                let target: Modify = switch cc {
+                case 71: .resonance
+                case 72: .releaseTime
+                case 73: .attackTime
+                default: .brightness
+                }
+                ch.pointee[target] = value - 64
+            }
+        case 120:
+            for i in 0..<voices.limit where slots[i].channel == part { slots[i].region = nil }
+            voices.trim()
+            let b = bus(part)
+            for i in 0..<voices.limit where slots[i].region != nil && bus(slots[i].channel) == b { return }
+            modules[b].effects.clear()
+            return
+        case 121:
+            ch.pointee.resetControllers()
+            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+                slots[i].sostenuto = false
+                if !slots[i].pressed { slots[i].off() }
+            }
+        case 123...127:
+            if cc >= 126 { ch.pointee.mono = cc == 126 }
+            release(part, ignorePedals: false)
+            return
+        default: break
+        }
+        update(part, changes)
+    }
+
+    mutating func message(_ port: Int, _ status: Int, _ a: Int, _ b: Int,
+                          _ changes: UnsafeMutablePointer<ControlChanges>? = nil) {
+        let input = (port << 4) | (status & 15)
+        for part in 0..<32 where channels[part].input == input {
+            let ch = channels + part
+            switch status & 0xf0 {
+            case 0x80, 0x90:
+                if !ch.pointee.receive[.notes] { continue }
+                if status & 0x10 != 0 && b != 0 { noteOn(part, a, b) }
+                else { noteOff(part, a) }
+            case 0xa0:
+                if mode(part) == Profile.xg && ch.pointee.drum != nil { continue }
+                if ch.pointee.receive[.polyPressure] {
+                    ch.pointee.pressure[a] = b
+                    update(part, changes)
+                }
+            case 0xb0:
+                if !ch.pointee.allows(a) { continue }
+                if mode(part) == Profile.mt32 && a < 120 && a != 1 && a != 6 && a != 7 &&
+                    a != 10 && a != 11 && a != 64 && a != 100 && a != 101 { continue }
+                if mode(part) == Profile.xg {
+                    if ch.pointee.drum != nil && (a == 67 || a == 84) { continue }
+                    if (a == 0 || a == 32) && part % 16 == 9 && ch.pointee.rhythm != 0 { continue }
+                }
+                controllers(part, a, b, changes)
+            case 0xc0:
+                if ch.pointee.receive[.programChange] { choose(part, a) }
+            case 0xd0:
+                if ch.pointee.receive[.channelPressure] {
+                    ch.pointee.aftertouch = a
+                    update(part, changes, ControlChanges.vibrato)
+                }
+            case 0xe0:
+                if ch.pointee.receive[.pitch] {
+                    ch.pointee.bend = a | (b << 7)
+                    update(part, changes, ControlChanges.pitch)
+                }
+            default: break
+            }
+        }
+    }
+
+    mutating func write(_ port: Int, _ byte: UInt8) {
+        let s = streams + port
+        if byte >= 0xf8 {
+            if byte == 0xff { reset() }
+            return // Realtime bytes may interrupt a channel message or SysEx.
+        }
+        if byte & 0x80 != 0 {
+            if byte == 0xf7 && s.pointee.exclusive && !s.pointee.overflow { systemExclusive(port) }
+            s.pointee.running = byte < 0xf0 ? Int(byte) : 0
+            s.pointee.exclusive = byte == 0xf0
+            s.pointee.pending = false
+            s.pointee.overflow = false
+            s.pointee.length = 0
+            return
+        }
+        if s.pointee.exclusive {
+            if s.pointee.length < MIDIStream.capacity {
+                s.pointee.sysex[s.pointee.length] = byte
+                s.pointee.length += 1
+            } else { s.pointee.overflow = true }
+        } else if s.pointee.running != 0 {
+            let single = s.pointee.running & 0xe0 == 0xc0
+            if single || s.pointee.pending {
+                message(port, s.pointee.running, single ? Int(byte) : s.pointee.first, single ? 0 : Int(byte))
+                s.pointee.pending = false
+            } else {
+                s.pointee.first = Int(byte)
+                s.pointee.pending = true
+            }
+        }
+    }
+}

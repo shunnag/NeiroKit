@@ -3,7 +3,7 @@
 // AVAudioEngine render requests. Every buffer is zeroed before it leaves this
 // source node. No microphone, recording or external MIDI. No hardware changes
 // unless --built-in --quantum <64|128> are both requested.
-#include "../Sources/NeiroAudio/Render.hpp"
+#include "../Sources/NeiroAudio/Render.h"
 #include "OutputDevice.hpp"
 #include <algorithm>
 #include <atomic>
@@ -24,7 +24,7 @@ void check(bool ok, const char *message) {
 
 struct Probe {
     NeiroLive *live{};
-    neiro::audio::Limiter limiter{};
+    NKLimiter limiter{};
     double ticksPerFrame{};
     std::atomic<uint64_t> received{0};
     std::atomic<bool> armed{false};
@@ -35,7 +35,7 @@ struct Probe {
 
     OSStatus render(BOOL *silence, const AudioTimeStamp *stamp, UInt32 frames, AudioBufferList *out) {
         auto begin = AudioGetCurrentHostTime();
-        OSStatus result = neiro::audio::render(live, &limiter, silence, stamp, frames, out);
+        OSStatus result = NKRender(live, &limiter, silence, stamp, frames, out);
         auto end = AudioGetCurrentHostTime();
         if (result) return result;
         blocks.fetch_add(1, std::memory_order_relaxed);
@@ -129,7 +129,7 @@ int measure(const char *path, int count, bool trim, UInt32 quantum) {
                                AudioBufferList *out) noexcept NEIRO_REALTIME {
             return p->render(silent, stamp, frames, out);
         };
-        AVAudioSourceNode *node = neiro::audio::sourceNode(fmt, block);
+        AVAudioSourceNode *node = NKSourceNode(fmt, block);
         [engine attachNode:node];
         [engine connect:node to:engine.mainMixerNode format:fmt];
         [engine prepare];

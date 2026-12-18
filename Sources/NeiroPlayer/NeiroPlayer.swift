@@ -104,7 +104,7 @@ private struct PlayerView: View {
                 }
             }
         }
-        .onChange(of: library.selected) { _ in showSettings = false }
+        .onChange(of: library.selected) { showSettings = false }
         .dropDestination(for: URL.self) { urls, _ in
             library.open(urls)
             return !urls.isEmpty
@@ -189,7 +189,7 @@ private struct Presets: View {
         } primaryAction: { ids in
             if let id = ids.first { audition(bank.presets[id]) }
         }
-        .onChange(of: filter) { _ in selected = nil }
+        .onChange(of: filter) { selected = nil }
         .sheet(item: $performance) { row in LiveKeyboardView(font: bank, preset: row.preset) }
     }
 }

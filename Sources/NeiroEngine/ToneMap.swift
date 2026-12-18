@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+import Darwin
+import NeiroCore
+
+enum Profile {
+    static let auto = Int(NEIRO_AUTO.rawValue), gm = Int(NEIRO_GM.rawValue)
+    static let sc55 = Int(NEIRO_SC55.rawValue), map55 = Int(NEIRO_SC55_MAP.rawValue)
+    static let sc88 = Int(NEIRO_SC88.rawValue), pro = Int(NEIRO_SC88_PRO.rawValue)
+    static let xg = Int(NEIRO_XG.rawValue), mt32 = Int(NEIRO_MT32.rawValue)
+}
+
+enum Kind {
+    static let melodic = Int(NEIRO_MELODIC.rawValue), drum = Int(NEIRO_DRUM.rawValue)
+    static let sfx = Int(NEIRO_SFX.rawValue), sfxKit = Int(NEIRO_SFX_KIT.rawValue)
+}
+
+enum Resolution {
+    static let exact = UInt8(NEIRO_EXACT.rawValue), rule = UInt8(NEIRO_RULE.rawValue)
+    static let alias = UInt8(NEIRO_ALIAS.rawValue), fallback = UInt8(NEIRO_FALLBACK.rawValue)
+    static let retained = UInt8(NEIRO_RETAINED.rawValue), silent = UInt8(NEIRO_SILENT.rawValue)
+    static let direct = UInt8(NEIRO_DIRECT.rawValue)
+}
+
+enum Reason {
+    static let program = UInt8(NEIRO_UNKNOWN_PROGRAM.rawValue), bank = UInt8(NEIRO_UNKNOWN_BANK.rawValue)
+    static let missing = UInt8(NEIRO_MISSING_PRESET.rawValue), conflict = UInt8(NEIRO_CONFLICTING_PRESET.rawValue)
+    static let unused = UInt8(NEIRO_UNUSED_MSB.rawValue), drum = UInt8(NEIRO_DRUM_BANK.rawValue)
+}
+
+struct Request {
+    var map = 0, kind = 0, msb = 0, lsb = 0, program = 0
+
+    var variation: Int {
+        if kind == Kind.drum || kind == Kind.sfxKit || map == Profile.mt32 { return 0 }
+        return map == Profile.xg ? lsb : msb
+    }
+}
+
+struct Choice {
+    var preset: Tone?
+    let resolution: UInt8
+    let variation: Int
+    let reason: UInt8
+
+    init(_ preset: Tone?, _ resolution: UInt8, _ variation: Int = 0, _ reason: UInt8 = 0) {
+        self.preset = preset
+        self.resolution = resolution
+        self.variation = variation
+        self.reason = reason
+    }
+
+    static func silent(_ reason: UInt8) -> Choice { Choice(nil, Resolution.silent, 0, reason) }
+    static func retain(_ reason: UInt8) -> Choice { Choice(nil, Resolution.retained, 0, reason) }
+}
+
+// Interpret labels once, off the render thread. Mixed GM, GS and XG banks
+// sometimes assign two unrelated sounds to the same numeric variation.
+struct LabelHints {
+    let effect, xg, numbered, piano1d, piano1v, honky2, upright, honky, jazzBass: Bool
+
+    init(_ name: UnsafePointer<CChar>) {
+        func has(_ token: UnsafePointer<CChar>) -> Bool { strstr(name, token) != nil }
+        effect = has("Sfx_") || has("SFX") || has("Sfx:")
+        xg = has("XG")
+        numbered = strlen(name) >= 8 && name[3] == 58 && name[7] == 32 &&
+            [0, 1, 2, 4, 5, 6].allSatisfy { (48...57).contains(name[$0]) }
+        piano1d = has("Piano 1d")
+        piano1v = has("Piano 1v")
+        honky2 = has("Honky-tonk 2")
+        upright = has("Upright")
+        honky = has("Honky")
+        jazzBass = has("Jazz Bass")
+    }
+}
+
+// A prepared subset may not include the patches that identify a bank's
+// layout. Keep only the original routing hints, never pointers into the file.
+struct ToneLayout {
+    let mixed, honky2, effectAtBass: Bool
+    let melodicBanks: UInt128
+
+    init(_ presets: UnsafeBufferPointer<Preset>) {
+        func label(_ bank: Int, _ pc: Int) -> LabelHints? {
+            Bank.find(bank, pc, in: presets)?.pointee.label
+        }
+        let kit = label(126, 0)
+        mixed = kit?.xg == true && kit?.effect == true &&
+            (label(64, 0)?.effect == true || label(128, 100)?.xg == true)
+        honky2 = label(8, 3)?.honky2 == true
+        effectAtBass = label(64, 33)?.effect == true
+        var mask: UInt128 = 0
+        for p in presets where p.bank < 128 && (p.bank == 0 || !p.label.effect) {
+            mask |= 1 << p.bank
+        }
+        melodicBanks = mask
+    }
+}
+
+private struct Rule {
+    let key, index: Int
+    let preset: Tone?
+
+    static func key(_ map: Int, _ kind: Int, _ variation: Int, _ pc: Int) -> Int {
+        (map << 16) | (kind << 14) | (variation << 7) | pc
+    }
+}
+
+struct ToneMap {
+    let bank: Bank
+    private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
+    private var firstMelodic: Tone?
+    private var mixed: Bool { bank.layout.mixed }
+
+    init(_ bank: Bank) {
+        self.bank = bank
+        for i in bank.presets.indices {
+            let preset = bank.presets[i]
+            if preset.bank >= 128 || (preset.bank != 0 && preset.label.effect) { continue }
+            firstMelodic = bank.presets.baseAddress! + i
+            break
+        }
+    }
+
+    // Build and validate the replacement before publishing any of it.
+    mutating func configure(_ source: UnsafePointer<NeiroMappingRule>?, _ count: Int,
+                            storage: Storage) throws {
+        guard (0...65_536).contains(count), source != nil || count == 0 else {
+            throw Failure(NEIRO_ERROR_RULE, "Invalid mapping array or count")
+        }
+        var next: [Rule] = []
+        next.reserveCapacity(count)
+        for i in 0..<count {
+            let r = source![i]
+            let map = Int(r.map), kind = Int(r.kind), variation = Int(r.variation), pc = Int(r.program)
+            guard map <= Profile.mt32, kind <= Kind.sfxKit, variation <= 127, pc <= 127, r.silent <= 1,
+                  kind < Kind.sfx || map == Profile.xg,
+                  map != Profile.mt32 || (variation == 0 && (kind != Kind.drum || pc == 0)),
+                  variation == 0 || (kind != Kind.drum && kind != Kind.sfxKit && map != Profile.gm) else {
+                throw Failure(NEIRO_ERROR_RULE, "Invalid MIDI mapping address", rule: i)
+            }
+            let p = r.silent != 0 ? nil : bank.find(Int(r.bank), Int(r.preset))
+            if p == nil && r.silent == 0 {
+                throw Failure(NEIRO_ERROR_MISSING_PRESET, "Mapping target not found", rule: i)
+            }
+            next.append(Rule(key: Rule.key(map, kind, variation, pc), index: i, preset: p))
+        }
+        next.sort { $0.key < $1.key }
+        for i in next.indices.dropFirst() where next[i - 1].key == next[i].key {
+            throw Failure(NEIRO_ERROR_DUPLICATE_RULE, "Duplicate MIDI mapping address", rule: next[i].index)
+        }
+        rules = try storage.copy(next)
+    }
+
+    private func lookup(_ request: Request, _ variation: Int) -> Rule? {
+        let key = Rule.key(request.map, request.kind, variation, request.program)
+        var low = 0, high = rules.count
+        while low < high {
+            let mid = (low + high) / 2
+            if rules[mid].key < key { low = mid + 1 } else { high = mid }
+        }
+        return low < rules.count && rules[low].key == key ? rules[low] : nil
+    }
+
+    private func basic(_ pc: Int, _ reason: UInt8 = Reason.missing) -> Choice {
+        guard let p = bank.find(0, pc) ?? bank.find(0, 0) ?? firstMelodic else { return .silent(reason) }
+        return Choice(p, Resolution.fallback, 0, reason)
+    }
+
+    private func gsTone(_ map: Int, _ variation: Int, _ pc: Int) -> Bool {
+        let mask = switch map {
+        case Profile.sc55: Programs.original55(variation)
+        case Profile.map55: Programs.map55(variation)
+        case Profile.sc88: Programs.map88(variation)
+        default: Programs.mapPro(variation)
+        }
+        return mask & (1 << pc) != 0
+    }
+
+    private func gsKit(_ map: Int, _ pc: Int) -> Bool {
+        switch pc {
+        case 0, 8, 16, 24, 25, 32, 40, 48, 56: true
+        case 127: map == Profile.sc55 || map == Profile.map55
+        case 1, 26, 49, 50, 57: map == Profile.sc88 || map == Profile.pro
+        case 2, 9, 10, 11, 27, 28, 29, 30, 52, 53, 58: map == Profile.pro
+        default: false
+        }
+    }
+
+    private func gs(_ r: Request) -> Choice {
+        let pc = r.program
+        var b = r.msb
+        if r.kind == Kind.drum {
+            guard gsKit(r.map, pc) else { return .retain(Reason.program) }
+            guard let p = bank.find(128, pc) else { return .retain(Reason.missing) }
+            return Choice(p, Resolution.exact)
+        }
+        var reason: UInt8 = 0
+        if !gsTone(r.map, b, pc) {
+            // The SC-55 groups sub-capitals in eights. Later models keep
+            // the current sound when receiving an undefined program.
+            if r.map != Profile.sc55 { return .retain(Reason.program) }
+            if pc >= 120 || b >= 64 { return .silent(Reason.program) }
+            b &= 0x78
+            if !gsTone(r.map, b, pc) { b = 0 }
+            reason = Reason.program
+            if let rule = lookup(r, b) { return Choice(rule.preset, Resolution.rule, b, reason) }
+        }
+        var p = bank.find(b, pc)
+        if (b == 126 || b == 64 || b == 125) && p?.pointee.label.effect == true {
+            p = nil
+            reason = Reason.conflict
+        }
+        if mixed && r.map != Profile.pro {
+            if b == 16 && pc == 0, let q = bank.find(2, 0), q.pointee.label.piano1d {
+                return Choice(q, Resolution.alias, b)
+            }
+            if b == 16 && pc == 4 && r.map == Profile.map55, let q = bank.find(2, 4), q.pointee.label.piano1v {
+                return Choice(q, Resolution.alias, b)
+            }
+            if b == 8 && pc == 3 && bank.layout.honky2 {
+                if r.map == Profile.sc88, let q = bank.find(8, 0), q.pointee.label.upright {
+                    return Choice(q, Resolution.alias, b)
+                }
+                if r.map == Profile.map55, let q = bank.find(0, 3), q.pointee.label.honky {
+                    return Choice(q, Resolution.alias, b)
+                }
+            }
+        }
+        if let p { return Choice(p, reason == 0 ? Resolution.exact : Resolution.fallback, b, reason) }
+        if reason == 0 { reason = Reason.missing }
+        if pc >= 120 && b != 0 { return .silent(reason) }
+        if b != 0, let rule = lookup(r, 0) { return Choice(rule.preset, Resolution.rule, 0, reason) }
+        return basic(pc, reason)
+    }
+
+    private func xgKit(_ pc: Int) -> Choice {
+        if let kit = bank.find(127 << 7, pc) { return Choice(kit, Resolution.exact) }
+        // Some combined banks place eight XG kits after their GS kits.
+        let alias = switch pc {
+        case 0: 100
+        case 8: 101
+        case 16: 102
+        case 24: 103
+        case 25: 104
+        case 32: 105
+        case 40: 106
+        case 48: 107
+        default: -1
+        }
+        if alias >= 0, let kit = bank.find(128, alias), kit.pointee.label.xg {
+            return Choice(kit, Resolution.alias)
+        }
+        if mixed && pc != 1 && alias < 0 { return .retain(Reason.program) }
+        guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }
+        return Choice(kit, Resolution.exact)
+    }
+
+    private func xg(_ r: Request, _ previousLSB: Int) -> Choice {
+        let pc = r.program
+        var b = r.lsb
+        if r.kind == Kind.drum { return xgKit(pc) }
+        if r.kind == Kind.sfxKit {
+            if let kit = bank.find(126 << 7, pc) { return Choice(kit, Resolution.exact) }
+            guard let p = bank.find(126, pc) else { return .silent(Reason.missing) }
+            if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
+            return .silent(Reason.conflict)
+        }
+        if r.kind == Kind.sfx {
+            if let p = bank.find((64 << 7) | b, pc) { return Choice(p, Resolution.exact, b) }
+            if b != 0 { return .silent(Reason.bank) }
+            if mixed && Programs.effects(0) & (1 << pc) == 0 { return .silent(Reason.program) }
+            if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
+            if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
+            return .silent(Reason.missing)
+        }
+        var variations = Programs.mu80(b)
+        var reason: UInt8 = 0
+        if b != 0 && (mixed ? variations == 0 : bank.layout.melodicBanks & (1 << b) == 0) {
+            b = previousLSB
+            variations = Programs.mu80(b)
+            reason = Reason.bank
+            if let rule = lookup(r, b) { return Choice(rule.preset, Resolution.rule, b, reason) }
+        }
+        let p = bank.find(b, pc)
+        if b == 64 && pc == 33 && bank.layout.effectAtBass,
+           let bass = bank.find(2, pc), bass.pointee.label.jazzBass {
+            return Choice(bass, Resolution.alias, b, reason)
+        }
+        if mixed && variations & (1 << pc) == 0 {
+            if reason == 0 { reason = Reason.program }
+        } else if b != 0, let p, p.pointee.label.effect ||
+                    (mixed && p.pointee.label.numbered && gsTone(Profile.pro, b, pc)) {
+            if reason == 0 { reason = Reason.conflict }
+        } else if let p {
+            return Choice(p, reason == 0 ? Resolution.exact : Resolution.fallback, b, reason)
+        }
+        if reason == 0 { reason = Reason.missing }
+        if b != 0, let rule = lookup(r, 0) { return Choice(rule.preset, Resolution.rule, 0, reason) }
+        return basic(pc, reason)
+    }
+
+    func resolve(_ r: Request, _ previousLSB: Int) -> Choice {
+        // Unused XG MSBs must not inherit a rule for MSB 64. A pending
+        // nonzero GS variation suppresses percussion program changes.
+        if r.kind == Kind.sfx && r.msb != 64 { return .silent(Reason.unused) }
+        let gsMap = (Profile.sc55...Profile.pro).contains(r.map)
+        if gsMap && r.kind == Kind.drum && r.msb != 0 { return .retain(Reason.drum) }
+        if let rule = lookup(r, r.variation) { return Choice(rule.preset, Resolution.rule, r.variation) }
+        if r.map == Profile.xg { return xg(r, previousLSB) }
+        if gsMap { return gs(r) }
+        if r.kind == Kind.drum {
+            let kit = r.map == Profile.mt32 ? 127 : r.program
+            if let p = bank.find(128, kit) { return Choice(p, Resolution.exact) }
+            if let p = bank.find(128, 0) { return Choice(p, Resolution.fallback, 0, Reason.missing) }
+            return .silent(Reason.missing)
+        }
+        if r.map == Profile.mt32 {
+            if let p = bank.find(127, r.program) { return Choice(p, Resolution.exact) }
+            return basic(Programs.mt32(r.program))
+        }
+        var p = bank.find(r.msb, r.program)
+        if p == nil && r.msb == 0 && r.lsb != 0 { p = bank.find(r.lsb, r.program) }
+        if let p { return Choice(p, Resolution.exact, r.msb) }
+        return basic(r.program)
+    }
+}
