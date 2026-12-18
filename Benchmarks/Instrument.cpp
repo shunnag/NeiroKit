@@ -124,10 +124,17 @@ void measure(NeiroLive *live, Part part, unsigned rate, unsigned frames, unsigne
     auto reset = [&] {
         neiro_live_panic(live);
         auto parameter = [&](std::initializer_list<uint8_t> body) {
+#if NEIRO_VERSION_MAJOR > 0 || NEIRO_VERSION_MINOR >= 9
             std::vector<uint8_t> msg{0xf0, 0x43, 0x10, 0x4c};
             msg.insert(msg.end(), body);
             msg.push_back(0xf7);
             check(neiro_live_send_sysex(live, 0, msg.data(), msg.size(), 0), "XG setup failed");
+#else
+            // The generated-bank comparison also builds this driver against
+            // 0.6.0. Its standard workloads never send live SysEx.
+            (void)body;
+            check(false, "XG workloads require NeiroKit 0.9.0 or later");
+#endif
         };
         // A SoundFont zone can specify a send even with CC91 or CC93
         // at zero. Switch off that return to isolate each dry reference.

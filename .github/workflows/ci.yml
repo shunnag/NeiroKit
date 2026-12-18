@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 0  # Compare generated audio with the published tags.
       - name: Check for bundled banks or test recordings
         run: |
           if git ls-files | grep -Ei '\.(sf2|sf3|dls|7z|mid|midi|wav|aiff|caf|zip)$'; then
@@ -29,7 +30,8 @@ jobs:
       - run: swift build -c release
       - run: Scripts/test-core.sh
       - run: Scripts/benchmark.sh --seconds 1 --all-presets
-      - run: Scripts/benchmark.sh --live-cpu --seconds 1
+      - run: Scripts/benchmark.sh --live-cpu --compare --seconds 1
+      - run: Scripts/benchmark.sh --xg-cpu --compare --seconds 1
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
 
