@@ -19,6 +19,9 @@ private let allowed: Set<String> = [
     "memset", "memmove", "memcpy", "bzero",
     "copysignf", "cosf", "sinf", "log10f", "fmod", "sqrt", "floor", "round",
     "exp2", "exp2f", "log2", "cos", "sin", "__exp10", "__exp10f",
+    // The fractional loop prefix uses Double.rounded(.up). This lowers
+    // to frintp on arm64, roundsd on macOS x86 and ceil in the Intel simulator.
+    "llvm.ceil.f64",
     "llvm.trap", "llvm.experimental.noalias.scope.decl", "llvm.assume",
 ]
 
@@ -101,6 +104,8 @@ private func selfTest() {
     }
     precondition(failures("call void @llvm.memset.p0.i64()") == 0)
     precondition(failures("%0 = call i64 @llvm.vector.reduce.add.v16i64(<16 x i64> %vec)") == 0)
+    precondition(failures("%0 = call double @llvm.ceil.f64(double %value)") == 0)
+    precondition(failures("%0 = call double @llvm.ceil.unknown(double %value)") == 1)
     precondition(failures("call void @entry()") == 0)
     precondition(failures(#"tail call void asm sideeffect "", "n"(i32 6) #18, !noalias !60"#) == 0)
     precondition(failures("call void @entry()", "missing") == 1)
