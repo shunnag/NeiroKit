@@ -125,10 +125,27 @@ struct ToneMap {
     let bank: Bank
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
+    let standard, jazz, brushes, reverse: Tone?
+    let reverseKey: Int
     private var mixed: Bool { bank.layout.mixed }
 
     init(_ bank: Bank) {
         self.bank = bank
+        func drum(_ program: Int) -> Tone? {
+            guard let kit = bank.find(128, program), kit.pointee.gsDrumKeys != 0 else { return nil }
+            return kit
+        }
+        standard = drum(0)
+        jazz = drum(32)
+        brushes = drum(40)
+        if let p = bank.find(0, 119), p.pointee.normalizedLabel == "reversecymbal",
+           let r = p.pointee.regions.first {
+            reverse = p
+            reverseKey = min(r.highKey, max(r.lowKey, Int(r.gen[.rootKey])))
+        } else {
+            reverse = nil
+            reverseKey = 0
+        }
         for i in bank.presets.indices {
             let preset = bank.presets[i]
             if preset.bank >= 128 || (preset.bank != 0 && preset.label.effect) { continue }
@@ -273,6 +290,9 @@ struct ToneMap {
         }
         if mixed && !lite && pc != 1 && alias < 0 { return .retain(Reason.program) }
         guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }
+        if kit.pointee.gsDrumKeys != 0 {
+            return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: .drums)
+        }
         return Choice(kit, Resolution.exact)
     }
 

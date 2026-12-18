@@ -21,9 +21,8 @@ private struct Filtered: SampleProcessor {
 
 extension Voice {
     @inline(__always)
-    private func loops(_ layer: Layer) -> Bool {
-        let mode = Int(layer.pointee.gen[.modes]) & 3
-        return mode == 1 || (mode == 3 && !releasing)
+    private var loops: Bool {
+        sampleMode == 1 || (sampleMode == 3 && !releasing)
     }
 
     // A nil bank advances the same modulation clock without reading PCM.
@@ -37,7 +36,7 @@ extension Voice {
         else if bank != nil && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
         age &+= 1
         let layer = region!
-        let loop = loops(layer)
+        let loop = loops
         if loop && position >= Double(layer.pointee.loopEnd) {
             wrapped = true
             let begin = Double(layer.pointee.loopBegin)
@@ -94,7 +93,7 @@ extension Voice {
                         control(rate, modulation.level, audible: true)
                     }
                 }
-                let loop = loops(layer)
+                let loop = loops
                 var amp = volume.level
                 let multiplier = volume.multiplier, delta = volume.delta
                 let gain = gain, modGain = modGain
@@ -181,7 +180,7 @@ extension Voice {
             var n = dirtied || age & 15 == 0 ? 0 : min(frames, 16 - Int(age & 15))
             n = modulation.limit(volume.limit(n))
             if n != 0 && volume.stage != .delay {
-                let end = Double(loops(layer) ? layer.pointee.loopEnd : layer.pointee.end)
+                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.end)
                 var moved = 0
                 while moved < n && position < end {
                     position += stride
@@ -204,6 +203,6 @@ extension Voice {
         filter.y1 = 0
         filter.y2 = 0
         fadeFrame = 0
-        fadeLength = Int((rate * 0.002).rounded())
+        fadeLength = UInt16((rate * 0.002).rounded())
     }
 }

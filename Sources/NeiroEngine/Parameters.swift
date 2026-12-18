@@ -72,7 +72,7 @@ extension Synth {
         let slots = voices.slots
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].key == note && slots[i].percussion {
             let ch = channels[slots[i].channel]
-            if ch.drum == kit && ch.preset == slots[i].preset {
+            if ch.drum == kit && ch.preset == slots[i].drumPreset {
                 slots[i].drumKey = key
                 slots[i].update(ch, rate, initial: false)
             }

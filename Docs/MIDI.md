@@ -92,6 +92,21 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 
 XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=177) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [XGlite の表](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
 
+XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC にあるバンク 128 の音色が GS 配列なら、次のように鍵を読み替えます。キットの名前、低い鍵の有無、27〜34 の単鍵領域と主要な楽器の配置を SF2 読み込み時に確認します。[MU100 の標準キット](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)・[電子ドラム](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=101)・[ジャズなど](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=102)、[MU80](https://uk.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=38)、[SC-88Pro の通常キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=166)と[オーケストラ](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=169)の配置に基づく近似です。
+
+| XG のキー | GS 配列の SF2 を使う場合の例 |
+| --- | --- |
+| 13・14 | スルドの 86・87 |
+| 19 | フィンガースナップの 26。収録されていなければ無音 |
+| 25〜28 | Brush キットの 38・39・40。電子ドラムの 28 は Reverse Cymbal を優先 |
+| 29 | スネアロールの 25。なければスネアを押鍵中に繰り返す |
+| 33・34 | キックの 35 とリムの 37 |
+| Symphony キットの 41〜53 | ティンパニ列を避け、ジャズまたは標準キットのタムやシンバルを使用 |
+
+代替ロールは初回の音をそのまま使い、35、30、36、31 ms の間隔で強弱を付けて繰り返します。発音数はレイヤーごとに 1 のままです。Note Off を受けない設定なら単発にし、演奏中に設定を変えた場合も次の打音を止めます。音量変更や消音は曲の元のキーで行います。
+
+`selection` はパートの選択、`noteTarget` は発音する個別の鍵とプリセットを示します。`SoundFont.hasRegion` は SF2 の生の鍵域を調べます。ファイルの演奏に必要な音色を先読みするときは、[曲ごとの準備](Live.md)を使うと代替キットも含まれます。手動の割り当て、SF2 の直接選択、XG 専用キットにはこの読み替えを使いません。
+
 VL 音色は [PLG100-VL のバンク選択](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10) と [代替音の指定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=34) に合わせます。XG・XGlite とも、手動規則、SF2 のバンク `CC0 × 128 + CC32` を順に検索します。CC0 が 97 の場合のみ、次にバンク 0 の同じ PC を試します。該当音色がなければ無音です。規則の `kind` は `vl`、`variation` は CC32 です。81 と 97 は同じ手動規則を使います。パートの移調や音量は代替後も有効です。物理モデル合成や VL 専用の音色編集には対応していません。
 
 併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら MU80 の音色表も参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。

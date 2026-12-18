@@ -87,6 +87,7 @@ struct Preset {
     let name: UnsafePointer<CChar>
     let regions: UnsafeBufferPointer<Region>
     let label: LabelHints
+    private(set) var gsDrumKeys: UInt128 = 0
 
     init(bank: Int, program: Int, name: UnsafePointer<CChar>, regions: UnsafeBufferPointer<Region>) {
         self.bank = bank
@@ -94,6 +95,7 @@ struct Preset {
         self.name = name
         self.regions = regions
         self.label = LabelHints(name)
+        if bank == 128 { gsDrumKeys = PercussionMap.gsDrumKeys(self) }
     }
 
     // Two masks for each group of 64 layers, indexed by MIDI key and velocity.

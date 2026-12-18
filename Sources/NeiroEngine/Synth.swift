@@ -105,7 +105,11 @@ struct Synth: BitwiseCopyable {
         }
         modules[0].effects.insertion.advance(frames)
         for i in 0..<voices.limit where voices.slots[i].region != nil {
-            voices.slots[i].advance(frames, rate)
+            if voices.slots[i].roll.active {
+                _ = voices.slots[i].playRoll(nil, rate, frames, samples, scratch)
+            } else {
+                voices.slots[i].advance(frames, rate)
+            }
         }
         voices.trim()
     }
@@ -156,7 +160,9 @@ struct Synth: BitwiseCopyable {
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
                 let age = v.pointee.age
-                let active = v.pointee.render(bank, rate, samples, count, scratch: scratch)
+                let active = v.pointee.roll.active
+                    ? v.pointee.playRoll(bank, rate, count, samples, scratch)
+                    : v.pointee.render(bank, rate, samples, count, scratch: scratch)
                 if xg != 0 && xg & (1 << channel) != 0 {
                     if xgPitch & (1 << channel) != 0 {
                         let level = (v.pointee.left + v.pointee.right) * 0.5

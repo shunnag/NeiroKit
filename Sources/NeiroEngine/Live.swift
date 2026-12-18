@@ -19,6 +19,7 @@ private extension Live {
         if earliest != trimFrames { return }
         for i in voices.addedBegin..<voices.addedEnd where slots[i].region != nil && slots[i].note > previous {
             slots[i].volume.move(trimFrames)
+            if slots[i].roll.active { slots[i].roll.remaining -= Int32(trimFrames) }
             if slots[i].modulation.remaining >= trimFrames { slots[i].modulation.move(trimFrames) }
             else {
                 for _ in 0..<trimFrames { _ = slots[i].modulation.next() }

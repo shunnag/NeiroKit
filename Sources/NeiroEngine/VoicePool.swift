@@ -77,7 +77,10 @@ extension Synth {
         var sampleKey = key
         if let kit = ch.drum {
             if !kit.pointee.keys[key].noteOn { return nil }
-            if ch.tone.percussion != .native {
+            if ch.tone.percussion == .drums {
+                guard let target = mapping.xgDrum(tone, &sampleKey) else { return nil }
+                tone = target
+            } else if ch.tone.percussion != .native {
                 guard let mapped = ch.tone.percussion.key(key) else { return nil }
                 sampleKey = mapped
             } else if mode(part) == Profile.mt32 && ch.selection.resolution != Resolution.direct {

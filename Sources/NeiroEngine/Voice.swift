@@ -4,10 +4,16 @@ import Darwin
 struct Voice {
     var region: Layer?
     var preset: Tone?
+    // The receiving kit can differ from the SF2 preset used by this layer.
+    // MIDI drum edits use the former, SF2 exclusive classes the latter.
+    var drumPreset: Tone?
+    var percussion: Bool { drumPreset != nil }
     var note: UInt64 = 0, age: UInt64 = 0
     var channel = 0, key = 0, pitchKey = 0, velocity = 0
     var pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false
-    var fadeFrame = 0, fadeLength = 0
+    var sampleMode: UInt8 = 0
+    // The two-millisecond seek fade is at most 768 frames at 384 kHz.
+    var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
     var position = 0.0, stride = 1.0, cents = 0.0
     var left: Float = 0, right: Float = 0, gain: Float = 0, modGain: Float = 1
     var reverbSend: Float = 0, chorusSend: Float = 0, delaySend: Float = 0, dry: Float = 1
@@ -15,7 +21,7 @@ struct Voice {
     var glideCents = 0.0
     var glideFrames: UInt64 = 0
     var drumKey = DrumKey()
-    var percussion = false
+    var roll = SnareRoll()
     private(set) var onsetFrame: UInt32 = 0
     var cutoff: Float = 0, q: Float = 0, filterLFO: Float = 0, filterEnv: Float = 0
     var controlCutoff: Float = 0, controlMod: Float = 0
@@ -234,6 +240,7 @@ struct Voice {
         self = Voice(resampler: resampler, attenuation: attenuation)
         region = layer
         preset = tone
+        sampleMode = UInt8(truncatingIfNeeded: Int(layer.pointee.gen[.modes])) & 3
         position = Double(layer.pointee.begin)
         channel = part
         note = serial
@@ -242,7 +249,7 @@ struct Voice {
         pitchKey = (0...127).contains(forcedKey) ? forcedKey : sampleKey
         self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
         if let kit = ch.drum {
-            percussion = true
+            drumPreset = ch.preset
             drumKey = kit.pointee.keys[key]
         }
         // All layers of a note pan together, including after rewind.
@@ -254,6 +261,11 @@ struct Voice {
         }
         pressed = true
         update(ch, rate, initial: true)
+        if key == 29 && ch.tone.percussion == .drums && sampleKey != 25 {
+            // Without a Note Off the only bounded fallback is a single hit.
+            if drumKey.noteOff { roll.start(rate, volume.remaining, modulation.remaining) }
+            else { sampleMode = 0 }
+        }
     }
 
     @inline(__always)
