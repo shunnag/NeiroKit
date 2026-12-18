@@ -10,17 +10,20 @@ struct Command {
     neiro inspect <bank.sf2>
     neiro check-gm <bank.sf2>
     neiro probe   <bank.sf2>
+    neiro verify-live <bank.sf2> <song.mid>
     neiro play    <bank.sf2> <song.mid>
     neiro render  <bank.sf2> <song.mid> <new.wav>
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
 
-    Playback, probe and resolve accept --map <config.json> and --profile <name>.
+    Playback, probe, verify-live and resolve accept --map <config.json> and --profile <name>.
     Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
 
     Make-test-bank writes an original sine fixture and never replaces an existing file.
     The bank name defaults to Neiro Sine. Use up to 255 printable ASCII characters.
-    Other commands need a local SF2. Probe renders without using the speakers.
+    Other commands need a local SF2. Probe and verify-live use no speakers.
+    Verify-live compares file and live output up to End of Track, with up
+    to 512 MiB for decoded samples and one complete message per event.
     """
 
     @MainActor static func main() async {
@@ -48,7 +51,8 @@ struct Command {
             let channel = try option("--channel")
             guard let command = args.first, channel == nil || command == "resolve",
                   (command != "inspect" && command != "check-gm") || (profile == nil && map == nil),
-                  ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3, "render": 4, "resolve": 5][command] == args.count else {
+                  ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3,
+                   "verify-live": 3, "render": 4, "resolve": 5][command] == args.count else {
                 throw NeiroError.output(usage)
             }
             var config = try map.map { try MIDIConfiguration(contentsOf: URL(fileURLWithPath: $0)) } ?? MIDIConfiguration()
@@ -87,7 +91,9 @@ struct Command {
             default:
                 let file = try MIDIFile(contentsOf: URL(fileURLWithPath: args[2]))
                 print(String(format: "%d MIDI events · %.3f seconds", file.events.count, file.duration))
-                if command == "play" {
+                if command == "verify-live" {
+                    try LiveCheck(file: file, bank: bank, configuration: config).run()
+                } else if command == "play" {
                     let player = MIDIPlayer()
                     try await player.play(file, soundFont: bank, configuration: config)
                 } else {

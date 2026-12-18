@@ -16,6 +16,14 @@ if "$cli" make-test-bank "$work/sine.sf2" --name "Overwrite" 2>/dev/null ||
 fi
 test ! -e "$work/invalid.sf2"
 "$cli" inspect "$work/sine.sf2" | grep -F 'Neiro Sine · 16-bit · 3 presets'
+# A 480-tick clip with GM On, Note On, Note Off and End of Track.
+{
+    printf 'MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0'
+    printf 'MTrk\x00\x00\x00\x16\x00\xf0\x05\x7e\x7f\x09\x01\xf7'
+    printf '\x00\x90\x45\x7f\x81\x70\x80\x45\x00\x81\x70\xff\x2f\x00'
+} > "$work/one.mid"
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" |
+    grep -E 'frames=24000 messages=3 sysex=1 .*diff=0 .*overruns=0'
 target="$(uname -m)-apple-macos15.0"
 xcrun swiftc -O -whole-module-optimization -target "$target" -swift-version 6 \
     -DNEIRO_ENGINE_TESTS -module-name NeiroEngine -parse-as-library -I Sources/NeiroCore/include \

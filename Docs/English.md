@@ -42,9 +42,12 @@ swift run -c release neiro check-gm /path/to/bank.sf2
 swift run -c release neiro probe /path/to/bank.sf2
 swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg
 swift run -c release neiro resolve /path/to/bank.sf2 64 0 33 --profile xg
+swift run -c release neiro verify-live /path/to/bank.sf2 /path/to/song.mid --profile xg
 swift run -c release neiro play /path/to/bank.sf2 /path/to/song.mid
 swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/new.wav
 ```
+
+`verify-live` compares the raw stereo Float32 output of the file renderer with the prepared live instrument receiving timestamped messages. It uses 48 kHz, 256 voices and varying block lengths, with up to 512 MiB for decoded PCM. It supports complete channel voice and SysEx events. The comparison stops at End of Track, before the player's extra note releases and tail. Look for `diff=0` and `overruns=0`. A zero peak indicates silence. This check neither opens an audio device nor saves audio.
 
 ## Add the package
 

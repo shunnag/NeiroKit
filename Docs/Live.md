@@ -169,6 +169,18 @@ NeiroLive *instrument(NeiroBank *bank, double rate, NeiroErrorInfo *error) {
 
 **iOS** ではホスト側で `AVAudioSession` のカテゴリを選び、アクティブ化の前に [希望する入出力バッファ時間](https://developer.apple.com/documentation/avfaudio/avaudiosession/setpreferrediobufferduration%28_%3A%29) を設定します。アクティブ化後に実際の `sampleRate` と `ioBufferDuration` を読み直してください。機器やほかのアプリの状況によって異なる値になることがあります。[Apple の設定手順](https://developer.apple.com/library/archive/qa/qa1631/_index.html) と [サンプルの設定コード](../Examples/Live/OutputBuffer.swift) を参照してください。経路変更や割り込みの後は、出力を再確認してから音声グラフを組み直します。
 
+## 実曲でライブ入力を検査する
+
+```sh
+swift run -c release neiro verify-live /path/to/bank.sf2 /path/to/song.mid --profile xg
+```
+
+`MIDIRenderer` で元の SF2 を使った出力と、曲に必要な音色を事前展開した `LiveInstrument` に各イベントを時刻付きで渡した出力を比較します。音源と曲はローカルのものを使います。音声機器は開かず、録音も保存しません。設定は 48 kHz・最大256ボイス・遅延の省略なしです。31〜1,024 フレームでブロック長を変えながら、両チャンネルの Float32 ビット列を照合します。
+
+- `frames` は曲末までのフレーム数です。曲末ちょうどのメッセージ、プレイヤーが追加する全離鍵とその残響は含みません。`messages` は比較中に投入した件数、`sysex` はそのうちの SysEx 件数です。
+- `diff=0`、`first=-1`、`overruns=0` なら出力差とキュー超過はありません。`peak=0` は両者が一致していても無音です。音色や音響の実機との近さ、機器までの伝送遅延は別の指標です。
+- 1イベントに収まったチャンネルボイスまたは SysEx の曲を対象とします。分割された SysEx を含む SMF は通常の `play` や `render` で再生できます。展開する PCM は 512 MiB までです。合成に必要な音色が揃わない場合や割り当てに差がある場合は、`resolve` や `check-gm` も使って調べられます。
+
 ## 測定を再現する
 
 Mac でリポジトリのルートから実行します。無指定では一時ディレクトリに正弦波の SF2 を生成して使い、デバイスを開きません。`--bank` で手元のバンク 0・プログラム 0 のある SF2 を選べます。録音は保存しません。
