@@ -160,7 +160,7 @@ The test covers idle, a single key, chords with sustain, continuous controllers,
 
 Use `--compare-timing` to compare workloads and available onset frames against the same revision while counting changed PCM hashes. Mapped and prepared output must still match within the current build. The corrected SF2 2.01 filter and explicit pan response can change PCM and sometimes move the threshold crossing. An onset mismatch fails either comparison.
 
-To isolate optimizations, add `--against COMMIT` to either mode. Use a trusted local commit ID (7–40 hexadecimal digits) with the same audio behavior. The script builds and runs code from the selected revision.
+To isolate optimizations, add `--against COMMIT` to either mode. Use a trusted local commit ID (7–40 hexadecimal digits) with the same audio behavior. The script builds and runs code from the selected revision. For 0.15.0, use `Scripts/benchmark.sh --mixer-cpu --compare --against dee3ea802f80 --bank /path/to/bank.sf2` to check the mixer changes against the [corrected engine](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219).
 
 Run `Scripts/benchmark.sh --note-on --compare --frames 64 --notes 500 --bank /path/to/bank.sf2` to time [the first callback after a key press](../Benchmarks/Attacks.swift). Single notes and 8- and 32-key chords start from silence. Two more cases add eight notes over 64 held or released keys. The callback times exclude preparation and MIDI enqueue. `send_render_p99_us` includes enqueue. The times include scheduling stalls. The onset is `-1` for the two cases with existing notes. This comparison checks first-block PCM hashes and onsets against 0.14.0, without device I/O.
 
@@ -201,7 +201,7 @@ swift run --package-path Benchmarks/Response -c release response \
   "$TEST/recordings/Sound Blaster Audigy2 ZS, custom fx.flac" > response.csv
 ```
 
-Test 14 compares power-weighted spectral centroids relative to velocity 127 in each group. Test 22 compares normalized left and right RMS at nine pan positions. Its summary gives the largest internal-pan versus CC10 difference for each renderer separately. Both tests isolate specific behaviors. The recording cannot establish full GS or XG fidelity.
+Test 14 compares power-weighted spectral centroids relative to velocity 127 in each group. Test 22 compares normalized left and right RMS at nine pan positions. Its summary gives the largest internal-pan versus CC10 difference for each renderer separately. The mean absolute difference from the Audigy 2 ZS recording across the 40 normalized centroids in test 14 fell from 18.86 percentage points in 0.14.0 to 0.34 in 0.15.0. Disabling only the default velocity-to-cutoff modulator increased that difference to 18.60 points and left test 22 unchanged. Both tests isolate specific behaviors. The recording cannot establish full GS or XG fidelity.
 
 ## MIDI profiles and mappings
 
