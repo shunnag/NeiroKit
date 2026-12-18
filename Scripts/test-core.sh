@@ -24,6 +24,28 @@ test ! -e "$work/invalid.sf2"
 } > "$work/one.mid"
 "$cli" verify-live "$work/sine.sf2" "$work/one.mid" |
     grep -E 'frames=24000 messages=3 sysex=1 .*diff=0 .*overruns=0'
+# Keep the variable-block check and both fixed-size timing passes on
+# identical MIDI. Exercise a final partial block and a single-frame callback.
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" --rate 44100 --measure 97 > "$work/timing.txt"
+grep -E '^frames=22050 messages=3 sysex=1 .*diff=0 .*overruns=0' "$work/timing.txt"
+grep -E '^rate=44100 quantum=97 blocks=228 budgetUs=[0-9.]+ cpuUs=[0-9.]+ corePercent=[0-9.]+ p50Us=[0-9.]+ p99Us=[0-9.]+ maxUs=[0-9.]+ worstFrame=[0-9]+ late=[0-9]+$' "$work/timing.txt"
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 1 --rate 8000 |
+    grep -F 'rate=8000 quantum=1 blocks=4000 '
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 4096 --rate 384000 |
+    grep -F 'rate=384000 quantum=4096 blocks=47 '
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64 --trace-cpu |
+    grep -E '^rate=48000 quantum=64 blocks=375 .* worstCpuUs=[0-9.]+ lateBoth=[0-9]+ maxLateCpuUs=[0-9.]+$'
+for bad in '--trace-cpu' '--measure 64 --trace-cpu --trace-cpu' '--rate 7999' '--rate 384001' '--rate off' '--measure 0' '--measure 4097' '--measure 0.5'; do
+    if "$cli" verify-live "$work/sine.sf2" "$work/one.mid" $bad > /dev/null 2>&1; then
+        echo "Unexpected timing argument $bad" >&2
+        exit 1
+    fi
+done
+if "$cli" probe "$work/sine.sf2" --measure 64 > /dev/null 2>&1 ||
+   "$cli" inspect "$work/sine.sf2" --rate 48000 > /dev/null 2>&1; then
+    echo "Accepted verify-live options on another command" >&2
+    exit 1
+fi
 # Two simultaneous pitches exercise stealing at a limit of one.
 {
     printf 'MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0'

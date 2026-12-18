@@ -10,7 +10,7 @@ struct Command {
     neiro inspect <bank.sf2>
     neiro check-gm <bank.sf2>
     neiro probe   <bank.sf2>
-    neiro verify-live <bank.sf2> <song.mid>
+    neiro verify-live <bank.sf2> <song.mid> [--rate HZ] [--measure FRAMES [--trace-cpu]]
     neiro play    <bank.sf2> <song.mid>
     neiro render  <bank.sf2> <song.mid> <new.wav>
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
@@ -25,6 +25,9 @@ struct Command {
     Other commands need a local SF2. Probe and verify-live use no speakers.
     Verify-live compares file and live output up to End of Track, with up
     to 512 MiB for decoded samples and one complete message per event.
+    --rate selects 8000...384000 Hz (default 48000). --measure adds a fixed
+    1...4096-frame timing run, including MIDI submission and rendering.
+    Add --trace-cpu to sample the thread clock around each timed block.
     """
 
     @MainActor static func main() async {
@@ -51,7 +54,16 @@ struct Command {
             let profile = try option("--profile")
             let channel = try option("--channel")
             let voices = try option("--polyphony")
-            guard let command = args.first, channel == nil || command == "resolve",
+            let frequency = try option("--rate")
+            let measure = try option("--measure").map { value -> Int in
+                guard let size = Int(value), (1...4096).contains(size) else { throw NeiroError.output(usage) }
+                return size
+            }
+            let traceCPU = args.contains("--trace-cpu")
+            if let i = args.firstIndex(of: "--trace-cpu") { args.remove(at: i) }
+            guard let command = args.first, !traceCPU || measure != nil, channel == nil || command == "resolve",
+                  (frequency == nil && measure == nil) || command == "verify-live",
+                  let rate = Int(frequency ?? "48000"), (8000...384_000).contains(rate),
                   voices == nil || ["play", "render", "verify-live"].contains(command),
                   let polyphony = Int(voices ?? "256"), (1...1024).contains(polyphony),
                   (command != "inspect" && command != "check-gm") || (profile == nil && map == nil),
@@ -96,7 +108,8 @@ struct Command {
                 let file = try MIDIFile(contentsOf: URL(fileURLWithPath: args[2]))
                 print(String(format: "%d MIDI events · %.3f seconds", file.events.count, file.duration))
                 if command == "verify-live" {
-                    try LiveCheck(file: file, bank: bank, configuration: config, polyphony: polyphony).run()
+                    try LiveCheck(file: file, bank: bank, configuration: config, polyphony: polyphony,
+                                  rate: rate).run(measuring: measure, traceCPU: traceCPU)
                 } else if command == "play" {
                     let player = MIDIPlayer()
                     try await player.play(file, soundFont: bank, polyphony: polyphony, configuration: config)
