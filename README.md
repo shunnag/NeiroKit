@@ -17,9 +17,11 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
+**0.10.0 の変更**　[XG の挿入 2 系統、Variation、リバーブ、コーラス](Docs/MIDI.md#xg-のエフェクト) と、演奏中のコントローラー割り当てを追加しました。指定された効果が有効になるため、以前と音量や響きが変わる曲があります。SF2 の短いループの補間も高速化しました。[XG の CPU 測定](Docs/Live.md#xg-でエフェクト別に測る) で使用中の音源を比較できます。
+
 **0.9.0 で追加した機能**　[時刻付き SysEx と Core MIDI SysEx7](Docs/Live.md)、[XGlite・VL-XG 音色選択、GS と XG の EQ、GS Gate Reverb、XG の一括転送](Docs/MIDI.md) に対応しました。GM の音色収録状況は `neiro check-gm`、ファイル再生とライブ合成の一致は `neiro verify-live` で確認できます。
 
-**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.9.0 でも従来の保存状態を読み込めます。[新しい設定の保存](Docs/Host.md#保存形式と互換性) には旧版で読み込めない形式を使います。公開 enum を `switch` で列挙するアプリでは新しいプロファイルと音色区分を追加してください。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
+**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.10.0 でも従来の保存状態を読み込めます。[新しい設定の保存](Docs/Host.md#保存形式と互換性) には旧版で読み込めない形式を使います。0.8 以前から更新し、公開 enum を `switch` で列挙するアプリでは新しいプロファイルと音色区分を追加してください。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
 
 **0.6 系以前から更新する場合**　Sound Blaster の実機録音に合わせ、SF2 に記録された初期減衰を 50 あたり 2 dB に統一しました。ベロシティや音量操作のカーブは従来通りです。[測定結果とミックス時の注意](Docs/Host.md#sf2-の初期減衰)
 
@@ -72,7 +74,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.9.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.10.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -230,7 +232,7 @@ MIDI 入力の時刻までの音声を合成してから、その入力をシン
 | MT-32・CM-32L・CM-64 の LA 部 | 専用バンクと GM 代替音色、リズムと効果音、受信チャンネル、12 半音のベンド幅、音量とリバーブ。転送音色は無視します。[対応範囲](Docs/MIDI.md#mt-32cm-32lcm-64) |
 | GM・GS・XG・XGlite | モード変更、SC-55・SC-88・SC-88Pro・XG の音色選択、効果音、ドラムの共有とキー別編集、主要なマスター／パート設定、SF2 ごとの上書き |
 | SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
-| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、SC-88Pro Gate Reverb、XG Variation のディレイ 4 種。既定はライブ 64 ボイス、通常のシンセ 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
+| 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、SC-88Pro Gate Reverb、XG の挿入 2 系統と Variation。既定はライブ 64 ボイス、通常のシンセ 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |
 | 出力 | AVAudioEngine、AVAudioPCMBuffer、Float32 ステレオ（左右別・左右交互）、Int32 ミキサー、PCM WAV |
 
 SF3、DLS、圧縮アーカイブの直接再生、SMF 形式 2 には未対応です。ライブ入力は [SysEx7](Docs/Live.md#ライブ演奏で-sysex-を送る) に対応し、固定音色モードでは無視します。MIDI 2.0 のチャンネルボイスと SysEx8 は未対応です。音色は選択した SF2 に依存します。GS／XG の一部のパラメーターやエフェクトは未対応です。機種別の対応範囲は [MIDI 設定](Docs/MIDI.md) で確認できます。

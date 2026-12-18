@@ -6,9 +6,11 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.9.0.** Timestamped live SysEx, Core MIDI SysEx7, XGlite and VL-XG program selection, GS and XG equalizers, SC-88Pro Gate Reverb and selected XG bulk messages. Run `neiro check-gm` to check bank coverage and `neiro verify-live` to compare live and file rendering.
+**New in 0.10.0.** Two XG insertions, Variation, system reverb and chorus, live controller routing, and faster interpolation near short SF2 loops. Songs that select these effects may sound different and their peak levels may change.
 
-**Upgrading.** Set deployment targets to macOS 15 or iOS 18 or later, as in 0.8.0. Existing snapshots are readable. Some new settings need version 2 snapshots that older libraries cannot read. Update exhaustive switches over MIDI profiles and tone kinds. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
+**Added in 0.9.0.** Timestamped live SysEx, Core MIDI SysEx7, XGlite and VL-XG program selection, GS and XG equalizers, SC-88Pro Gate Reverb and selected XG bulk messages. Run `neiro check-gm` to check bank coverage and `neiro verify-live` to compare live and file rendering.
+
+**Upgrading.** Set deployment targets to macOS 15 or iOS 18 or later, as in 0.8.0. Existing snapshots are readable. Some new settings need version 2 snapshots that older libraries cannot read. When upgrading from 0.8 or earlier, update exhaustive switches over MIDI profiles and tone kinds. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
 
 **Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). Velocity, CC7, CC11 and custom modulators retain their original curves. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
 
@@ -56,7 +58,7 @@ swift run -c release neiro render /path/to/bank.sf2 /path/to/song.mid /path/to/n
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.9.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.10.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -199,7 +201,7 @@ Call `let saved = try synth.snapshot()` and `try synth.restore(saved)` on a seri
 
 Restoring stops sounding voices and clears effect tails. The target keeps its SoundFont, mapping rules, preferred reset mode, device number, sample rate, polyphony and output gain. MIDI addresses resolve again against this configuration. An unavailable direct preset becomes silent. If restoration fails, playback continues unchanged.
 
-In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles, VL selections, non-default GS insertion settings, equalizer edits and incomplete SysEx payloads longer than 1,024 bytes require version 2. Recheck the required buffer size before saving. An older engine will reject a version 2 snapshot. The APIs may allocate temporary memory.
+In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles, VL selections, non-default GS insertion settings, equalizer edits, additional XG effects or controller settings and incomplete SysEx payloads longer than 1,024 bytes require version 2. Recheck the required buffer size before saving. Versions before 0.9 reject version 2. Version 0.9 rejects snapshots with new optional XG sections. The APIs may allocate temporary memory.
 
 ## C host integration
 
