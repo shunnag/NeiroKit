@@ -161,7 +161,7 @@ struct VoicePool {
     // A released tail cannot take the gate of the new note.
     @inline(never)
     func connect(_ ch: Channel, _ tone: Tone, _ part: Int, from source: Int, to key: Int,
-                 velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
+                 sampleKey: Int, velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
         var held: UInt64 = 0
         matching(part, source) { v in
             if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing {
@@ -170,7 +170,7 @@ struct VoicePool {
         }
         guard held != 0 else { return false }
         var playable = false
-        tone.pointee.play(key: key, velocity: velocity) { _ in playable = true; return false }
+        tone.pointee.play(key: sampleKey, velocity: velocity) { _ in playable = true; return false }
         guard playable else { return false }
         if ch.assignment == .limited && !ch.mono && source != key { limitOverlap(part, key, rate) }
         matching(part, source) { v in
@@ -219,6 +219,13 @@ extension Synth {
                 if key < 29 && tone.pointee.sharedXGKeys & (1 << key) != 0, let base = mapping.standardXG {
                     tone = base
                 }
+            } else if ch.tone.percussion == .gsShared {
+                if tone.pointee.gsKit.needs(key), let other = mapping.sharedGS { tone = other }
+            } else if ch.tone.percussion == .gsDance {
+                tone = mapping.danceKit(tone, key)
+            } else if ch.tone.percussion == .sakura {
+                guard let target = mapping.sakura(&sampleKey) else { return nil }
+                tone = target
             } else if ch.tone.percussion != .native {
                 guard let pc = ch.tone.percussion.effectProgram(key) else { return nil }
                 if let mapped = PercussionMap.effectKey(pc, mapping.bank.layout.gsKitKeys) {
@@ -232,6 +239,13 @@ extension Synth {
                 guard let rhythm = mt32Rhythm(ch, &sampleKey) else { return nil }
                 tone = rhythm
             }
+        } else if mapping.extendMelodicRange && ch.tone.source == .midi &&
+                    ch.tone.request.map != Profile.mt32 &&
+                    ((ch.tone.request.kind == Kind.melodic && ch.tone.request.program < 120) ||
+                     (ch.tone.request.kind == Kind.vl && tone.pointee.bank == 0)) {
+            // Keep the attack, expression and Note Off on the input
+            // key. Only the lookup into the preset moves to its edge.
+            sampleKey = min(Int(tone.pointee.lastKey), max(Int(tone.pointee.firstKey), key))
         }
         var velocity = velocity
         if ch.velocityDepth != 64 || ch.velocityOffset != 64 {
@@ -263,8 +277,8 @@ extension Synth {
             let source = explicit ? ch.portamentoSource : ch.lastKey
             let instant = explicit && Profile.isXG(mode(part))
             if instant || ch.gsPart || (ch.xgPart && !explicit) {
-                connected = voices.connect(ch, tone, part, from: source, to: key, velocity: velocity,
-                                           serial: serial, time: instant ? 0 : ch.cc[5], rate: rate)
+                connected = voices.connect(ch, tone, part, from: source, to: key, sampleKey: sampleKey,
+                                           velocity: velocity, serial: serial, time: instant ? 0 : ch.cc[5], rate: rate)
             }
             if instant {
                 // Even without a sounding source, CC84 overrides a

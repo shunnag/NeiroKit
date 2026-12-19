@@ -58,8 +58,35 @@ public final class SoundFont: @unchecked Sendable {
         (handle, access, name, bitDepth, presets) = try Self.load(url, storage: storage)
     }
 
-    /// Size of the decoded sample pool in a prepared bank. Zero for an SF2 file.
+    /// Zero when the bank still depends on the original SF2 sample pool.
     public var preparedSampleBytes: Int { neiro_bank_prepared_bytes(handle) }
+
+    /// All retained Float32 PCM, including presets imported into a file bank.
+    /// This excludes the original SF2 bytes and metadata.
+    public var decodedSampleBytes: Int { neiro_bank_decoded_bytes(handle) }
+
+    /// Add or replace only the selected bank/program pairs. The original bank
+    /// is retained. The donor may go away as soon as this returns. Layout hints
+    /// are recalculated from the visible presets, so import before subsetting.
+    ///
+    /// The limit counts all retained decoded PCM, including earlier imports.
+    /// A file-backed result still needs preparing before live playback.
+    /// Run on a loading thread. This never writes to either file.
+    public func importing(_ addresses: [SoundFontAddress], from donor: SoundFont,
+                          maximumSampleBytes: Int = 64 * 1024 * 1024) throws -> SoundFont {
+        guard (1...65_536).contains(addresses.count), maximumSampleBytes > 0 else {
+            throw NeiroError.invalidSoundFont("Expected 1-65536 presets and a positive PCM byte limit.")
+        }
+        var info = NeiroErrorInfo()
+        let selected = addresses.map { NeiroPresetAddress(bank: $0.bank, program: $0.program) }
+        let result = withExtendedLifetime(donor) {
+            selected.withUnsafeBufferPointer {
+                neiro_bank_import_presets(handle, donor.handle, $0.baseAddress, $0.count, maximumSampleBytes, &info)
+            }
+        }
+        guard let result else { throw NeiroError.invalidSoundFont(Self.message(info)) }
+        return SoundFont(source: self, bank: result, retainsSource: true)
+    }
 
     /// Returns the presets needed to replay a file with this configuration.
     /// Includes initial selections, rule targets, program changes, SysEx and
@@ -97,17 +124,17 @@ public final class SoundFont: @unchecked Sendable {
             neiro_bank_prepare(handle, $0.baseAddress, $0.count, maximumSampleBytes, &info)
         }
         guard let result else { throw NeiroError.invalidSoundFont(Self.message(info)) }
-        return SoundFont(source: self, prepared: result)
+        return SoundFont(source: self, bank: result, retainsSource: false)
     }
 
-    private init(source: SoundFont, prepared: OpaquePointer) {
-        handle = prepared
+    private init(source: SoundFont, bank: OpaquePointer, retainsSource: Bool) {
+        handle = bank
         url = source.url
         name = source.name
-        bitDepth = source.bitDepth
-        storage = .copy
-        access = nil
-        presets = Self.presets(in: prepared)
+        bitDepth = Int(neiro_bank_bit_depth(bank))
+        storage = retainsSource ? source.storage : .copy
+        access = retainsSource ? source.access : nil
+        presets = Self.presets(in: bank)
     }
 
     static func message(_ info: NeiroErrorInfo) -> String {

@@ -323,7 +323,7 @@ struct Voice {
         note = serial
         self.key = key
         let forcedKey = Int(layer.pointee.gen[.forcedKey]), forcedVelocity = Int(layer.pointee.gen[.forcedVelocity])
-        pitchKey = (0...127).contains(forcedKey) ? forcedKey : sampleKey
+        pitchKey = (0...127).contains(forcedKey) ? forcedKey : (ch.drum == nil ? key : sampleKey)
         self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
         if let kit = ch.drum {
             // Part velocity precedes an SF2 zone’s forced velocity.

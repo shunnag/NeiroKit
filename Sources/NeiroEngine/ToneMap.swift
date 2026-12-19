@@ -19,7 +19,11 @@ enum Profile {
 enum Kind {
     static let melodic = Int(NEIRO_MELODIC.rawValue), drum = Int(NEIRO_DRUM.rawValue)
     static let sfx = Int(NEIRO_SFX.rawValue), sfxKit = Int(NEIRO_SFX_KIT.rawValue)
-    static let vl = Int(NEIRO_VL.rawValue)
+    static let vl = Int(NEIRO_VL.rawValue), sg = Int(NEIRO_SG.rawValue)
+
+    static func sgAddress(_ map: Int, _ msb: Int, _ lsb: Int) -> Bool {
+        map == Profile.xg && msb == 82 && lsb == 0
+    }
 
     static func vlAddress(_ msb: Int, _ lsb: Int) -> Bool {
         msb == 33 ? lsb <= 3 : (msb == 81 || msb == 97) && (112...119).contains(lsb)
@@ -92,6 +96,8 @@ struct LabelHints {
 // layout. Keep only the original routing hints, never pointers into the file.
 struct ToneLayout {
     let mixed, honky2, effectAtBass: Bool
+    let sharedGSKit: Int?
+    let hasDanceKit: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
@@ -110,6 +116,8 @@ struct ToneLayout {
         melodicBanks = mask
         gsEffects = EffectAliases.matches(presets)
         gsKitKeys = PercussionMap.effectsKeys(presets)
+        sharedGSKit = GSKitHints.source(presets)
+        hasDanceKit = Bank.find(128, 26, in: presets) != nil
     }
 }
 
@@ -127,8 +135,10 @@ struct ToneMap {
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
     var useGMForMissingVL = false
+    var extendMelodicRange = false
     var vlSlots = VLSlots()
     let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG: Tone?
+    let sharedGS, electronic, tr808, asia, taiko: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
     init(_ bank: Bank) {
@@ -138,6 +148,9 @@ struct ToneMap {
             return kit
         }
         standard = drum(0)
+        sharedGS = bank.layout.sharedGSKit.flatMap { bank.find(128, $0) }
+        electronic = drum(24)
+        tr808 = drum(25)
         let xg = bank.find(128, 100)
         standardXG = xg?.pointee.standardXG == true ? xg : nil
         jazz = drum(32)
@@ -147,6 +160,8 @@ struct ToneMap {
                   !tone.pointee.regions.isEmpty else { return nil }
             return tone
         }
+        asia = Self.asiaKit(bank)
+        taiko = individual(0, 116, "taikodrum") ?? individual(0, 116, "taiko")
         reverse = individual(0, 119, "reversecymbal")
         fingerSnap = individual(24, 115, "fingersnaps")
         beep = individual(11, 124, "mc500beep")
@@ -170,8 +185,9 @@ struct ToneMap {
         for i in 0..<count {
             let r = source![i]
             let map = Int(r.map), kind = Int(r.kind), variation = Int(r.variation), pc = Int(r.program)
-            guard map <= Profile.last, kind <= Kind.vl, variation <= 127, pc <= 127, r.silent <= 1,
+            guard map <= Profile.last, kind <= Kind.sg, variation <= 127, pc <= 127, r.silent <= 1,
                   kind < Kind.sfx || Profile.isXG(map),
+                  kind != Kind.sg || (map == Profile.xg && variation == 0),
                   kind != Kind.vl || variation <= 3 || (112...119).contains(variation),
                   map != Profile.mt32 || (variation == 0 && (kind != Kind.drum || pc == 0)),
                   variation == 0 || (kind != Kind.drum && kind != Kind.sfxKit && map != Profile.gm) else {
@@ -234,8 +250,12 @@ struct ToneMap {
         var b = r.msb
         if r.kind == Kind.drum {
             guard gsKit(r.map, pc) else { return .retain(Reason.program) }
+            if pc == 26 && !bank.layout.hasDanceKit, let electronic {
+                return Choice(electronic, Resolution.fallback, 0, Reason.missing, percussion: .gsDance)
+            }
             guard let p = bank.find(128, pc) else { return .retain(Reason.missing) }
-            return Choice(p, Resolution.exact)
+            let share = p.pointee.gsKit.missing != 0 && sharedGS != nil
+            return Choice(p, Resolution.exact, percussion: share ? .gsShared : .native)
         }
         var reason: UInt8 = 0
         if !gsTone(r.map, b, pc) {
@@ -352,6 +372,12 @@ struct ToneMap {
         let pc = r.program
         var b = r.lsb
         if r.kind == Kind.vl { return vlTone(r) }
+        // Yamaha PLG100-SG tutorial, p. 17. Without an SG bank or an
+        // explicit rule, leave this part silent. Never borrow a GM voice.
+        if r.kind == Kind.sg {
+            guard let p = bank.find(82 << 7, pc) else { return .silent(Reason.missing) }
+            return Choice(p, Resolution.exact)
+        }
         let lite = Profile.isLite(r.map)
         if lite && r.kind != Kind.melodic {
             if r.kind == Kind.sfx && b != 0 { return .silent(Reason.bank) }
@@ -365,6 +391,9 @@ struct ToneMap {
             if let p = bank.find(126, pc) {
                 if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
                 return .silent(Reason.conflict)
+            }
+            if !lite && pc == 32, let kit = asia ?? standard ?? standardXG ?? sharedGS {
+                return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: .sakura)
             }
             guard pc < 2, bank.layout.gsKitKeys != 0, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
             let route: PercussionMap = pc == 0

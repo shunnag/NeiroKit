@@ -63,8 +63,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>23</string>
-    <key>CFBundleShortVersionString</key><string>0.19.0</string>
+    <key>CFBundleVersion</key><string>24</string>
+    <key>CFBundleShortVersionString</key><string>0.20.0</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>
@@ -143,6 +143,8 @@ int main(void) {
     if (neiro_bank_open_fd(-1, NEIRO_BANK_COPY, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_open_memory(NULL, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_prepare(NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_bank_import_presets(NULL, NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_bank_decoded_bytes(NULL)) return 1;
     if (neiro_live_create(NULL, NULL, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_live_send(NULL, 0, 0x90, 69, 100, 0)) return 1;
     neiro_live_render_planar(NULL, NULL, NULL, 0, 0);

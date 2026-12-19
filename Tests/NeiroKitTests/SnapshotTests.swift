@@ -885,3 +885,22 @@ private func replaceChecksum(_ data: inout Data) {
     try copy.restore(base)
     #expect(try copy.snapshot() == base)
 }
+
+@Test func snapshotChecksSGSelectionAndPlayingAddressWithValidChecksum() throws {
+    let s = try makeStateSynth(.xg)
+    s.send(Wire.select(82, 0, 20))
+    let saved = try s.snapshot()
+    let selected = 2395 + 256 + 4 + 2
+    let playing = selected + 7 + 1
+    let lite = UInt8(NEIRO_XG_LITE.rawValue)
+    for start in [selected, playing] {
+        try #require(saved[start + 1] == UInt8(NEIRO_SG.rawValue))
+        for (offset, bad): (Int, UInt8) in [(0, lite), (1, 6), (2, 64), (3, 1)] {
+            var invalid = saved
+            invalid[start + offset] = bad
+            replaceChecksum(&invalid)
+            #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(invalid) }
+            #expect(try s.snapshot() == saved)
+        }
+    }
+}

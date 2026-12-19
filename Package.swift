@@ -24,6 +24,7 @@ let package = Package(
         .target(name: "NeiroLiveExample", dependencies: ["NeiroKit"], path: "Examples/Live"),
         .executableTarget(name: "NeiroPlayer", dependencies: ["NeiroKit", "NeiroLiveExample"]),
         .testTarget(name: "NeiroKitTests",
-                    dependencies: ["NeiroKit", "NeiroCore", "NeiroTestSupport", "NeiroLiveExample"]),
+                    dependencies: ["NeiroKit", "NeiroCore", "NeiroTestSupport", "NeiroLiveExample",
+                                   .target(name: "NeiroPlayer", condition: .when(platforms: [.macOS]))]),
     ]
 )

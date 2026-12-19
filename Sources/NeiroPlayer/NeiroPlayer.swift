@@ -30,6 +30,7 @@ private struct PlayerView: View {
     @ObservedObject var library: Library
     @State private var dropping = false
     @State private var showSettings = false
+    @State private var showImports = false
 
     var body: some View {
         NavigationSplitView {
@@ -63,8 +64,17 @@ private struct PlayerView: View {
                 if library.loading {
                     ProgressView("音色を読み込み中…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let bank = library.bank {
-                    Presets(bank: bank, audition: library.audition, stop: library.stop)
-                        .id(library.selected)
+                    if library.importsPending {
+                        HStack {
+                            Label("追加音色を読み込めなかったため、元の音源のみ使用中です。", systemImage: "exclamationmark.triangle")
+                            Spacer()
+                            Button("組み合わせを確認…") { showImports = true }
+                        }
+                        .font(.callout)
+                        .padding(.horizontal, 18).padding(.top, 12)
+                    }
+                    Presets(bank: bank, imports: library.activeImports, audition: library.audition, stop: library.stop)
+                        .id(ObjectIdentifier(bank))
                 } else {
                     VStack(spacing: 16) {
                         Image(systemName: "pianokeys").font(.system(size: 52, weight: .light))
@@ -84,6 +94,11 @@ private struct PlayerView: View {
                 Transport(library: library, player: library.player)
             }
             .toolbar {
+                Button { showImports = true } label: {
+                    Label("音色の組み合わせ", systemImage: "square.stack.3d.up")
+                }
+                .disabled(library.bank == nil || library.loading)
+                .help("ほかの SF2 から選んだ音色を使用")
                 Button { showSettings = true } label: {
                     Label(library.configuration.profile.title, systemImage: "slider.horizontal.3")
                         .labelStyle(.titleAndIcon)
@@ -104,7 +119,15 @@ private struct PlayerView: View {
                 }
             }
         }
-        .onChange(of: library.selected) { showSettings = false }
+        .sheet(isPresented: $showImports) {
+            if let bank = library.bank, let original = library.original {
+                PresetImports(library: library, bank: bank, original: original)
+            }
+        }
+        .onChange(of: library.selected) {
+            showSettings = false
+            showImports = false
+        }
         .dropDestination(for: URL.self) { urls, _ in
             library.open(urls)
             return !urls.isEmpty
@@ -129,6 +152,7 @@ private struct Presets: View {
         let preset: SoundFont.Preset
     }
     let bank: SoundFont
+    let imports: Library.Imports
     let audition: (SoundFont.Preset) -> Void
     let stop: () -> Void
     @State private var filter = ""
@@ -178,6 +202,11 @@ private struct Presets: View {
                     Image(systemName: row.preset.bank == 128 ? "square.grid.3x3.fill" : "music.note")
                         .font(.caption).foregroundStyle(.secondary).frame(width: 18)
                     Text(row.preset.name)
+                    if imports[.init(bank: row.preset.bank, program: row.preset.program)] != nil {
+                        Image(systemName: "square.stack.3d.up").font(.caption)
+                            .foregroundStyle(.secondary).help("別の音源から追加した音色")
+                            .accessibilityLabel("追加音色")
+                    }
                 }
             }
         }

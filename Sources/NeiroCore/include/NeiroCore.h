@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 19
+#define NEIRO_VERSION_MINOR 20
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -79,7 +79,10 @@ enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT,
     /* XG VL addresses only. MSB 97 permits a basic melodic substitute.
      * MSB 81 or 33 requires a VL preset or rule by default. */
-    NEIRO_VL = 4
+    NEIRO_VL = 4,
+    /* XG SG melody, MSB 82 and LSB 0. Needs a packed preset or
+     * a mapping rule. Does not synthesize lyrics. */
+    NEIRO_SG = 5
 };
 enum NeiroResolution {
     NEIRO_EXACT, NEIRO_RULE, NEIRO_ALIAS, NEIRO_FALLBACK, NEIRO_RETAINED, NEIRO_SILENT, NEIRO_DIRECT
@@ -92,7 +95,7 @@ enum NeiroSubstitutionReason {
 };
 
 /* Match an effective map, kind, variation and program (all zero-based).
- * Variation is GS CC0 or XG CC32, zero for kits, GM and MT-32. The MT-32
+ * Variation is GS CC0 or XG CC32, zero for kits, SG, GM and MT-32. The MT-32
  * rhythm address is drum program 0, in CM-32L key order. A silent rule mutes that
  * address. Otherwise bank/preset is an exact address in the loaded SF2. */
 typedef struct {
@@ -135,7 +138,18 @@ NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorIn
  * count is 1..65536. The prepared bank also works with ordinary synths. */
 NeiroBank *neiro_bank_prepare(const NeiroBank *source, const NeiroPresetAddress *presets,
                               size_t count, size_t max_sample_bytes, NeiroErrorInfo *error);
-/* Size of decoded PCM. Zero for a mapped or copied SF2 file. */
+/* Copy selected donor addresses into a new bank. The donor wins at each
+ * selected address. Other base presets are retained. Both source handles
+ * may be freed afterwards. A mapped base file must still remain unchanged.
+ * The limit covers total retained decoded PCM, including prior imports.
+ * Run at load time. The result is live-ready only if the base was prepared.
+ * Prepare the result again to keep just the presets needed for a performance. */
+NeiroBank *neiro_bank_import_presets(const NeiroBank *base, const NeiroBank *donor,
+                                     const NeiroPresetAddress *presets, size_t count,
+                                     size_t max_sample_bytes, NeiroErrorInfo *error);
+/* All retained Float32 PCM, including imports into an unprepared bank. */
+size_t neiro_bank_decoded_bytes(const NeiroBank *bank);
+/* Size of a fully prepared PCM pool. Zero if any SF2 file pool is retained. */
 size_t neiro_bank_prepared_bytes(const NeiroBank *bank);
 void neiro_bank_free(NeiroBank *bank);
 const char *neiro_bank_name(const NeiroBank *bank);
@@ -175,7 +189,9 @@ int neiro_synth_configure_ex(NeiroSynth *synth, unsigned profile, unsigned devic
  * Rules and dedicated VL presets take precedence. The two older configure
  * functions select zero options. Resets retain the current options. */
 enum NeiroMIDIOption {
-    NEIRO_VL_GM_FALLBACK = 1u << 0
+    NEIRO_VL_GM_FALLBACK = 1u << 0,
+    /* Use outer layers beyond a pitched preset's key range. */
+    NEIRO_EXTEND_MELODIC_RANGE = 1u << 1
 };
 /* Like configure_ex. Unknown option bits fail without changing the synth. */
 int neiro_synth_configure_options(NeiroSynth *synth, unsigned profile, unsigned device,
@@ -185,7 +201,8 @@ int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection
 /* Read-only lookup on a destination part (0..31), after MIDI routing.
  * Returns 1 if a layer matches key 0..127 and velocity 1..127 after kit
  * mapping and part velocity edits. Ignores gain, pedals and voice limits.
- * The result contains SF2 lookup values before layer-specific generators. */
+ * The result contains SF2 lookup values before layer-specific generators.
+ * When a melodic range is extended the lookup key can differ from pitch. */
 int neiro_synth_note_target(const NeiroSynth *synth, unsigned part, unsigned key,
                             unsigned velocity, NeiroNoteTarget *out);
 /* Off the audio thread, use a dedicated configured synth and one zeroed

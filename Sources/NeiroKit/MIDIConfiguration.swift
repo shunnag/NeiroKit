@@ -24,6 +24,8 @@ public enum MIDIToneKind: String, CaseIterable, Codable, Sendable {
     case melodic, drum, sfx, sfxKit
     /// VL-XG (CC32 112...119) or board (0...3) mapped to an SF2 preset.
     case vl
+    /// XG SG melody (CC0 82, CC32 0). Routes notes without singing the lyrics.
+    case sg
 }
 
 /// How the last request was resolved, independent of the PCM that it produces.
@@ -47,6 +49,32 @@ public struct SoundFontAddress: Hashable, Codable, Sendable {
     public init(bank: UInt16, program: UInt16) {
         self.bank = bank
         self.program = program
+    }
+
+    /// Read zero-based SoundFont addresses, for example "0:0, 0:4, 128:0".
+    /// This checks the syntax only. Importing checks the selected donor.
+    /// Repeated addresses keep the order of their first occurrence.
+    public static func parseList(_ text: String) throws -> [Self] {
+        let maximum = 65_536
+        let fields = text.split(separator: ",", maxSplits: maximum, omittingEmptySubsequences: false)
+        guard fields.count <= maximum else {
+            throw NeiroError.invalidMapping("Expected up to 65,536 SoundFont addresses.")
+        }
+        func number(_ string: Substring) -> UInt16? {
+            let value = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty && value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return UInt16(value)
+        }
+        var seen = Set<Self>(), result: [Self] = []
+        for (i, field) in fields.enumerated() {
+            let pair = field.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, let bank = number(pair[0]), let pc = number(pair[1]) else {
+                throw NeiroError.invalidMapping("Expected BANK:PROGRAM at entry \(i + 1).")
+            }
+            let address = Self(bank: bank, program: pc)
+            if seen.insert(address).inserted { result.append(address) }
+        }
+        return result
     }
 }
 
@@ -107,13 +135,18 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
     /// MSB 97 already permits basic programs independently of this option.
     public var useGMForMissingVL = false
 
+    /// For pitched melodic presets, reuse an outer key's layers past
+    /// the recorded range. Play them at the requested MIDI pitch.
+    /// Off by default. Preserves internal gaps and velocity limits.
+    public var extendMelodicRange = false
+
     public init(profile: MIDIProfile = .automatic, deviceNumber: UInt8 = 0, mappings: [MIDIMapping] = []) {
         self.profile = profile
         self.deviceNumber = deviceNumber
         self.mappings = mappings
     }
 
-    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings, useGMForMissingVL }
+    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings, useGMForMissingVL, extendMelodicRange }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -121,6 +154,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         try c.encode(deviceNumber, forKey: .deviceNumber)
         try c.encode(mappings, forKey: .mappings)
         if useGMForMissingVL { try c.encode(true, forKey: .useGMForMissingVL) }
+        if extendMelodicRange { try c.encode(true, forKey: .extendMelodicRange) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +163,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         deviceNumber = try c.decodeIfPresent(UInt8.self, forKey: .deviceNumber) ?? 0
         mappings = try c.decodeIfPresent([MIDIMapping].self, forKey: .mappings) ?? []
         useGMForMissingVL = try c.decodeIfPresent(Bool.self, forKey: .useGMForMissingVL) ?? false
+        extendMelodicRange = try c.decodeIfPresent(Bool.self, forKey: .extendMelodicRange) ?? false
     }
 
     public init(contentsOf url: URL) throws {
@@ -149,6 +184,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
             let needsXG = rule.kind == .sfx || rule.kind == .sfxKit || rule.kind == .vl
             guard rule.variation < 128, rule.program < 128,
                   !needsXG || rule.map.isXG,
+                  rule.kind != .sg || (rule.map == .xg && rule.variation == 0),
                   rule.kind != .vl || rule.variation <= 3 || (112...119).contains(rule.variation),
                   !(isKit || rule.map == .gm || rule.map == .mt32) || rule.variation == 0,
                   !(rule.map == .mt32 && isKit) || rule.program == 0 else {
@@ -172,7 +208,9 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
                              program: $0.program, bank: $0.target?.bank ?? 0,
                              preset: $0.target?.program ?? 0, silent: $0.target == nil ? 1 : 0)
         }
-        let options = useGMForMissingVL ? UInt32(NEIRO_VL_GM_FALLBACK.rawValue) : 0
+        var options: UInt32 = 0
+        if useGMForMissingVL { options |= UInt32(NEIRO_VL_GM_FALLBACK.rawValue) }
+        if extendMelodicRange { options |= UInt32(NEIRO_EXTEND_MELODIC_RANGE.rawValue) }
         let result = rules.withUnsafeBufferPointer {
             neiro_synth_configure_options(handle, UInt32(profile.code), UInt32(deviceNumber),
                                           $0.baseAddress, $0.count, options, nil)

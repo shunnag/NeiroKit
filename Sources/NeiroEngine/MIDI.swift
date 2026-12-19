@@ -201,8 +201,12 @@ extension Synth {
                 }
                 if profile == Profile.xg {
                     if ch.pointee.drum != nil && (a == 67 || a == 84) { continue }
-                    if (a == 0 || a == 32) && (!mu.receiveBank || (part % 16 == 9 && ch.pointee.rhythm != 0)) {
-                        continue
+                    if a == 0 || a == 32 {
+                        if !mu.receiveBank { continue }
+                        // XG 1.35 p. 6. A protected drum part can still
+                        // switch between the SFX and rhythm kits. Direct
+                        // Multi Part edits do not go through this filter.
+                        if part % 16 == 9 && ch.pointee.rhythm != 0 && (a == 32 || b < 126) { continue }
                     }
                 }
                 controllers(part, a, b, changes)

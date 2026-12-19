@@ -102,12 +102,13 @@ struct Synth: BitwiseCopyable {
 
     mutating func configure(_ profile: UInt32, _ device: UInt32,
                             _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int,
-                            useGMForMissingVL: Bool = false) throws {
+                            useGMForMissingVL: Bool = false, extendMelodicRange: Bool = false) throws {
         if profile > Profile.last { throw Failure(NEIRO_ERROR_PROFILE, "Unknown MIDI profile") }
         if device > 15 { throw Failure(NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15") }
         let next = Storage()
         try mapping.configure(rules, count, storage: next)
         mapping.useGMForMissingVL = useGMForMissingVL
+        mapping.extendMelodicRange = extendMelodicRange
         storage.takeUnretainedValue().configuration = next
         preferred = Int(profile)
         self.device = Int(device)
@@ -181,7 +182,8 @@ struct Synth: BitwiseCopyable {
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
         #if arch(arm64)
-        let mapped = bank.high != nil
+        let mixed = bank.high != nil && bank.decodedBytes != 0
+        let file = bank.high != nil && !mixed
         #endif
         var offset = 0
         while offset < frames {
@@ -213,6 +215,8 @@ struct Synth: BitwiseCopyable {
                 let samples = paired ? self.samples + Mix.blockSize : self.samples
                 var ready = paired
                 if !paired && count >= 16 && !v.pointee.filter.bypass && i + 1 < voices.limit {
+                    // Imported presets already have decoded samples, even in a file bank.
+                    let mapped = file || (mixed && v.pointee.region!.pointee.pcm == nil)
                     if v.pointee.steady {
                         ready = mapped
                             ? Voice.pairMapped(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize,

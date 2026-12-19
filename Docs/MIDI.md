@@ -12,7 +12,7 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 2. 初期モードを選びます。特定の音だけ変更する場合は「追加」でマップ、種類、バンクと PC を入力します。
 3. 再生する音色を検索し、「試聴」で確認します。不要な指定は「無音にする」で止められます。「決定」の後に「適用」を押し、曲を再生します。
 
-設定は音源ごとにこの Mac に保存されます。「適用」と試聴は再生中の曲を停止します。一覧から音源を外すと、その登録に対応する設定も消えます。使い回す場合は先に JSON を書き出してください。JSON に含まれるのは設定と番号だけです。SF2、音声、ファイルへのパスは入りません。
+設定は音源ごとにこの Mac に保存されます。「適用」と試聴は再生中の曲を停止します。一覧から音源を外すと、その登録に対応する設定も消えます。使い回す場合は先に JSON を書き出してください。JSON に含まれるのは MIDI 設定と番号だけです。[音色の組み合わせ](../README.md#複数の-sf2-を組み合わせる)は別に保存されます。SF2、音声、ファイルへのパスは入りません。
 
 ## マップを選ぶ
 
@@ -81,6 +81,10 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 
 音色表で有効な指定かどうかと、SF2 に対応するプリセットが存在するかどうかは別々に調べます。GS と XG をまとめた音源では、旧マップの一部を名前と番号の組み合わせで別のプリセットに割り当てます。初代と後期の欠番規則は [SC-55 の代替音と例](https://cdn.roland.com/assets/media/pdf/SC-55_OM.pdf#page=43) および [SC-88Pro のマップ選択](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=128) に基づきます。
 
+[SC-88Pro のドラムセット表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=166)に沿って、一部の GS キットに欠けている High Q（27）と Slap（28）を同じ音源の標準キットから補います。キット名と主要な鍵の配置を識別できた場合に限ります。元の鍵に領域があるときは、ベロシティが合わなくても置き換えません。
+
+音源に Dance（PC 26）がない場合は、[SC-88](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=174) と [SC-88Pro](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=168) の鍵配置を基に Electronic を使い、一部の鍵には TR-808 を使います。対応する音色を識別できない場合は従来どおりです。手動の割り当てと SF2 を直接選択する操作では、元の鍵配置を保ちます。
+
 ### XG
 
 | CC0 | 種類 | 探索先と欠番処理 |
@@ -89,13 +93,18 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 | 33 | `vl` | CC32 が 0〜3 のボード専用音色。工場出荷時の 2 バンクに限り GM 代替を選択可能 |
 | 64 | `sfx` | `8192 + CC32` のバンクを優先。CC32 が 0 の場合は 64、125 にある効果音名の候補も調べる |
 | 81 | `vl` | CC32 が 112〜119 の VL-XG 音色。既定では GM 代替なし |
+| 82 | `sg` | CC32 が 0 の歌声パート。XG でのみ手動規則かバンク 10496 を使用 |
 | 97 | `vl` | CC32 が 112〜119 の VL-XG 音色。同じ PC の基本音に代替可能 |
-| 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補、GS の SFX キットを使った鍵の変換の順 |
+| 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補の順。PC 0・1 は GS SFX、PC 32 は XG でのみ下記の Sakura を試す |
 | 127 | `drum` | バンク 16256、バンク 128 の XG 用キット候補、バンク 128 の同じ PC の順。未対応なら直前のキットを維持 |
 
-通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。通常のドラムパートになっているチャンネル 10 は CC0 と CC32 を受け付けません。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
+通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
 
 `64 / 0 / PC` の専用音色が見つからないときは、[41種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。Scratch Split（PC 68）は `7:124` の Scratch 2 を優先し、元の音源にないときは `4:124` の Scratch でも代用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
+
+XG でパート A10 または B10 がリズムのとき、[XG 1.35 のドラム保護](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=6)に従い、CC0 の 126 と 127 で効果音キットとドラムキットを切り替えられます。通常音色への切り替えと CC32 は引き続き無視します。SysEx によるパートの直接設定は別です。
+
+XG の Sakura キット `126 / 0 / 32` で専用キットが見つからない場合は、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104)を基に [GS の Asia キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)や標準キットの近い打楽器を選びます。対象は 36〜58 の鍵です。XGlite と手動で割り当てたキットにはこの読み替えを使いません。
 
 XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=171) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=5) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
 
@@ -143,6 +152,17 @@ let config = MIDIConfiguration(profile: .xg, mappings: [piano])
 ```
 
 マップを変えても、すでに鳴っている音と次のプログラム変更を待つバンク番号は維持します。MU の設定は受信した GM System On や XG System On の後も残ります。All Parameter Reset、System Reset またはホストからのリセットで解除します。
+
+#### SG パートの旋律
+
+XG で `82 / 0 / PC` が指定された場合は [PLG100-SG の歌声パート](https://data.yamaha.com/files/download/other_assets/5/321735/read_sg.pdf#page=17)として区別します。手動で音色を指定するか、SF2 のバンク 10496 に同じ PC の音色を用意すると、その音色でメロディーを演奏できます。どちらもなければ無音です。歌詞データによる発音や歌声合成は行いません。XGlite の場合は対象外です。
+
+たとえば次の規則を `MIDIConfiguration.mappings` に加えると、SG の PC 20 にバンク 0 のコーラスを使えます。NeiroPlayer ではマップ「XG」、種類「SG 歌声メロディー」、CC32 が 0、PC が 20 の規則を設定します。C の種別は `NEIRO_SG`、バリエーションは 0 です。
+
+```swift
+let singingPart = MIDIMapping(map: .xg, kind: .sg, program: 20,
+                              target: .init(bank: 0, program: 52))
+```
 
 #### VL 音色の選択
 
@@ -254,6 +274,15 @@ if let hit = synth.noteTarget(key: 37, velocity: 100, channel: 0) {
 ```
 
 この照会では発音も状態変更もしません。キーは 0〜127、ベロシティは 1〜127 です。該当する領域がなければ Swift は `nil`、C は 0 を返します。返す値は各 SF2 レイヤーでキーやベロシティを固定する前の値です。音量や同時発音数、波形の無音区間までは判定しません。
+
+### 旋律の鍵域を広げる
+
+ピッコロなど、SF2 に低い音や高い音が収録されていない楽器を演奏するための設定です。既定はオフです。NeiroPlayer の「MIDI 音色設定」で「旋律音色の音域を拡張」を選ぶか、Swift の `MIDIConfiguration.extendMelodicRange` を `true` にします。CLI は `--extend-range`、C は `neiro_synth_configure_options` の `NEIRO_EXTEND_MELODIC_RANGE` です。
+
+打鍵したノートが音域全体の外側にある場合、端の鍵のサンプルを本来の音程で鳴らします。`noteTarget` ではサンプルを選ぶ鍵が分かります。例えば上限が 85 でノート 90 を弾くと、鍵 85 のサンプルを 5 半音上で鳴らします。離鍵は 90 のままです。移調が大きいほど本来の楽器とは音質が変わります。
+
+- 通常音色とバンク 0 に割り当てた VL が対象です。通常音色の PC 120〜127、打楽器、効果音、SG、MT-32、SF2 の直接指定には適用しません。
+- 対象の端にキー固定や 100 セント以外のスケールチューニングの層がある場合、その側を広げません。単鍵の音色、音域内の欠落、ベロシティの空白は埋めません。パート側の鍵域とベロシティの指定も維持します。
 
 ## ホストから使う
 

@@ -17,6 +17,9 @@ struct Command {
 
     Playback, probe, verify-live and resolve accept --map <config.json> and --profile <name>.
     Add --vl-gm to approximate missing factory VL voices with GM presets.
+    Add --extend-range to transpose the outer samples of pitched melodic presets.
+    Add --import <other.sf2> BANK:PROGRAM[,BANK:PROGRAM...] to copy specific presets
+    into memory for this invocation. Later imports replace earlier presets.
     Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
     Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
@@ -53,6 +56,13 @@ struct Command {
                 print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
                 return
             }
+            var imports: [(URL, [SoundFontAddress])] = []
+            while let i = args.firstIndex(of: "--import") {
+                guard i + 2 < args.count, !args[i + 1].hasPrefix("--") else { throw NeiroError.output(usage) }
+                let addresses = try SoundFontAddress.parseList(args[i + 2])
+                imports.append((URL(fileURLWithPath: args[i + 1]), addresses))
+                args.removeSubrange(i...(i + 2))
+            }
             let map = try option("--map")
             let profile = try option("--profile")
             let channel = try option("--channel")
@@ -64,6 +74,8 @@ struct Command {
             }
             let vlGM = args.contains("--vl-gm")
             if let i = args.firstIndex(of: "--vl-gm") { args.remove(at: i) }
+            let extendRange = args.contains("--extend-range")
+            if let i = args.firstIndex(of: "--extend-range") { args.remove(at: i) }
             let repeatOption = try option("--trials")
             guard let trials = TimingTrials(repeatOption ?? "1"), repeatOption == nil || measure != nil else {
                 throw NeiroError.output(usage)
@@ -75,18 +87,22 @@ struct Command {
                   let rate = Int(frequency ?? "48000"), (8000...384_000).contains(rate),
                   voices == nil || ["play", "render", "verify-live"].contains(command),
                   let polyphony = Int(voices ?? "256"), (1...1024).contains(polyphony),
-                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil && !vlGM),
+                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil && !vlGM && !extendRange),
                   ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3,
                    "verify-live": 3, "render": 4, "resolve": 5][command] == args.count else {
                 throw NeiroError.output(usage)
             }
             var config = try map.map { try MIDIConfiguration(contentsOf: URL(fileURLWithPath: $0)) } ?? MIDIConfiguration()
             if vlGM { config.useGMForMissingVL = true }
+            if extendRange { config.extendMelodicRange = true }
             if let profile {
                 guard let mode = MIDIProfile(rawValue: profile) else { throw NeiroError.output(usage) }
                 config.profile = mode
             }
-            let bank = try SoundFont(url: URL(fileURLWithPath: args[1]))
+            var bank = try SoundFont(url: URL(fileURLWithPath: args[1]))
+            for (url, addresses) in imports {
+                bank = try bank.importing(addresses, from: SoundFont(url: url))
+            }
             if repeatOption == nil {
                 print("\(bank.name) · \(bank.bitDepth)-bit · \(bank.presets.count) presets")
             }

@@ -398,13 +398,13 @@ struct SnapshotCodec {
         }
     }
 
-    private mutating func tone(_ address: inout ToneAddress) throws {
+    private mutating func tone(_ address: inout ToneAddress, profile: Int? = nil) throws {
         var source = address.source.rawValue
         try byte(&source, 0, 2)
         address.source = ToneAddress.Source(rawValue: source)!
         var r = address.request
         try byte(&r.map, 0, extended ? Profile.last : Profile.mt32)
-        try byte(&r.kind, 0, extended ? Kind.vl : Kind.sfxKit)
+        try byte(&r.kind, 0, extended ? Kind.sg : Kind.sfxKit)
         try byte(&r.msb)
         try byte(&r.lsb)
         try byte(&r.program)
@@ -414,6 +414,9 @@ struct SnapshotCodec {
         try require(address.source == .direct || (address.bank == 0 && address.program == 0))
         try require(r.kind < Kind.sfx || Profile.isXG(r.map))
         try require(r.kind != Kind.vl || Kind.vlAddress(r.msb, r.lsb))
+        if r.kind == Kind.sg {
+            try require(profile == Profile.xg && Kind.sgAddress(r.map, r.msb, r.lsb))
+        }
         if address.source != .midi {
             try require(r.map == 0 && r.kind == 0 && r.msb == 0 && r.lsb == 0 &&
                         r.program == 0 && address.previousLSB == 0)
@@ -433,16 +436,20 @@ struct SnapshotCodec {
         try byte(&ch.input)
         try byte(&ch.aftertouch)
         try byte(&ch.selection.map, 0, extended ? Profile.last : Profile.mt32)
-        try byte(&ch.selection.kind, 0, extended ? Kind.vl : Kind.sfxKit)
+        try byte(&ch.selection.kind, 0, extended ? Kind.sg : Kind.sfxKit)
         try byte(&ch.selection.msb)
         try byte(&ch.selection.lsb)
         if ch.selection.kind == Kind.vl {
             try require(Profile.isXG(profile) && Kind.vlAddress(Int(ch.selection.msb), Int(ch.selection.lsb)))
         }
+        if ch.selection.kind == Kind.sg {
+            try require(profile == Profile.xg && Kind.sgAddress(Int(ch.selection.map),
+                        Int(ch.selection.msb), Int(ch.selection.lsb)))
+        }
         try byte(&ch.selection.program, 0, 255)
         try byte(&ch.selection.resolution, 0, Int(Resolution.direct))
         try byte(&ch.selection.reason, 0, Int(Reason.drum))
-        try tone(&ch.tone)
+        try tone(&ch.tone, profile: profile)
         try tone(&ch.kitTone)
         try byte(&ch.program, 0, 255)
         try byte(&ch.rhythm, 0, Profile.isXG(profile) ? 5 : 2)

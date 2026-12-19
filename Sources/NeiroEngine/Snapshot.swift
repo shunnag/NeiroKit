@@ -62,8 +62,11 @@ private struct Snapshot {
         filters = try storage.buffer(repeating: XGVoiceEQ(), count: XGVoiceEQ.total).baseAddress!
     }
 
-    static func usesVL(_ channels: UnsafeMutablePointer<Channel>) -> Bool {
-        for i in 0..<32 where channels[i].selection.kind == Kind.vl || channels[i].tone.request.kind == Kind.vl {
+    static func usesBoard(_ channels: UnsafeMutablePointer<Channel>) -> Bool {
+        // Both VL and SG are outside the version 1 range, even when
+        // they need no extra control data in the snapshot.
+        for i in 0..<32 where channels[i].selection.kind > Kind.sfxKit ||
+                              channels[i].tone.request.kind > Kind.sfxKit {
             return true
         }
         return false
@@ -188,7 +191,7 @@ private struct Snapshot {
                 try codec.require(!dual || insertion.parts >> 16 == 0)
             } else {
                 try codec.require(mask != 0 || (!dual && (Profile.isLite(profile) ||
-                    (profile == Profile.xg && Snapshot.usesVL(channels)))))
+                    (profile == Profile.xg && Snapshot.usesBoard(channels)))))
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
@@ -333,7 +336,7 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.mapping.vlSlots)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
-        (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {
+        (module[0].profile == Profile.xg && Snapshot.usesBoard(Instrument(handle).pointee.channels)) {
         return SnapshotCodec.extendedSize
     }
     return module[0].effects.insertion.settings == GSInsertionSettings()

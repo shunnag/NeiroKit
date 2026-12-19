@@ -133,9 +133,37 @@ struct Preset {
     private(set) var sharedXGKeys: UInt32 = 0
     private(set) var standardXG = false
     private(set) var gsDrumKeys: UInt128 = 0
+    private(set) var gsKit = GSKitHints()
     // Single-preset substitutes for kit notes use a nearby sample root.
     // Prefer middle C for a multi-sampled instrument.
     let percussionKey: Int
+
+    // Compute only the external edges. Key switches and velocity
+    // gaps inside the preset remain gaps. A forced or unpitched zone
+    // at either end prevents extrapolation on that side.
+    private(set) var firstKey: UInt8 = 0
+    private(set) var lastKey: UInt8 = 127
+
+    private mutating func findEdges() {
+        var low = 127, high = 0
+        var lower = true, upper = true
+        for region in regions where region.highVelocity > 0 {
+            let followsKey = region.gen[.scaleTuning] == 100 &&
+                !(0...127).contains(region.gen[.forcedKey])
+            if region.lowKey < low {
+                low = region.lowKey
+                lower = followsKey
+            } else if region.lowKey == low && !followsKey { lower = false }
+            if region.highKey > high {
+                high = region.highKey
+                upper = followsKey
+            } else if region.highKey == high && !followsKey { upper = false }
+        }
+        if low < high {
+            if lower { firstKey = UInt8(low) }
+            if upper { lastKey = UInt8(high) }
+        }
+    }
 
     init(bank: Int, program: Int, name: UnsafePointer<CChar>, regions: UnsafeBufferPointer<Region>) {
         self.bank = bank
@@ -145,8 +173,10 @@ struct Preset {
         self.label = LabelHints(name)
         let r = regions.first { $0.lowKey <= 60 && $0.highKey >= 60 } ?? regions.first
         percussionKey = r.map { min($0.highKey, max($0.lowKey, Int($0.gen[.rootKey]))) } ?? 60
+        if bank != 128 && program < 120 { findEdges() }
         if bank == 128 {
             gsDrumKeys = PercussionMap.gsDrumKeys(self)
+            gsKit = GSKitHints(self)
             (standardXG, sharedXGKeys) = PercussionMap.xgKit(self)
         }
     }
@@ -186,7 +216,8 @@ struct Bank {
     let layout: ToneLayout
     var high: UnsafeRawPointer?
     var low: UnsafePointer<UInt8>?
-    var preparedBytes = 0
+    var decodedBytes = 0
+    var preparedBytes: Int { high == nil ? decodedBytes : 0 }
 
     func find(_ number: Int, _ program: Int) -> Tone? {
         Self.find(number, program, in: presets)

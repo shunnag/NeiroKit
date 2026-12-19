@@ -89,7 +89,7 @@ struct DrumSetup {
         if layout == .partialStandard, let source = ch.preset {
             shared = source.pointee.sharedXGKeys & (1 << note) != 0
         }
-        if ch.xgPart && mode & 1 == 0 && (layout == .drums || layout == .xgDrums || shared) &&
+        if ch.xgPart && mode & 1 == 0 && (layout == .drums || layout == .xgDrums || layout == .sakura || shared) &&
             Self.oneShot(note) && receiveOff & (1 << note) == 0 {
             settings.noteOff = false
         }

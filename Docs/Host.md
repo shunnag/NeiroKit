@@ -35,6 +35,29 @@ NeiroSynth *open_synth(int fd, NeiroErrorInfo *info) {
 }
 ```
 
+## 複数の音源から音色を選ぶ
+
+`SoundFont.importing(_:from:maximumSampleBytes:)` は新しい `SoundFont` を返します。元の音源は引き続き使えます。追加元から選んだ音色だけを Float32 に展開し、重なるサンプルは 1 回の呼び出しにつき一度だけ保持します。追加元のファイルは処理の完了後に閉じられます。基になる音源がマップされている場合、使用中はそのファイルを維持してください。
+
+- 音色名や鍵域に基づく GS・XG の代替先は、組み合わせ後の一覧から再判定します。代替先を参照していた MIDI 音色の演奏も変わる場合があります。必要な音色の絞り込みは最後に行います。
+- `decodedSampleBytes` は保持する Float32 波形の合計です。元の SF2 のデータやメタデータを除きます。読み込み時の上限（Swift の既定値は 64 MiB）には、前に追加した音色や置き換えた音色のうち元の音源と共有している波形も含みます。
+- `preparedSampleBytes` が 0 の場合はライブ用の展開がまだ必要です。例えばファイル演奏には `preparing(for:configuration:maximumSampleBytes:)`、楽器用には `preparing(_:maximumSampleBytes:)` を使えます。この操作で必要な音色だけを持った独立した音源ができます。
+- `url` と `name` は基にした音源のものです。`bitDepth` は入力の大きい方です。組み合わせを復元するときは元のブックマークと、追加元ごとのブックマークと番号をアプリに保存してください。
+
+C では同じ操作を次のように書けます。上限はバイト単位で、失敗時は NULL を返します。戻り値と元のハンドルは別々に解放します。
+
+```c
+NeiroPresetAddress piano = {0, 0};
+NeiroErrorInfo info = {0};
+NeiroBank *mixed = neiro_bank_import_presets(base, other, &piano, 1, 64u << 20, &info);
+if (mixed) {
+    size_t bytes = neiro_bank_decoded_bytes(mixed);
+    // Save the count for diagnostics or prepare a live subset here.
+    (void)bytes;
+    neiro_bank_free(mixed);
+}
+```
+
 ## プライバシーマニフェスト
 
 NeiroKit はユーザーが選んだファイルやアプリ内の SF2 を開くとき、`fstat` で通常ファイルかどうかとサイズを確認します。再生用ライブラリはファイルの内容やメタデータを外部へ送信しません。[Apple の利用目的の分類](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)に従い、[マニフェスト](../Sources/NeiroEngine/PrivacyInfo.xcprivacy)にユーザーがアクセスを認めたファイルの `3B52.1` とアプリのコンテナ内のファイルの `C617.1` を記載しています。
@@ -173,7 +196,7 @@ int load_settings(NeiroSynth *s, const void *bytes, size_t size) {
 
 ビット 5 は XG の標準設定では最後まで鳴らす単発音を、曲の指定で Note Off に従わせるときに使います。通常の Note Off スイッチは基本データに残ります。明示的なオンがないときはこのブロックを保存しません。未知の選択ビットは復元を拒否するため、ビット 5 の付いた状態には 0.12 以降、ビット 6〜12 には 0.13 以降、ビット 13 には 0.14 以降、ビット 14 には 0.18 以降、ビット 15〜18 には 0.19 以降が必要です。
 
-MU の設定と VL の参照先は、XG から自動判定で GM に切り替わった間も保持します。音源、手動規則、`useGMForMissingVL` はホスト側の設定です。復元先で同じ音を使うには、復元前にこれらをそろえてください。`neiro_synth_configure_options` は不明なビットを受け取ると設定を変更せずに失敗します。従来の `neiro_synth_configure` と `neiro_synth_configure_ex` はオプションを 0 に戻します。ドラムの排他グループは以前からあるキー単位の値を復元します。シンセ全体をリセットすると他の演奏設定とともに、現在のマップの初期グループに戻ります。
+MU の設定と VL の参照先は、XG から自動判定で GM に切り替わった間も保持します。SG の選択を含む保存状態の復元には 0.20 以降が必要です。音源、音色の組み合わせ、手動規則、`useGMForMissingVL` と `extendMelodicRange` はホスト側の設定です。復元先で同じ音を使うには、復元前にこれらをそろえてください。`neiro_synth_configure_options` は不明なビットを受け取ると設定を変更せずに失敗します。従来の `neiro_synth_configure` と `neiro_synth_configure_ex` はオプションを 0 に戻します。ドラムの排他グループは以前からあるキー単位の値を復元します。シンセ全体をリセットすると他の演奏設定とともに、現在のマップの初期グループに戻ります。
 
 0.18 以降の GS と `automatic` では、パートごとの発音方法のバイト値 2 が Limited Multi を表します。0 と 1 は従来どおり Single と Full Multi です。これは保存形式の値で、GS の DT1 の値とは順序が違います。以前の版のデータにある 1 は Full Multi として復元し、XG の値 2 は従来どおり音色の指定に従います。設定の再現には保存した版以降の NeiroKit を使ってください。
 

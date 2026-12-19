@@ -30,6 +30,7 @@ private extension MIDIToneKind {
         case .sfx: "効果音"
         case .sfxKit: "効果音キット"
         case .vl: "VL-XG"
+        case .sg: "SG 歌声メロディー"
         @unknown default: rawValue
         }
     }
@@ -96,7 +97,7 @@ struct MIDISettings: View {
                 }
                 Table(rows, selection: $selection) {
                     TableColumn("マップ") { row in Text(row.rule.map.title) }.width(126)
-                    TableColumn("種類") { row in Text(row.rule.kind.title) }.width(90)
+                    TableColumn("種類") { row in Text(row.rule.kind.title) }.width(124)
                     TableColumn("Bank / PC") { row in
                         Text("\(row.rule.variation) / \(row.rule.program)").monospacedDigit()
                     }.width(82)
@@ -128,11 +129,16 @@ struct MIDISettings: View {
                         }
                     }.disabled(selection == nil)
                     Spacer()
-                    Toggle("未収録の VL 音色を GM で代用", isOn: $config.useGMForMissingVL)
-                        .toggleStyle(.checkbox)
-                        .help("XG と XGlite の VL 音色がないときに、近い GM 音色を試します。手動設定と消音を優先します。")
                     Text("\(config.mappings.count) 件").foregroundStyle(.secondary)
                 }
+            }
+            HStack(spacing: 20) {
+                Toggle("未収録の VL 音色を GM で代用", isOn: $config.useGMForMissingVL)
+                    .toggleStyle(.checkbox)
+                    .help("XG と XGlite の VL 音色がないときに、近い GM 音色を試します。手動設定と消音を優先します。")
+                Toggle("旋律音色の音域を拡張", isOn: $config.extendMelodicRange)
+                    .toggleStyle(.checkbox)
+                    .help("音域の外では端のサンプルを移調します。音域内の空白と打楽器には適用しません。")
             }
             Divider()
             HStack {
@@ -146,7 +152,7 @@ struct MIDISettings: View {
                 }.keyboardShortcut(.defaultAction)
             }
         }
-        .padding(24).frame(width: 650, height: 490)
+        .padding(24).frame(width: 696, height: 490)
         .sheet(item: $editor) { row in
             RuleEditor(bank: bank, rule: row.rule, audition: audition) { rule in
                 var next = config
@@ -235,12 +241,19 @@ private struct RuleEditor: View {
         }
     }
 
-    private var hasBank: Bool { map != .gm && map != .mt32 && kind != .drum && kind != .sfxKit }
+    private var hasBank: Bool {
+        map != .gm && map != .mt32 && kind != .drum && kind != .sfxKit && kind != .sg
+    }
+
+    private func supports(_ type: MIDIToneKind, on profile: MIDIProfile) -> Bool {
+        if type == .sg { return profile == .xg }
+        return profile.isXG || type == .melodic || type == .drum
+    }
     private var fixedKit: Bool { map == .mt32 && kind == .drum }
     private var result: MIDIMapping? {
         guard let pc = UInt8(fixedKit ? "0" : program), pc < 128, let b = UInt8(hasBank ? variation : "0"), b < 128,
               kind != .vl || b <= 3 || (112...119).contains(b),
-              mute || selected != nil else { return nil }
+              supports(kind, on: map), mute || selected != nil else { return nil }
         let patch = selected.map { bank.presets[$0] }
         return MIDIMapping(map: map, kind: kind, variation: b, program: pc,
                            target: mute ? nil : patch.map { .init(bank: $0.bank, program: $0.program) })
@@ -254,11 +267,11 @@ private struct RuleEditor: View {
                     ForEach(MIDIProfile.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .onChange(of: map) { _, value in
-                    if !value.isXG && kind != .melodic && kind != .drum { kind = .melodic }
+                    if !supports(kind, on: value) { kind = .melodic }
                 }
                 Picker("種類", selection: $kind) {
                     ForEach(MIDIToneKind.allCases, id: \.self) { type in
-                        if map.isXG || type == .melodic || type == .drum { Text(type.title).tag(type) }
+                        if supports(type, on: map) { Text(type.title).tag(type) }
                     }
                 }
             }
@@ -267,7 +280,11 @@ private struct RuleEditor: View {
                 TextField("0", text: hasBank ? $variation : .constant("0")).frame(width: 44).disabled(!hasBank)
                 Text("PC")
                 TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)
-                Text(kind == .vl ? "CC32 は 0〜3 または 112〜119" : "0〜127、10 進数").foregroundStyle(.secondary)
+                Group {
+                    if kind == .sg { Text("CC0 は 82、歌詞の発音なし") }
+                    else if kind == .vl { Text("CC32 は 0〜3 または 112〜119") }
+                    else { Text("0〜127、10 進数") }
+                }.foregroundStyle(.secondary)
                 Spacer()
                 Toggle("無音にする", isOn: $mute)
             }

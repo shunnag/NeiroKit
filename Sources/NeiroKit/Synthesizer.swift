@@ -41,6 +41,8 @@ public final class Synthesizer {
     }
 
     /// Checks a destination part after channel routing, without sending MIDI.
+    /// The result's key selects the SF2 layer. Melodic range extension can
+    /// return a different lookup key without changing the played pitch.
     /// Returns nil if no region matches. A match does not imply audible output
     /// because gain, sample data, pedals and available voices also matter.
     public func noteTarget(key: UInt8, velocity: UInt8, channel: UInt8 = 0,

@@ -9,6 +9,11 @@ import UniformTypeIdentifiers
     @Published private(set) var selected: UUID?
     @Published private(set) var bank: SoundFont?
     @Published private(set) var configuration = MIDIConfiguration()
+    typealias Imports = [SoundFontAddress: UUID]
+    @Published private(set) var imports: Imports = [:]
+    private(set) var original: SoundFont?
+    var importsPending: Bool { !imports.isEmpty && bank === original }
+    var activeImports: Imports { importsPending ? [:] : imports }
     @Published private(set) var song: MIDIFile?
     @Published private(set) var songName = ""
     @Published private(set) var loading = false
@@ -66,6 +71,84 @@ import UniformTypeIdentifiers
         if let first { save(); select(first) }
     }
 
+    private func importsKey(_ id: UUID) -> String { "soundFontImports." + id.uuidString }
+
+    private func refresh(_ entries: [SoundFontReference]) {
+        var changed = false
+        for entry in entries {
+            if let i = references.firstIndex(where: { $0.id == entry.id }), references[i] != entry {
+                references[i] = entry
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
+    // Read the selected files themselves. Never recursively import another
+    // library entry's own additions, even when two entries refer to each other.
+    private func combine(_ original: SoundFont, _ requested: Imports) async throws -> SoundFont {
+        guard !requested.isEmpty else { return original }
+        let ids = Set(requested.values)
+        let sources = references.filter { $0.id != selected && ids.contains($0.id) }
+        guard sources.count == ids.count else {
+            throw NeiroError.output("追加元の音源が見つかりません。「音色の組み合わせ」で選び直してください。")
+        }
+        let job = Task.detached(priority: .userInitiated) {
+            var result = original
+            var updated: [SoundFontReference] = []
+            for var entry in sources {
+                try Task.checkCancellation()
+                let needed = requested.compactMap { $0.value == entry.id ? $0.key : nil }
+                do {
+                    let other = try entry.open()
+                    try Task.checkCancellation()
+                    result = try result.importing(needed, from: other)
+                    updated.append(entry)
+                } catch {
+                    throw NeiroError.output("\(entry.filename) から音色を追加できません。\n\(error.localizedDescription)")
+                }
+            }
+            return (result, updated)
+        }
+        let (result, entries) = try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: { job.cancel() }
+        try Task.checkCancellation()
+        refresh(entries)
+        return result
+    }
+
+    func applyImports(_ requested: Imports, to expected: SoundFont) async throws {
+        guard let selected, let original, bank === expected, !loading else {
+            throw NeiroError.output("変更する音源を選択し直してください。")
+        }
+        let result = try await combine(original, requested)
+        try Task.checkCancellation()
+        guard self.selected == selected, bank === expected, !loading else {
+            throw NeiroError.output("音源が変わったため、変更を保存しませんでした。")
+        }
+        // A missing donor may have prevented restoration of its mapping.
+        // Never erase a saved target that still needs a donor to play.
+        var settings = configuration
+        if let data = defaults.data(forKey: configurationKey(selected)),
+           let saved = try? JSONDecoder().decode(MIDIConfiguration.self, from: data) {
+            settings = saved
+        }
+        do {
+            try settings.validate(for: result)
+        } catch {
+            throw NeiroError.invalidMapping(
+                "MIDI 音色設定の割り当てを変更してから、もう一度お試しください。\n" + error.localizedDescription)
+        }
+        let data = try JSONEncoder().encode(requested)
+        stop()
+        if requested.isEmpty { defaults.removeObject(forKey: importsKey(selected)) }
+        else { defaults.set(data, forKey: importsKey(selected)) }
+        imports = requested
+        configuration = settings
+        bank = result
+    }
+
     private func save() {
         defaults.set(try? JSONEncoder().encode(references), forKey: entriesKey)
     }
@@ -86,6 +169,7 @@ import UniformTypeIdentifiers
     func remove() {
         guard let selected else { return }
         defaults.removeObject(forKey: configurationKey(selected))
+        defaults.removeObject(forKey: importsKey(selected))
         references.removeAll { $0.id == selected }
         save()
         select(references.first?.id)
@@ -95,6 +179,8 @@ import UniformTypeIdentifiers
         loadBank?.cancel()
         stop()
         bank = nil
+        original = nil
+        imports = [:]
         configuration = MIDIConfiguration()
         selected = id
         defaults.set(id?.uuidString, forKey: selectionKey)
@@ -110,18 +196,34 @@ import UniformTypeIdentifiers
                     return (font, entry)
                 }.value
                 guard !Task.isCancelled else { return }
-                if refreshed != ref, let index = references.firstIndex(where: { $0.id == ref.id }) {
-                    references[index] = refreshed
-                    save()
+                refresh([refreshed])
+                original = file
+                var resolved = file
+                if let data = defaults.data(forKey: importsKey(ref.id)) {
+                    let requested = try JSONDecoder().decode(Imports.self, from: data)
+                    imports = requested
+                    let combined = try await combine(file, requested)
+                    guard !Task.isCancelled else { return }
+                    resolved = combined
                 }
-                bank = file
+                bank = resolved
                 if let data = defaults.data(forKey: configurationKey(ref.id)) {
                     let options = try JSONDecoder().decode(MIDIConfiguration.self, from: data)
-                    try options.validate(for: file)
+                    try options.validate(for: resolved)
                     configuration = options
                 }
             } catch {
-                if !Task.isCancelled { self.error = "\(ref.filename)\n\(error.localizedDescription)" }
+                if !Task.isCancelled {
+                    if bank == nil {
+                        bank = original
+                        if let original, let data = defaults.data(forKey: configurationKey(ref.id)),
+                           let saved = try? JSONDecoder().decode(MIDIConfiguration.self, from: data),
+                           (try? saved.validate(for: original)) != nil {
+                            configuration = saved
+                        }
+                    }
+                    self.error = "\(ref.filename)\n\(error.localizedDescription)"
+                }
             }
         }
     }
