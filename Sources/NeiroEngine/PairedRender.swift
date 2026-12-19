@@ -26,8 +26,7 @@ extension Voice {
         volume.level = amplitude
         if volume.remaining != 0 { volume.remaining -= frames }
         if let modulationLevel {
-            modulation.level = modulationLevel
-            modulation.remaining -= frames
+            modulation.commitModulation(frames, modulationLevel)
         } else {
             modulation.move(frames)
         }
@@ -154,8 +153,13 @@ extension Voice {
         while i < frames {
             let phase = (Int(a.age & 15) &+ i) & 15
             if phase == 0 {
-                c1 = a.cutoff.plusProduct(a.filterEnv, a.modulationValue(amp.z))
-                c2 = b.cutoff.plusProduct(b.filterEnv, b.modulationValue(amp.w))
+                // Match the exact release height at this control tick.
+                let m1 = i > 0 && a.modulation.stage == .release
+                    ? a.modulation.releaseLevel(a.modulation.remaining - i) : amp.z
+                let m2 = i > 0 && b.modulation.stage == .release
+                    ? b.modulation.releaseLevel(b.modulation.remaining - i) : amp.w
+                c1 = a.cutoff.plusProduct(a.filterEnv, a.modulationValue(m1))
+                c2 = b.cutoff.plusProduct(b.filterEnv, b.modulationValue(m2))
                 f1.configure(rate, c1, a.q)
                 f2.configure(rate, c2, b.q)
                 if f1.bypass || f2.bypass { return false }

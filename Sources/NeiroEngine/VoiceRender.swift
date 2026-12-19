@@ -159,8 +159,7 @@ extension Voice {
                     count = length
                     if !filter.bypass {
                         if modulation.remaining != 0 {
-                            modulation.level = filtered.amplitude.y
-                            modulation.remaining -= count
+                            modulation.commitModulation(count, filtered.amplitude.y)
                         }
                         filter = filtered.filter
                         volume.level = filtered.amplitude.x

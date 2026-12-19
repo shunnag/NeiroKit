@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**SF2 modulation release.** [Generator 30](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=33) sets the time to go from full modulation to zero. A one-second setting at half depth returns pitch and cutoff to their base values in half a second. Earlier versions took the full second. This can change note tails and mix peaks. The volume envelope and onset frame stay the same. The [tests](../Tests/NeiroKitTests/ModulationEnvelopeTests.swift) use a generated bank.
+
 **New in 0.17.0.** Apple silicon can filter two voices at a time. Note Off looks up the voices for the requested key. The output limiter can take its fast path again after a peak. These changes preserve the audio buffer size and lookahead. The Swift [release benchmark](Live.md#鍵を離したとき) covers pedals, repeated pitches across parts and unmatched keys. [Compare a local SoundFont](Comparison.md) with the macOS sampler or a separate reference renderer.
 
 **Added in 0.16.0.** XG modulation effects read their delay lines in place. Use `neiro verify-live bank.sf2 song.mid --measure 64` to measure a local performance, or `Scripts/benchmark.sh --xg-motion --swiftpm` to test six programs with the Swift package build.
