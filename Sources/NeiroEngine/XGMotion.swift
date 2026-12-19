@@ -318,17 +318,26 @@ struct XGMotion {
         return out
     }
 
+    @inline(__always)
+    private func cascade(_ input: SIMD2<Double>, _ a: SIMD2<Double>, _ n: Int) -> SIMD2<Double> {
+        var x = input
+        for i in 0..<n {
+            let y = stages[i] - a * x
+            stages[i] = x + a * y
+            x = y
+        }
+        return x
+    }
+
     private mutating func phaser(_ pair: SIMD2<Double>, _ l: Double, _ r: Double) -> SIMD2<Double> {
         let sweep = SIMD2(repeating: 1.0) + SIMD2(l, r) * (0.85 * depth)
         let k = sweep * sweep * center
         let one = SIMD2<Double>(repeating: 1)
         let a = (one - k) / (one + k)
-        var x = pair + loop * feedback
-        for i in 0..<count {
-            let y = stages[i] - a * x
-            stages[i] = x + a * y
-            x = y
-        }
+        let signal = pair + loop * feedback
+        // The default phaser uses six stages. The fixed trip count lets
+        // the compiler keep all six stereo stages in registers.
+        let x = count == 6 ? cascade(signal, a, 6) : cascade(signal, a, count)
         loop = x
         return x
     }
