@@ -173,6 +173,8 @@ During setup the engine decodes selected samples, builds filter tables and alloc
 
 Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32` to run the CI checks locally. The script builds each engine once and compares every offline audio workload. See [the first-block measurements](Live.md#0110-と-0120-の比較) for results on an M4 Max.
 
+See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
+
 To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.17.0, `--compare` defaults to the local Git tag `0.16.0` for both your SoundFont and the generated sine bank. Omit `--compare` to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh

@@ -30,6 +30,24 @@ Scripts/compare-sf2.sh --peer "/path/to/renderer" --pan-at 0:0:60:100,128:0:42:1
 
 発音フレームは波形がしきい値を超えた位置です。MIDI 機器から耳に届くまでの時間、Bluetooth の途切れ、GS・XG の音色選択やエフェクトはこの試験からは判定できません。基準と違う音が必ずしも誤りとは限りません。[実機の録音を使う試験](Live.md#soundfont-実機の録音との比較)では機種、測定区間や単位も区別しています。
 
+## 目的に合わせて比較相手を選ぶ
+
+- **通常の音色や音量**は [FluidSynth](https://www.fluidsynth.org/) と [SpessaSynth Core](https://github.com/spessasus/spessasynth_core) で照合できます。両者に同じ SF2 を読み込み、リバーブとコーラスを切ります。GS や XG では、まずバンクと選択された音色が同じか確認します。単音が一致しても、実機の音色配列や SysEx の互換性までは確認できません。
+- **打鍵の強さで音が変わるとき**は [SwiftySynth 0.4.2](https://github.com/jiyimeta/swiftysynth/tree/9886e8e4f70b186dd3ced46ae30e7afde3f160f4) で打鍵時のモジュレーターを切り替えると、原因を絞れます。鍵を押した後に変わるコントローラーには別の比較相手を使います。[RustySynth](https://github.com/sinshu/rustysynth) と SwiftySynth はどちらも [MeltySynth](https://github.com/sinshu/meltysynth) の移植です。[元の C# 版](https://www.nuget.org/packages/MeltySynth/2.4.1) との一致は移植の確認に使い、音量の解釈は別系統のシンセや実機録音でも確認します。
+- **音色の強弱や定位**を比べるときは、[Polyphone 2.7.4](https://www.polyphone.io/documentation/manual/annexes/command-line) でも同じ MIDI を書き出せます。正弦波の試験では、既定のパンの変調量が Polyphone では 1000、NeiroKit と FluidSynth では 500 を明示した場合と一致しました。SF2 の内部設定と CC10 の効き方を区別して比べます。
+- **ベロシティによるサンプルの選択**は [Csound の `sfplay3`](https://csound.com/manual/opcodes/sfplay3/) でも確認できます。振幅は別引数です。打鍵の強さを変えたときの音量や離鍵後の減衰を照合する場合は、呼び出し側で実装した処理も結果に含まれます。
+- **macOS の音量やパン**は正弦波で確かめます。[AUMIDISynth](https://developer.apple.com/documentation/audiotoolbox/kaudiounitsubtype_midisynth-7sqwb) を別途試す場合は、異なる音色へ切り替える前と後のどちらに CC7 と CC10 を送るかで差が出る場合があります。両方のシンセに同じ順序で送り、音量と左右の変化を再確認してください。
+
+`--peer` には、比較相手ごとに次の入出力に合わせた外部プログラムを用意します。測定に使った音源や MIDI ファイルはリポジトリに含めません。
+
+### 同じプリセットが選ばれたか
+
+1. 違う音高の正弦波を基本音とバリエーションに割り当てたテスト用の SF2 を用意します。最初に、同じバンクのプログラム変更だけで両方の音高が出るか確かめます。サンプルのルートキーを変更する方法と、半音単位で移調する方法で結果が変わる場合があります。
+2. バンク切り替えにはメロディーの CC0 を使う GS 系と CC32 を使う XG 系があり、シンセの初期設定と曲中のリセットで挙動が変わります。たとえば [FluidSynth のバンク設定](https://www.fluidsynth.org/api/settings_synth.html) を記録し、両方で同じ初期化メッセージを送ります。XGlite は[機種別の収録範囲](MIDI.md#xglite)も確認します。
+3. 打鍵した時点の選択結果を [NeiroKit の照会 API](MIDI.md#割り当てと確認) で読み、実際の音高と照合します。順番を入れ替えても同じ結果になるか、基本音への代替、音源の読み込み失敗、無音を分けて記録します。
+
+この確認には各シンセの MIDI 入力を使います。下記の比較コマンドはチャンネルメッセージを扱い、モードを切り替える SysEx は渡しません。
+
 ## 外部レンダラーの入出力
 
 ```text
@@ -49,3 +67,9 @@ Run the commands above on macOS 15 or later. `--apple` builds an offline Apple s
 Each timeline row contains four decimal integers, `frame status data1 data2`. Render up to that absolute frame, then apply messages in file order. Program Change has a zero padding byte. Use CC0 as the melodic bank, bank 128 for channel 10. Each strike occupies 76,800 frames. The final `N 0 0 0` row specifies the total length. Write exactly N pairs of interleaved little-endian Float32 samples, left first, without a header. Return a nonzero exit status on failure.
 
 The CSV measures 800 ms starting at each Note On. The signed level difference subtracts the gain difference for a generated 440 Hz tone at velocity 127. Check preset selection, controller response and silent cases separately. The Apple peer renders and discards 64 silent frames before the first controller messages. Use the generated sine sweep to check that CC10 takes effect. Offline onset frames do not include hardware latency.
+
+For standard SF2 voices, compare the same bank and dry settings in FluidSynth and SpessaSynth Core. Verify the selected bank and program before comparing GS or XG playback. SwiftySynth 0.4.2 lets you isolate note-on modulation. It shares its MeltySynth lineage with RustySynth. For a separate AUMIDISynth experiment, check CC7 and CC10 on both sides of a program change, using the same event order in both renderers. Use a separate executable for each external renderer.
+
+[Polyphone 2.7.4](https://www.polyphone.io/documentation/manual/annexes/command-line) can render the same MIDI file for comparison. In sine tests, its default CC10 response matched an explicit pan amount of 1000. NeiroKit and FluidSynth matched 500. Check internal pan settings separately from controller depth. For velocity splits, [Csound’s `sfplay3`](https://csound.com/manual/opcodes/sfplay3/) selects samples by velocity and takes a separate amplitude argument. Level and release comparisons also depend on the calling orchestra.
+
+For bank-selection tests use the MIDI inputs directly. The dry timeline carries channel messages only. With test tones at distinct pitches, check root keys and coarse tuning before testing the same program across different banks. Match the initial mode and reset messages. Compare the sound against the selected preset, then repeat with the order reversed. Track load failures, fallback presets and silent samples separately. Agreement between a port and [MeltySynth 2.4.1](https://www.nuget.org/packages/MeltySynth/2.4.1) is useful for checking the port. Use a separate implementation or hardware recording as another reference.
