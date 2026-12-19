@@ -232,11 +232,12 @@ Mac でリポジトリのルートから実行します。無指定では一時�
 Scripts/benchmark.sh
 Scripts/benchmark.sh --bank "/path/to/bank.sf2" --compare --all-presets
 Scripts/benchmark.sh --frames 128 --seconds 8
-Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
+Scripts/benchmark.sh --suite --compare-timing --all-presets --seconds 1 --notes 32
 Scripts/benchmark.sh --metal
 ```
 
 - `--suite` は通常の合成、連続制御、ライブ演奏、XG、GS、パンとエフェクトの送り、打鍵時と離鍵時の測定をまとめて実行します。各版のエンジンは一度だけコンパイルします。`--notes` は打鍵時の試行数、`--seconds` は再生時間、`--all-presets` は全プリセットの照合を指定します。CI では短い条件で実行します。
+- SF2 の CC とプレッシャーの換算を変更したため、一部の条件で波形が 0.16.0 と変わります。上の `--suite` のコマンドで `# Changed PCM:` に続く行の内容を[想定した条件の一覧](../Benchmarks/ChangedPCM.txt)と照合します。CI は変更の追加と欠落の両方を検出します。イベント数、発音フレームなどの相違はすべてエラーです。現行版のメモリマップ読み込みと事前読み込みでも波形の一致を検査します。変更後の変調量は[別のテスト](../Tests/NeiroCoreChecks/ControlScaleChecks.swift)で確かめます。`--compare` は従来どおり、旧版との波形の違いが 1 件でもあれば失敗します。
 - 0.17.0 の `--compare` は、既定で Git タグ `0.16.0` を使います。同じ Xcode のツールチェーンで旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
 - 発音開始も含めた PCM ハッシュが一致しないと終了コードが失敗になります。`--all-presets` は全音色に同一の演奏を与え、32・64・128・49 フレームを交互に使って比較します。展開する PCM の上限はこのテストでは 1 音色あたり 256 MiB です。ハッシュは同一アーキテクチャ・コンパイラ・音源・試験条件で比較してください。
 - `--compare-timing` は版をまたぐ波形ハッシュの違いを数えます。イベント数や発音開始フレームなどの違いはエラーになります。現行版での通常読み込みと事前展開の波形は引き続き一致が必要です。

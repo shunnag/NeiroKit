@@ -179,7 +179,7 @@ During setup the engine decodes selected samples, builds filter tables and alloc
 
 ### Benchmarks
 
-Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32` to run the CI checks locally. The script builds each engine once and compares every offline audio workload. See [the first-block measurements](Live.md#0110-と-0120-の比較) for results on an M4 Max.
+Use `Scripts/benchmark.sh --suite --compare-timing --all-presets --seconds 1 --notes 32` to run the CI checks locally. The script builds each engine once and compares every offline audio workload. For this generated bank, CI checks the lines after `# Changed PCM:` against [the list for the SF2 controller and pressure correction](../Benchmarks/ChangedPCM.txt). Missing or additional changes fail CI. Event counts and reported onset frames must still match. Mapped and prepared output must agree for the current engine. [Separate tests](../Tests/NeiroCoreChecks/ControlScaleChecks.swift) check the modulation amounts. Use `--compare` for a strict comparison of every hash, including the changed sounds. See [the first-block measurements](Live.md#0110-と-0120-の比較) for results on an M4 Max.
 
 To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.17.0, `--compare` defaults to the local Git tag `0.16.0` for both your SoundFont and the generated sine bank. Omit `--compare` to test the current build alone. Omit `--bank` to generate the test bank.
 
