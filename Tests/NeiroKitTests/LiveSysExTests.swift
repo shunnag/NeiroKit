@@ -273,3 +273,74 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
         #expect(live.overruns == 0)
     }
 }
+
+@Test func liveSensingUsesScheduledTimeEvenForFutureEvents() throws {
+    let live = try configured()
+    #expect(!live.send(0xfe, 1))
+    #expect(!live.send(0xfe, 0, 1))
+    #expect(!live.send(0xfd, 0))
+    #expect(live.send(0x90, 81, 127, at: clock(28_900)))
+    #expect(live.send(0xfe, 0, at: clock(14_400)))
+    #expect(live.send(0x90, 69, 127, at: clock(0)))
+    #expect(live.send(0xfe, 0, at: clock(0)))
+    _ = pcm(live, 14_399, at: clock(0))
+    let tail = pcm(live, 14_601, at: clock(14_399))
+    #expect(peak(Array(tail[28_000..<28_802])) > 0)
+    #expect(tail[28_802..<29_002].allSatisfy { $0 == 0 })
+    #expect(peak(Array(tail.suffix(198))) > 0)
+    _ = pcm(live, 14_400, at: clock(29_000))
+    #expect(peak(pcm(live, 512, at: clock(43_400))) > 0)
+    #expect(live.overruns == 0)
+}
+
+@Test func coreMIDISensingOnlyArmsSelectedGroupsAndAcceptsInterleavedClocks() throws {
+    let live = try configured()
+    #expect(packet([0x10fe0000, 0x11fe0001, 0x2190457f], live, group: 1) == 1)
+    _ = pcm(live, 24_000)
+    #expect(peak(pcm(live)) > 0)
+    #expect(packet([0x11fe0000], live, group: 1) == 1)
+    _ = pcm(live, 12_000)
+    #expect(packet([0x11f80000], live, group: 1) == 0)
+    _ = pcm(live, 13_000)
+    #expect(peak(pcm(live)) > 0)
+    _ = pcm(live, 1_400)
+    #expect(peak(pcm(live)) == 0)
+    #expect(live.overruns == 0)
+}
+
+@Test func coreMIDISensingDropsAnInterruptedDumpOnlyOnTheLostPort() throws {
+    let live = try configured()
+    #expect(packet(start, live, port: .a) == 1)
+    #expect(packet([0x10fe0000], live, port: .a) == 1)
+    #expect(packet(start, live, port: .b) == 1)
+    _ = pcm(live, 14_401)
+    #expect(packet(end, live, port: .a) == 1)
+    #expect(live.send(0x90, 69, 127))
+    #expect(peak(pcm(live, 256)) > 0)
+    #expect(packet(end, live, port: .b) == 1)
+    #expect(peak(pcm(live, 256)) == 0)
+}
+
+@Test func fixedLiveSensingAndPanicDoNotChangeThePreparedPreset() throws {
+    let live = try LiveInstrument(soundFont: Fixture.bank(), preset: piano, sampleRate: 48_000)
+    #expect(live.send(0x90, 69, 127))
+    #expect(packet([0x10fe0000], live) == 1)
+    _ = pcm(live, 14_400)
+    #expect(peak(pcm(live)) == 0)
+    #expect(live.send(0xfe, 0))
+    _ = pcm(live)
+    live.panic()
+    #expect(live.send(0x90, 69, 127))
+    _ = pcm(live, 14_400)
+    #expect(peak(pcm(live, 512)) > 0)
+}
+
+@Test func coreMIDIClockSubmittedBeforeAnEarlierFEStillRenewsTheLink() throws {
+    let live = try configured()
+    #expect(packet([0x10f80000], live, at: clock(14_400)) == 0)
+    #expect(packet([0x10fe0000, 0x2090457f], live, at: clock(0)) == 2)
+    _ = pcm(live, 28_600, at: clock(0))
+    let last = pcm(live, 400, at: clock(28_600))
+    #expect(peak(Array(last.prefix(400))) > 0)
+    #expect(last.suffix(400).allSatisfy { $0 == 0 })
+}

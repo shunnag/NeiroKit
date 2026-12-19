@@ -18,6 +18,14 @@ extension Synth {
         guard sum & 127 == 0 else { return }
         let high = s[5], mid = s[6], low = s[7]
         let data = Payload(bytes: s.bytes + 8, count: count)
+        if s[2] == 0x57 {
+            if high == 0x40 && mid == 0 { vlInternalVoice(low, data) }
+            return
+        }
+        if s[2] == 0x49 {
+            if high == 0 && mid == 0 { muBulk(low, data) }
+            return
+        }
         switch (high, mid, low, count) {
         case (0, 0, 0, 7):
             let pitch = Payload(bytes: data.bytes, count: 4).nibbles
@@ -40,6 +48,7 @@ extension Synth {
         case (3, 0...1, 0, 18), (3, 0...1, 0x20, 6), (3, 0...1, 0x30, 20):
             modules[0].effects.xg.insert(mid, low, data, bulk: true)
         case (2, 0x40, 0, 21):
+            if mu.lockEQ { return }
             var next = EQSettings()
             for i in 0..<21 where i != 8 && i != 12 && i != 16 {
                 guard EQSettings.validXG(i, data[i]) else { return }
@@ -86,6 +95,17 @@ extension Synth {
             eq.bass = UInt8(data[2])
             eq.treble = UInt8(data[3])
             voiceFilters.pointee.replace(mid, eq)
+        case (9, 0...15, 0, 0x17):
+            // PLG100-VL table 5. This block ends before the native
+            // voice scaling parameters. Validate all ten pairs before
+            // replacing any of the controls on an audible part.
+            guard data[0] <= 1 else { return }
+            var changes = channels[mid].vlControls
+            for i in 3..<count {
+                guard changes.set(i, data[i]) else { return }
+            }
+            channels[mid].vlControls = changes
+            update(mid)
         case (0x0a, 0...31, 0x20, 2):
             voiceFilters.pointee.set(mid, 4, data[0])
         case (0x30...0x33, 13...91, 0x20, 14):

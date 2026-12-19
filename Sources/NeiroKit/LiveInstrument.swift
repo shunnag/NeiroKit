@@ -61,7 +61,10 @@ public final class LiveInstrument: @unchecked Sendable {
 
     deinit { neiro_live_free(handle) }
 
-    /// Submit a complete MIDI 1.0 channel voice event. Host ticks are in
+    /// Submit a MIDI 1.0 channel voice event, Active Sensing (FE), or
+    /// transport traffic (F8, FA, FB, FC). Use zero data bytes for the
+    /// latter messages. Only FE starts link monitoring. Transport events
+    /// refresh the link without starting a sequencer. Host ticks are in
     /// the Core MIDI / mach_absolute_time clock. Zero means as soon as possible.
     /// Returns false for invalid messages or an input overrun.
     @discardableResult

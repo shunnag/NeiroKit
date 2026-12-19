@@ -48,8 +48,9 @@ struct XGControls {
     // Keep independent SF2 routes. The unmodified wheel range is handled
     // by the existing 50-cent SF2 path. For explicit XG PMOD, one step
     // corresponds to about five cents. FMOD and AMOD are approximations.
-    func apply(_ ch: Channel, _ key: Int, _ drum: Bool, _ g: inout Generators) -> Float {
-        let levels = SIMD8<Float>(Float(ch.cc[1]) / 127, Float(ch.bend - 8192) / 8192,
+    func apply(_ ch: Channel, _ key: Int, _ drum: Bool, _ g: inout Generators, vl: Bool = false) -> Float {
+        let bend = vl ? ch.vlControls.system.bend(ch.bend) : ch.bend
+        let levels = SIMD8<Float>(Float(ch.cc[1]) / 127, Float(bend - 8192) / 8192,
                                   Float(ch.aftertouch) / 127, Float(ch.pressure[key]) / 127,
                                   Float(ch.cc[ac1]) / 127, Float(ch.cc[ac2]) / 127, 0, 0)
         var amplitude: Float = 1

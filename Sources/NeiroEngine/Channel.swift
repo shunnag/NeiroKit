@@ -174,6 +174,7 @@ struct Channel {
     var xgControls = XGControls()
     var xgPitch = XGPitchEG()
     var vl = VLEdits()
+    var vlControls = VLControls()
     var xgPart = false
     var gsControls = GSControls()
     var gsPart = false
@@ -181,7 +182,8 @@ struct Channel {
     var hasPartControls: Bool { xgControls.changed || gsControls.changed }
     func assignable(_ cc: Int) -> Bool {
         (xgControls.changed && (cc == xgControls.ac1 || cc == xgControls.ac2)) ||
-        (gsControls.changed && (cc == gsControls.firstCC || cc == gsControls.secondCC))
+        (gsControls.changed && (cc == gsControls.firstCC || cc == gsControls.secondCC)) ||
+        vlControls.uses(cc)
     }
     var input = 0, aftertouch = 0
     var selection = NeiroSelection()

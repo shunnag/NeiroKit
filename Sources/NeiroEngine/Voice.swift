@@ -24,6 +24,7 @@ struct Voice {
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
     var vl = false
+    var expression: UnsafeMutablePointer<VLVoice>?
     var drumVelocity: UInt8 = 0
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
@@ -89,7 +90,7 @@ struct Voice {
             case 10: n = Float(ch.pressure[key])
             case 13: n = Float(ch.aftertouch)
             case 14:
-                n = Float(ch.bend)
+                n = Float(vl ? ch.vlControls.system.bend(ch.bend) : ch.bend)
                 top = 16_383
                 center = 8192
             case 16: n = Float(ch.bendSemitones).plusProduct(Float(ch.bendCents), 0.01)
@@ -113,7 +114,7 @@ struct Voice {
     private func applying(_ route: Modulator.Route, to input: Float, _ mask: UInt16, _ ch: Channel) -> Float {
         if mask & (1 << route.rawValue) == 0 { return input }
         if route == .bend && vl && ch.bend < 8192 && ch.vl.lower != 0 {
-            let amount = Float(8192 - ch.bend) / 8192
+            let amount = Float(8192 - ch.vlControls.system.bend(ch.bend)) / 8192
             return input.plusProduct(amount, Float(Int(ch.vl.lower) - 64) * 100)
         }
         let m = route.modulator
@@ -236,6 +237,7 @@ struct Voice {
     mutating func update(_ ch: Channel, _ rate: Double, initial: Bool, fields: UInt8 = ControlChanges.all) {
         let layer = region!
         if !initial && fields != ControlChanges.all && !ch.hasPartControls &&
+            !(vl && ch.vlControls.changed) &&
             fields & layer.pointee.fullUpdateFor == 0 {
             // Level, pan and sends go straight to the mixer. A steady
             // source needs no new pitch step or filter coefficients.
@@ -248,7 +250,10 @@ struct Voice {
         var g = generators(layer, ch)
         let gs = ch.gsControls.changed ? ch.gsControls.apply(ch, key, &g) : GSModulation()
         gsWave = gs.wave
-        let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g) : gs.gain
+        let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g, vl: vl) : gs.gain
+        if let expression {
+            expression.pointee.set(ch, rate, initial || age <= UInt64(onsetFrame), &g)
+        }
         tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
         pitchVibrato = g[.vibLFOPitch].plusProduct(Float(ch[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
@@ -295,6 +300,7 @@ struct Voice {
         if initial {
             volume.start(rate, g, pitchKey, volume: true)
             onsetFrame = UInt32(clamping: volume.remaining)
+            expression?.pointee.onset = UInt64(onsetFrame)
             modulation.start(rate, g, pitchKey, volume: false)
             if ch.xgPitch.data[0] != 64 && !percussion {
                 pitchSweep.attack(ch.xgPitch, rate, onsetFrame)
@@ -306,7 +312,8 @@ struct Voice {
     }
 
     mutating func start(_ ch: Channel, tone: Tone, layer: Layer, part: Int,
-                        key: Int, sampleKey: Int, velocity: Int, serial: UInt64, rate: Double) {
+                        key: Int, sampleKey: Int, velocity: Int, serial: UInt64, rate: Double,
+                        expression: UnsafeMutablePointer<VLVoice>? = nil) {
         self = Voice(resampler: resampler, attenuation: attenuation)
         region = layer
         preset = tone
@@ -328,6 +335,10 @@ struct Voice {
         // Use the original drum key even for remapped SF2 percussion.
         if ch.xgPart {
             vl = ch.tone.source == .midi && ch.tone.request.kind == Kind.vl
+            if vl, let expression {
+                self.expression = expression
+                expression.pointee.start(rate, velocity, serial)
+            }
             if !percussion { eqIndex = Int16(part) }
             else if ch.rhythm >= 2 { eqIndex = Int16(XGVoiceEQ.drum(ch.rhythm - 2, key)) }
         }
@@ -396,8 +407,9 @@ struct Voice {
             + Double(pitchLFO * mod) + Double(pitchEnv * env)
         if age < glideEnd { pitch = pitch.plusProduct(glideCents, glideRemaining) }
         if pitchSweep.end != 0 { pitch += pitchSweep.cents(age) }
-        stride = stepForPitch(rate, pitch)
         controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
+        let moving = expression?.pointee.touch(age, &pitch, &controlCutoff) ?? false
+        stride = stepForPitch(rate, pitch)
         controlLevel = 1
         if gsWave.active {
             controlCutoff = controlCutoff.plusProduct(gsWave.cutoff, vib)
@@ -409,9 +421,9 @@ struct Voice {
         envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
         let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
         let fixedControls = !usesLFO && pitchVibrato == 0 && !gsWave.active &&
-            age >= glideEnd && age >= pitchSweep.end
+            age >= glideEnd && age >= pitchSweep.end && !moving
         steady = fixedControls && fixedEnvelope
-        filterEnvelopeOnly = fixedControls && pitchEnv == 0 && filterEnv != 0
+        filterEnvelopeOnly = fixedControls && pitchEnv == 0 && filterEnv != 0 && expression == nil
         if audible { prepareOutput(rate) }
         dirtied = false
     }

@@ -36,8 +36,19 @@ public func receiveWords(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int3
             } else if type == 3 {
                 let second = words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self)
                 if live.pointee.submitFragment(time, stream, word, second) { accepted &+= 1 }
-            } else if type != 0 && !(type == 1 && status >= 0xf8) {
-                // System Real Time and utility timing packets may interleave.
+            } else if type == 1 && status >= 0xf8 {
+                // Preserve interleaved SysEx7. Clocks can keep a cable
+                // alive but are not counted as musical events.
+                if status == 0xfe && word & 0xffff == 0 {
+                    let event = Event(time: time, route: stream, status: status)
+                    if live.pointee.submit(event) { accepted &+= 1 }
+                } else if (status == 0xf8 || (0xfa...0xfc).contains(status)) && word & 0xffff == 0 &&
+                    (time != 0 || live.pointee.sensingPorts.load(ordering: .relaxed) & (1 << port) != 0) {
+                    // A queued clock can precede the arrival of an earlier
+                    // timestamped FE. Check that link on the render thread.
+                    _ = live.pointee.submit(Event(time: time, route: stream, status: status))
+                }
+            } else if type != 0 {
                 live.pointee.cancelFragment(time, stream)
             }
         }

@@ -46,9 +46,18 @@ public func configureSynth(_ handle: OpaquePointer?, _ profile: UInt32, _ device
 public func configureSynthReporting(_ handle: OpaquePointer?, _ profile: UInt32, _ device: UInt32,
                                     _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int,
                                     _ info: UnsafeMutablePointer<NeiroErrorInfo>?) -> Int32 {
+    configureSynthOptions(handle, profile, device, rules, count, 0, info)
+}
+
+@_cdecl("neiro_synth_configure_options")
+public func configureSynthOptions(_ handle: OpaquePointer?, _ profile: UInt32, _ device: UInt32,
+                                  _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int, _ options: UInt32,
+                                  _ info: UnsafeMutablePointer<NeiroErrorInfo>?) -> Int32 {
     attempt(info, 0) {
         guard let handle else { throw Failure(NEIRO_ERROR_ARGUMENT, "Missing synthesizer") }
-        try Instrument(handle).pointee.configure(profile, device, rules, count)
+        let vl = UInt32(NEIRO_VL_GM_FALLBACK.rawValue)
+        guard options & ~vl == 0 else { throw Failure(NEIRO_ERROR_ARGUMENT, "Unknown MIDI configuration option") }
+        try Instrument(handle).pointee.configure(profile, device, rules, count, useGMForMissingVL: options & vl != 0)
         return 1
     }
 }

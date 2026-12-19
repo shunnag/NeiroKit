@@ -16,6 +16,7 @@ struct Command {
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
 
     Playback, probe, verify-live and resolve accept --map <config.json> and --profile <name>.
+    Add --vl-gm to approximate missing factory VL voices with GM presets.
     Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
     Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
@@ -61,6 +62,8 @@ struct Command {
                 guard let size = Int(value), (1...4096).contains(size) else { throw NeiroError.output(usage) }
                 return size
             }
+            let vlGM = args.contains("--vl-gm")
+            if let i = args.firstIndex(of: "--vl-gm") { args.remove(at: i) }
             let repeatOption = try option("--trials")
             guard let trials = TimingTrials(repeatOption ?? "1"), repeatOption == nil || measure != nil else {
                 throw NeiroError.output(usage)
@@ -72,12 +75,13 @@ struct Command {
                   let rate = Int(frequency ?? "48000"), (8000...384_000).contains(rate),
                   voices == nil || ["play", "render", "verify-live"].contains(command),
                   let polyphony = Int(voices ?? "256"), (1...1024).contains(polyphony),
-                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil),
+                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil && !vlGM),
                   ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3,
                    "verify-live": 3, "render": 4, "resolve": 5][command] == args.count else {
                 throw NeiroError.output(usage)
             }
             var config = try map.map { try MIDIConfiguration(contentsOf: URL(fileURLWithPath: $0)) } ?? MIDIConfiguration()
+            if vlGM { config.useGMForMissingVL = true }
             if let profile {
                 guard let mode = MIDIProfile(rawValue: profile) else { throw NeiroError.output(usage) }
                 config.profile = mode

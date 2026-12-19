@@ -69,7 +69,7 @@ extension Voice {
         let vibratoOnly = (dirtied || !steady) && frames >= 17 && frames <= 64 && region != nil &&
             pitchVibrato != 0 && pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
             filterLFO == 0 && volumeLFO == 0 && !gsWave.active &&
-            age >= glideEnd && pitchSweep.end == 0 && fadeFrame == fadeLength
+            age >= glideEnd && pitchSweep.end == 0 && fadeFrame == fadeLength && expression == nil
         if vibratoOnly {
             // Keep the normal pitch evaluation order. Rounding the route
             // before the vibrato is added changes long-running phase.

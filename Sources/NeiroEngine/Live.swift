@@ -60,6 +60,12 @@ private extension Live {
                 let offset = 0.5.plusProduct(Double(next.time - start), framesPerTick)
                 if offset >= Double(frames) { break }
                 let frame = Int(offset)
+                // An unmonitored transport clock must not split a
+                // render, even when delivered in reverse time order.
+                if next.status >= 0xf8 && next.status != 0xfe && synth.pointee.sensing.elapsed[next.port] < 0 {
+                    schedule.pointee.pop()
+                    continue
+                }
                 if frame > cursor {
                     flush(&changes)
                     synth.pointee.render(left + cursor * stride, right + cursor * stride, frame - cursor,
@@ -67,10 +73,17 @@ private extension Live {
                     cursor = frame
                 }
             }
+            synth.pointee.sensing.receive(next.port, next.status)
             if schedule.pointee.count >= 8 && next.continuous &&
                 schedule.pointee.foldControls(next, synth, &changes) { continue }
             schedule.pointee.pop()
+            if next.status >= 0xf8 { continue }
             if next.status >= 0xf0 {
+                let disconnected = synth.pointee.sensing.disconnected
+                if disconnected != 0 {
+                    schedule.pointee.exclusive.disconnect(disconnected)
+                    synth.pointee.sensing.disconnected = 0
+                }
                 if let data = schedule.pointee.exclusive.consume(next) {
                     flush(&changes)
                     synth.pointee.systemExclusive(next.port, data)
@@ -163,7 +176,11 @@ public func freeLive(_ handle: OpaquePointer?) {
 @_cdecl("neiro_live_send")
 public func submitLive(_ handle: OpaquePointer?, _ port: UInt32, _ status: UInt8, _ a: UInt8, _ b: UInt8,
                        _ time: UInt64) -> Int32 {
-    guard let handle, port < 2, status >= 0x80, status < 0xf0, a <= 127, b <= 127 else { return 0 }
+    guard let handle, port < 2, status >= 0x80, a <= 127, b <= 127 else { return 0 }
+    if status >= 0xf0 {
+        guard a == 0 && b == 0 && (status == 0xfe || status == 0xf8 || (0xfa...0xfc).contains(status))
+        else { return 0 }
+    }
     let event = Event(time: time, route: UInt8(port), status: status, a: a, b: b)
     return LiveHandle(handle).pointee.submit(event) ? 1 : 0
 }

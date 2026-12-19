@@ -23,6 +23,9 @@ struct ExclusiveInput {
     }
 
     mutating func reset() { lengths = .init(repeating: -1) }
+    mutating func disconnect(_ ports: UInt8) {
+        for i in 0..<34 where ports & (1 << (i & 1)) != 0 { lengths[i] = -1 }
+    }
     mutating func cancel(_ stream: Int) { lengths[stream] = -1 }
 
     // The result borrows the input storage until the next event is read.

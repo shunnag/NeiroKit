@@ -782,3 +782,106 @@ private func replaceChecksum(_ data: inout Data) {
     s.send(Wire.xgOn)
     #expect(try s.snapshot() == plain)
 }
+
+@Test func snapshotPreservesVLControlSourcesAndExplicitZeroes() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    s.send(Wire.xg([9, 0, 3, 2]) + Wire.xg([9, 0, 4, 127]))
+    s.send(Wire.xg([9, 15, 21, 98]) + Wire.xg([9, 15, 22, 0]))
+    s.send([0xb0, 2, 0, 4, 127, 13, 0])
+    let data = try s.snapshot()
+    let p = base.count + 38 + 4
+    try #require(data.count == p + 16 * 21)
+    #expect(data[p - 3] == 128)
+    #expect(data[p] == 2 && data[p + 1] == 127 && data[p + 20] == 5)
+    #expect(data[data.count - 3] == 98 && data[data.count - 2] == 0)
+    let copy = try makeStateSynth(.gm)
+    try copy.restore(data)
+    #expect(try copy.snapshot() == data)
+    for (i, value): (Int, UInt8) in [(0, 99), (1, 128), (20, 8), (20, 7), (333, 99)] {
+        var invalid = data
+        invalid[p + i] = value
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == data)
+    }
+    copy.send(Wire.xgOn)
+    #expect(try copy.snapshot() == base)
+}
+
+@Test func muSnapshotChecksUtilityFieldsAndRejectsIncompatibleProfiles() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    s.send([0xf0, 0x43, 0x10, 0x49, 0, 0, 0x12, 0, 0xf7])
+    let saved = try s.snapshot()
+    let start = base.count + 38 + 4
+    try #require(saved.count == start + 4)
+    #expect(saved[start - 2] == 1 && Array(saved.suffix(4)) == [0, 0, 1, 1])
+    let copy = try makeStateSynth()
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    for (offset, replacement): (Int, UInt8) in [
+        (start, 3), (start, 2), (start + 1, 2), (start + 2, 2), (start + 3, 2), (16, 1), (21, 0)
+    ] {
+        var bad = saved
+        bad[offset] = replacement
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(bad) }
+        #expect(try copy.snapshot() == saved)
+    }
+    try copy.restore(base)
+    #expect(try copy.snapshot() == base)
+}
+
+@Test func vlInternalSnapshotRejectsInvalidPointersAndInactiveReceiver() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    s.send(vlSlotMessage(0, 2, 4))
+    let saved = try s.snapshot()
+    let start = base.count + 38 + 4
+    try #require(saved.count == start + 128)
+    #expect(saved[start - 2] == 2 && saved[start] == 3 && saved[start + 1] == 4)
+    for (offset, replacement): (Int, UInt8) in [
+        (start, 4), (start, 0), (start + 1, 128), (start + 127, 1), (16, 1), (21, 0)
+    ] {
+        var bad = saved
+        bad[offset] = replacement
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(bad) }
+        #expect(try s.snapshot() == saved)
+    }
+    try s.restore(base)
+    #expect(try s.snapshot() == base)
+}
+
+@Test func vlNativeSnapshotChecksTheCompleteSystemAndPreservesOtherControls() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    for (address, value): (UInt8, UInt8) in [(11, 1), (16, 2), (23, 127)] {
+        s.send([0xf0, 0x43, 0x10, 0x57, 0, 0, address, value, 0xf7])
+    }
+    let saved = try s.snapshot()
+    let start = base.count + 38 + 4
+    try #require(saved.count == start + 13)
+    #expect(saved[start - 2] == 4)
+    #expect(Array(saved.suffix(13)) == [1, 64, 0, 0, 0, 2, 48, 80, 42, 27, 80, 37, 127])
+    let copy = try makeStateSynth()
+    try copy.restore(saved)
+    #expect(try copy.snapshot() == saved)
+    for (offset, replacement): (Int, UInt8) in [
+        (start, 2), (start + 1, 47), (start + 1, 81), (start + 2, 2),
+        (start + 3, 2), (start + 4, 2), (start + 5, 3), (start + 12, 128), (16, 1), (21, 0)
+    ] {
+        var bad = saved
+        bad[offset] = replacement
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(bad) }
+        #expect(try copy.snapshot() == saved)
+    }
+    s.send(vlSlotMessage(3, 1, 25) + Wire.xg([9, 15, 3, 2]) + Wire.xg([9, 15, 4, 127]))
+    let all = try s.snapshot()
+    try copy.restore(all)
+    #expect(try copy.snapshot() == all)
+    try copy.restore(base)
+    #expect(try copy.snapshot() == base)
+}

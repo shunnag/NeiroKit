@@ -54,6 +54,7 @@ extension Synth {
             let xgAddress = profile == Profile.xg && s[1] & 15 == device
             if !addressed && !xgAddress { return }
             if s[0] == 0x7e && n == 4 && s[2] == 9 && (s[3] == 1 || (addressed && s[3] == 3)) {
+                if s[3] == 1 && profile == Profile.xg && !mu.receiveSystemOn { return }
                 if s[3] == 1 && !dual && (Profile.isLite(profile) || preferred == Profile.xg) {
                     // A host explicitly emulating an XG instrument keeps
                     // XG defaults on GM System On. Automatic detection
@@ -89,7 +90,7 @@ extension Synth {
             tune(port)
             return
         }
-        if s[0] == 0x43 && s[1] == device && s[2] == 0x4c {
+        if s[0] == 0x43 && s[1] == device && (s[2] == 0x4c || s[2] == 0x49 || s[2] == 0x57) {
             if !dual && profile == Profile.xg { xgBulk(port, s) }
             return
         }
@@ -102,6 +103,10 @@ extension Synth {
             let data = Payload(bytes: s.bytes + 7, count: n - 8)
             if s[2] == 0x16 { mt32Message(port, s[4], s[5], s[6], data) }
             else { gsMessage(port, s[4], s[5], s[6], data) }
+        } else if s[0] == 0x43 && s[2] == 0x57 && n == 7 && s[3] == 0 && s[4] == 0 {
+            if !dual && profile == Profile.xg { vlParameter(s[5], s[6]) }
+        } else if s[0] == 0x43 && s[2] == 0x49 && n == 7 && s[3] == 0 && s[4] == 0 {
+            if !dual && profile == Profile.xg { muParameter(s[5], s[6]) }
         } else if s[0] == 0x43 && s[2] == 0x4c && n >= 7 {
             xgMessage(port, s[3], s[4], s[5], Payload(bytes: s.bytes + 6, count: n - 6))
         }
@@ -269,7 +274,19 @@ extension Synth {
     private mutating func resetXG(_ port: Int, _ target: Int, preserveTuning: Bool) {
         let reference = modules[0].midiTuning
         let cents = Profile.isLite(modules[0].profile) ? modules[0].tuning : Self.midiCents(reference)
+        if !preserveTuning {
+            mu = MUSettings()
+            mapping.vlSlots = VLSlots()
+        }
+        var vl = channels[0].vlControls.system
+        vl.systemOn()
+        let keepEQ = target == Profile.xg && mu.lockEQ && modules[0].profile == Profile.xg
+        let eq = modules[0].effects.eq.settings
         initialize(port, target, keepDefaults: true)
+        if keepEQ { modules[0].effects.eq.restore(eq) }
+        if preserveTuning && target == Profile.xg && vl != VLSystem() {
+            for i in 0..<16 { channels[i].vlControls.system = vl }
+        }
         if preserveTuning && cents != 0 {
             if target == Profile.xg { modules[0].midiTuning = reference }
             modules[0].tuning = cents
@@ -280,6 +297,7 @@ extension Synth {
     private mutating func xgMessage(_ port: Int, _ high: Int, _ mid: Int, _ low: Int, _ data: Payload) {
         let value = data[0], length = data.count
         if high == 0 && mid == 0 && (low == 0x7e || low == 0x7f) && length == 1 && value == 0 {
+            if low == 0x7e && modules[0].profile == Profile.xg && !mu.receiveSystemOn { return }
             dual = false
             let active = modules[0].profile
             let target = Profile.isLite(preferred) ? preferred : (Profile.isLite(active) ? active : Profile.xg)
@@ -309,12 +327,16 @@ extension Synth {
             }
             return
         }
+        if high == 9 && mid < 16 && length == 1 {
+            if channels[mid].vlControls.set(low, value) { update(mid) }
+            return
+        }
         if high == 3 && mid <= 1 {
             modules[0].effects.xg.insert(mid, low, data, bulk: false)
             return
         }
         if high == 2 && mid == 0x40 && length == 1 {
-            modules[0].effects.eq.xgParameter(low, value)
+            if !mu.lockEQ { modules[0].effects.eq.xgParameter(low, value) }
             return
         }
         if high == 2 && mid == 1 {

@@ -15,6 +15,7 @@ extension Synth {
     }
 
     mutating func reset() {
+        sensing = ActiveSensing()
         streams[0].reset()
         streams[1].reset()
         dual = false
@@ -24,6 +25,12 @@ extension Synth {
     mutating func initialize(_ port: Int, _ profile: Int, keepDefaults: Bool) {
         let start = dual ? port * 16 : 0, end = dual ? start + 16 : 32
         if !dual { noteSerial = 0 }
+        // An automatically detected GM1 stream can switch back to XG.
+        // Keep the MU voice map across System On, even while GM is active.
+        if !keepDefaults || dual || (profile != Profile.xg && profile != Profile.gm) {
+            mu = MUSettings()
+            mapping.vlSlots = VLSlots()
+        }
         voices.reserve.reset(profile, start, end)
         if start == 0 { voiceFilters.pointee.reset() }
         modules[dual ? port : 0].reset(profile, dual)
@@ -146,7 +153,7 @@ extension Synth {
             map = number == 1 ? Profile.map55 : number == 2 ? Profile.sc88 : Profile.pro
         }
         var request = Request(map: map, kind: kind, msb: msb, lsb: lsb, program: program)
-        var choice = mapping.resolve(request, ch.lastLSB)
+        var choice = mapping.resolve(request, ch.lastLSB, mu.map)
         var address = ToneAddress(source: .midi, percussion: choice.percussion, request: request, previousLSB: ch.lastLSB)
         ch.selection = request.selection(choice.resolution, choice.reason)
 
@@ -159,7 +166,7 @@ extension Synth {
             } else {
                 request.program = 0
                 address.request = request
-                choice = mapping.resolve(request, ch.lastLSB)
+                choice = mapping.resolve(request, ch.lastLSB, mu.map)
                 address.percussion = choice.percussion
                 ch.selection.resolution = choice.preset != nil ? Resolution.fallback : Resolution.silent
             }

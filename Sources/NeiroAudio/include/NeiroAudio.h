@@ -16,6 +16,8 @@ NS_ASSUME_NONNULL_BEGIN
 AVAudioSourceNode *neiro_audio_source(struct NeiroLive *live, double rate, BOOL limit) NS_RETURNS_RETAINED;
 OSStatus neiro_midi_input(struct NeiroLive *live, unsigned port, int group, MIDIClientRef client,
                           CFStringRef name, MIDIPortRef *result);
+/* Counts accepted channel messages, Active Sensing and SysEx7 fragments.
+ * Transport traffic can renew a monitored input without adding to this count. */
 #if __has_attribute(nonblocking)
 __attribute__((nonblocking))
 #endif

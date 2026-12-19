@@ -8,6 +8,9 @@ struct VoicePool {
     var addedBegin = 0, addedEnd = 0
     var reserve = VoiceReserve()
     private var population = VoicePopulation()
+    // Allocate once with the pool. Ordinary voices carry only an empty
+    // pointer, and reused slots reset their own VL state at the next attack.
+    private let expressions: UnsafeMutablePointer<VLVoice>
 
     // Keep one bit per physical slot for each original MIDI key. The
     // part and gate are checked against the live voice. A voice may
@@ -46,6 +49,7 @@ struct VoicePool {
         guard let tables = Tables.shared else { throw Failure.noMemory }
         let empty = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
         slots = try storage.buffer(repeating: empty, count: count)
+        expressions = try storage.buffer(repeating: VLVoice(), count: count).baseAddress!
         keyWords = (count + 63) >> 6
         keys = try storage.buffer(repeating: UInt64(0), count: 128 * keyWords).baseAddress!
     }
@@ -190,7 +194,8 @@ struct VoicePool {
             if i < 0 || (slots[i].region != nil && slots[i].note == serial) { return false }
             index(i, slots[i].key, key)
             slots[i].start(ch, tone: tone, layer: layer, part: part, key: key,
-                           sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate)
+                           sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate,
+                           expression: expressions + i)
             include(i)
             return true
         }

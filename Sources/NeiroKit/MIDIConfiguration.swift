@@ -102,6 +102,10 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
     /// parameter changes, 00h...0Fh for XG bulk dumps.
     public var deviceNumber: UInt8
     public var mappings: [MIDIMapping]
+    /// Allow GM approximations for missing MSB 81 and factory MSB 33 VL
+    /// voices. Disabled by default. Explicit rules, including mutes, win.
+    /// MSB 97 already permits basic programs independently of this option.
+    public var useGMForMissingVL = false
 
     public init(profile: MIDIProfile = .automatic, deviceNumber: UInt8 = 0, mappings: [MIDIMapping] = []) {
         self.profile = profile
@@ -109,13 +113,22 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         self.mappings = mappings
     }
 
-    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings }
+    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings, useGMForMissingVL }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(deviceNumber, forKey: .deviceNumber)
+        try c.encode(mappings, forKey: .mappings)
+        if useGMForMissingVL { try c.encode(true, forKey: .useGMForMissingVL) }
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         profile = try c.decodeIfPresent(MIDIProfile.self, forKey: .profile) ?? .automatic
         deviceNumber = try c.decodeIfPresent(UInt8.self, forKey: .deviceNumber) ?? 0
         mappings = try c.decodeIfPresent([MIDIMapping].self, forKey: .mappings) ?? []
+        useGMForMissingVL = try c.decodeIfPresent(Bool.self, forKey: .useGMForMissingVL) ?? false
     }
 
     public init(contentsOf url: URL) throws {
@@ -159,8 +172,10 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
                              program: $0.program, bank: $0.target?.bank ?? 0,
                              preset: $0.target?.program ?? 0, silent: $0.target == nil ? 1 : 0)
         }
+        let options = useGMForMissingVL ? UInt32(NEIRO_VL_GM_FALLBACK.rawValue) : 0
         let result = rules.withUnsafeBufferPointer {
-            neiro_synth_configure(handle, UInt32(profile.code), UInt32(deviceNumber), $0.baseAddress, $0.count)
+            neiro_synth_configure_options(handle, UInt32(profile.code), UInt32(deviceNumber),
+                                          $0.baseAddress, $0.count, options, nil)
         }
         guard result != 0 else { throw NeiroError.invalidMapping("Could not install MIDI mappings.") }
     }

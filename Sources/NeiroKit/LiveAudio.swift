@@ -35,8 +35,9 @@ public extension LiveInstrument {
     }
 
     /// Forward an existing Core MIDI MIDI 1.0 list, preserving packet timestamps.
-    /// Returns the number of accepted channel voice messages and SysEx7
-    /// packets. One fragmented SysEx can account for several packets. The
+    /// Counts accepted channel voice messages, Active Sensing and SysEx7
+    /// packets. Transport clocks can renew a monitored port. A fragmented
+    /// SysEx can account for several packets. The
     /// list is borrowed. A fixed-preset instrument ignores SysEx.
     @discardableResult
     func receive(_ events: UnsafePointer<MIDIEventList>, port: MIDIPort = .a, group: UInt8? = nil) -> Int {

@@ -128,6 +128,9 @@ struct MIDISettings: View {
                         }
                     }.disabled(selection == nil)
                     Spacer()
+                    Toggle("未収録の VL 音色を GM で代用", isOn: $config.useGMForMissingVL)
+                        .toggleStyle(.checkbox)
+                        .help("XG と XGlite の VL 音色がないときに、近い GM 音色を試します。手動設定と消音を優先します。")
                     Text("\(config.mappings.count) 件").foregroundStyle(.secondary)
                 }
             }

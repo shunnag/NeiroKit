@@ -40,6 +40,8 @@ private struct Snapshot {
     var dual = false
     var serial: UInt32 = 0
     var reserve = VoiceReserve()
+    var mu = MUSettings()
+    var vlSlots = VLSlots()
     var insertion = GSInsertionSettings()
     var eq = EQSettings()
     var programs = XGPrograms()
@@ -73,7 +75,7 @@ private struct Snapshot {
 
     private var sections: UInt32 {
         SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters,
-                               reserve, returnsEdited, modules[0].midiTuning)
+                               reserve, returnsEdited, modules[0].midiTuning, mu, vlSlots)
     }
 
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
@@ -161,6 +163,25 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 try codec.referenceTuning(&modules[0].midiTuning)
             }
+            if mask & SnapshotCodec.vlControls != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<16 { try codec.articulation(&channels[i]) }
+            }
+            if mask & SnapshotCodec.muSystem != 0 {
+                try codec.require(!dual && (profile == Profile.xg || profile == Profile.gm))
+                try codec.muSettings(&mu)
+                try codec.require(profile != Profile.gm || mu.receiveSystemOn)
+            }
+            if mask & SnapshotCodec.vlSources != 0 {
+                try codec.require(!dual && (profile == Profile.xg || profile == Profile.gm))
+                try codec.vlSources(&vlSlots)
+            }
+            if mask & SnapshotCodec.vlNative != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                var system = channels[0].vlControls.system
+                try codec.vlNative(&system)
+                for i in 0..<16 { channels[i].vlControls.system = system }
+            }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
@@ -187,6 +208,8 @@ private struct Snapshot {
         system = s.modules[0].effects.system.programs
         serial = UInt32(truncatingIfNeeded: s.noteSerial)
         reserve = s.voices.reserve
+        mu = s.mu
+        vlSlots = s.mapping.vlSlots
         for i in 0..<(dual ? 2 : 1) {
             let m = s.modules[i]
             modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
@@ -214,7 +237,7 @@ private struct Snapshot {
             guard let p = s.bank.find(address.bank, address.program) else { return .silent(Reason.missing) }
             return Choice(p, Resolution.direct)
         case .midi:
-            let choice = s.mapping.resolve(address.request, address.previousLSB)
+            let choice = s.mapping.resolve(address.request, address.previousLSB, mu.map)
             if choice.resolution == Resolution.retained { return .silent(choice.reason) }
             address.percussion = choice.percussion
             return choice
@@ -222,7 +245,11 @@ private struct Snapshot {
         }
     }
 
-    func bind(_ s: Synth) {
+    func bind(_ original: Synth) {
+        // Resolve against the donor's source pointers and the host's
+        // local bank, mapping rules and substitution policy.
+        var s = original
+        s.mapping.vlSlots = vlSlots
         for i in 0..<4 { shared[i].preset = resolve(s, &shared[i].tone).preset }
         for i in 0..<32 { local[i].preset = resolve(s, &local[i].tone).preset }
         for i in 0..<32 {
@@ -254,8 +281,11 @@ private struct Snapshot {
         s.voices.trim()
         s.dual = dual
         s.skipping = false
+        s.sensing = ActiveSensing()
         s.noteSerial = UInt64(serial)
         s.voices.reserve = reserve
+        s.mu = mu
+        s.mapping.vlSlots = vlSlots
         for i in 0..<2 {
             let m = modules[i]
             s.modules[i].profile = m.profile
@@ -299,7 +329,8 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.voices.reserve,
                                       module[0].effects.returns.settings != GSReturnSettings() ||
                                         (Instrument(handle).pointee.dual && module[1].effects.returns.settings != GSReturnSettings()),
-                                      module[0].midiTuning)
+                                      module[0].midiTuning, Instrument(handle).pointee.mu,
+                                      Instrument(handle).pointee.mapping.vlSlots)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

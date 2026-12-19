@@ -22,6 +22,9 @@ private let allowed: Set<String> = [
     // The fractional loop prefix uses Double.rounded(.up). This lowers
     // to frintp on arm64, roundsd on macOS x86 and ceil in the Intel simulator.
     "llvm.ceil.f64",
+    // The negative half of the WX lip curve can lower to saturating
+    // subtraction (adds + csel on arm64). Allow just this integer width.
+    "llvm.usub.sat.i64",
     "llvm.trap", "llvm.experimental.noalias.scope.decl", "llvm.assume",
 ]
 
@@ -106,6 +109,8 @@ private func selfTest() {
     precondition(failures("%0 = call i64 @llvm.vector.reduce.add.v16i64(<16 x i64> %vec)") == 0)
     precondition(failures("%0 = call double @llvm.ceil.f64(double %value)") == 0)
     precondition(failures("%0 = call double @llvm.ceil.unknown(double %value)") == 1)
+    precondition(failures("%0 = call i64 @llvm.usub.sat.i64(i64 %x, i64 -8192)") == 0)
+    precondition(failures("%0 = call i64 @llvm.usub.sat.unknown(i64 %x, i64 -8192)") == 1)
     precondition(failures("call void @entry()") == 0)
     precondition(failures(#"tail call void asm sideeffect "", "n"(i32 6) #18, !noalias !60"#) == 0)
     precondition(failures("call void @entry()", "missing") == 1)

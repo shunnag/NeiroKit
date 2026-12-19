@@ -51,14 +51,17 @@ struct Synth: BitwiseCopyable {
     var gain: Float = 0.5
     var preferred = Profile.auto, device = 0
     var dual = false, skipping = false
+    var mu = MUSettings()
     let channels: UnsafeMutablePointer<Channel>
     let receivers: UnsafeMutablePointer<UInt32>
     let modules: UnsafeMutablePointer<Module>
     let streams: UnsafeMutablePointer<MIDIStream>
     let sharedDrums, localDrums: Kit
     let voiceFilters: UnsafeMutablePointer<XGVoiceFilters>
+    let throat: MonoSection
     var voices: VoicePool
     var noteSerial: UInt64 = 0
+    var sensing = ActiveSensing()
     let samples, scratch, integerMix: UnsafeMutablePointer<Float>
 
     init(_ bank: Bank, _ rate: Double, _ polyphony: Int, storage: Storage) throws {
@@ -78,6 +81,7 @@ struct Synth: BitwiseCopyable {
         voices = try VoicePool(polyphony, storage: storage)
         let corners = modules[0].effects.eq.corners
         voiceFilters = try storage.make(1) { try XGVoiceFilters(corners, polyphony, storage) }
+        throat = StereoSection(.peak, corner: corners[31], gain: 6, q: 2).mono
         samples = try storage.allocate(Float.self, count: Mix.blockSize * 2)
         #if arch(arm64)
         let lanes = bank.high == nil ? 1 : 2
@@ -97,11 +101,13 @@ struct Synth: BitwiseCopyable {
     func mode(_ part: Int) -> Int { modules[bus(part)].profile }
 
     mutating func configure(_ profile: UInt32, _ device: UInt32,
-                            _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int) throws {
+                            _ rules: UnsafePointer<NeiroMappingRule>?, _ count: Int,
+                            useGMForMissingVL: Bool = false) throws {
         if profile > Profile.last { throw Failure(NEIRO_ERROR_PROFILE, "Unknown MIDI profile") }
         if device > 15 { throw Failure(NEIRO_ERROR_DEVICE, "Expected a device number from 0 to 15") }
         let next = Storage()
         try mapping.configure(rules, count, storage: next)
+        mapping.useGMForMissingVL = useGMForMissingVL
         storage.takeUnretainedValue().configuration = next
         preferred = Int(profile)
         self.device = Int(device)
@@ -109,7 +115,15 @@ struct Synth: BitwiseCopyable {
     }
 
     mutating func advance(_ frames: Int) {
-        if frames <= 0 { return }
+        var remaining = frames
+        while remaining > 0 {
+            let n = sensing.enabled ? linkSpan(remaining) : remaining
+            advanceVoices(n)
+            remaining -= n
+        }
+    }
+
+    private mutating func advanceVoices(_ frames: Int) {
         if !skipping {
             modules[0].effects.clear()
             modules[1].effects.clear()
@@ -122,6 +136,7 @@ struct Synth: BitwiseCopyable {
                 _ = voices.slots[i].playRoll(nil, rate, frames, samples, scratch)
             } else {
                 voices.slots[i].advance(frames, rate)
+                voices.slots[i].expression?.pointee.skip()
             }
         }
         voices.trim()
@@ -140,6 +155,17 @@ struct Synth: BitwiseCopyable {
     mutating func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
                          _ frames: Int, stride: Int, add: Bool) {
         if frames <= 0 { return }
+        if !sensing.enabled { return synthesize(left, right, frames, stride: stride, add: add) }
+        var offset = 0
+        while offset < frames {
+            let n = linkSpan(frames - offset)
+            synthesize(left + offset * stride, right + offset * stride, n, stride: stride, add: add)
+            offset += n
+        }
+    }
+
+    private mutating func synthesize(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+                                     _ frames: Int, stride: Int, add: Bool) {
         skipping = false
         let assigned = modules[0].effects.insertion.mask
         let mono = modules[0].effects.insertion.mono
@@ -207,6 +233,9 @@ struct Synth: BitwiseCopyable {
                 let active = ready ? count : (v.pointee.roll.active
                     ? v.pointee.playRoll(bank, rate, count, samples, scratch)
                     : v.pointee.render(bank, rate, samples, count, scratch: scratch))
+                if let expression = v.pointee.expression {
+                    expression.pointee.apply(samples, active, age, throat)
+                }
                 if filterLayers {
                     voiceFilters.pointee.apply(i, Int(v.pointee.eqIndex), age == 0, samples, active)
                 }
@@ -281,7 +310,7 @@ struct Synth: BitwiseCopyable {
     mutating func mix(_ pcm: UnsafeMutablePointer<Int32>, _ frames: Int) {
         var offset = 0
         while offset < frames {
-            if silent {
+            if silent && !sensing.enabled {
                 skipping = false
                 skipSilence(frames - offset)
                 return

@@ -86,9 +86,9 @@ CC0 がバリエーションです。後期 GS では CC32 の 0 がそのパー
 | CC0 | 種類 | 探索先と欠番処理 |
 | --- | --- | --- |
 | 0 | `melodic` | CC32 がバリエーション。未対応バンクなら直前の有効な通常音色のバンク、対応バンク内の欠番なら同じ PC の基本音を試す |
-| 33 | `vl` | CC32 が 0〜3 のボード専用音色。対応がなければ無音 |
+| 33 | `vl` | CC32 が 0〜3 のボード専用音色。工場出荷時の 2 バンクに限り GM 代替を選択可能 |
 | 64 | `sfx` | `8192 + CC32` のバンクを優先。CC32 が 0 の場合は 64、125 にある効果音名の候補も調べる |
-| 81 | `vl` | CC32 が 112〜119 の VL-XG 音色。代替なし |
+| 81 | `vl` | CC32 が 112〜119 の VL-XG 音色。既定では GM 代替なし |
 | 97 | `vl` | CC32 が 112〜119 の VL-XG 音色。同じ PC の基本音に代替可能 |
 | 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補、GS の SFX キットを使った鍵の変換の順 |
 | 127 | `drum` | バンク 16256、バンク 128 の XG 用キット候補、バンク 128 の同じ PC の順。未対応なら直前のキットを維持 |
@@ -119,11 +119,82 @@ GS と XG の両方を収めた音源で標準 XG キット `128:100` を識別�
 
 `selection` はパートの選択、`noteTarget` は発音する個別の鍵とプリセットを示します。`SoundFont.hasRegion` は SF2 の生の鍵域を調べます。ファイルの演奏に必要な音色を先読みするときは、[曲ごとの準備](Live.md)を使うと代替キットも含まれます。手動の割り当て、SF2 の直接選択、XG 専用キットにはこの読み替えを使いません。
 
-VL 音色は [PLG100-VL のバンク選択](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=10) と [代替音の指定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=34) に合わせます。XG・XGlite とも、手動規則、SF2 のバンク `CC0 × 128 + CC32` を順に検索します。CC0 が 97 の場合のみ、次にバンク 0 の同じ PC を試します。該当音色がなければ無音です。規則の `kind` は `vl`、`variation` は CC32 です。81 と 97 は同じ手動規則を使います。パートの移調や音量は代替後も有効です。
-
-XG モードの [VL 用のパート設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=40) は音色選択に先立って送れます。`08 nn 70` はベンド下端の移調量（−24〜+24 半音、既定 −2）を指定します。下端の明示がない場合は、通常の RPN 0 によるベンド幅を上下両方に適用します。上端 `08 nn 23` の向きを反転すると下端も反対方向にそろえます。[VL70-m の設定例](https://de.yamaha.com/files/download/other_assets/6/314686/VL70mG1.pdf#page=56) も参照してください。`08 nn 71` と NRPN 1/34（10 進）はフィルターのエンベロープの深さです。64 を基準に 1 段階を約 100 セントとして SF2 のモジュレーションエンベロープに加えます。正の設定では低めの周波数から音色本来のカットオフに向けて開きます。どちらの設定も、発音時に VL として選んだ音だけに適用します。VL の物理モデルや管圧などの専用パラメーターは再現しません。
-
 併用音源の推定には、バンク 126 の XG 効果音キットと、バンク 64 の効果音名または 128:100 の XG キット名を使います。この配置なら通常音色には MU80、MSB 64 の効果音には MU100 の一覧を参照します。ファイル名やパスには依存しません。一般の SF2 では、独自バリエーションも扱えるように収録バンクを優先します。名称や配置が異なる場合は手動で上書きできます。
+
+#### MU100 の音色マップと受信設定
+
+XG モードでは [MU100 の本体設定](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=51)のうち、次の 4 項目を受信します。個別の設定は `F0 43 1n 49 00 00 aa vv F7` です。`n` は機器番号、`aa` は表のアドレス下位、`vv` は 0 または 1 です。一括転送では `00 00 00` からの 10 バイトと `00 00 12` の 1 バイトを受け付けます。
+
+| 下位 | 0 | 1 |
+| --- | --- | --- |
+| `02` | EQ の変更を受信 | マルチ EQ の設定を固定 |
+| `03` | GM System On と XG System On を無視 | 両方を受信 |
+| `04` | バンク選択の CC0 と CC32 を無視 | 両方を受信 |
+| `12` | MU Basic | MU100 Native |
+
+MU の音色マップ指定を受けた後は、XG の通常音色 `0 / 0 / PC` に対応する手動規則を、Basic なら `variation: 127`、Native なら `variation: 126` から探します。`variation: 0` の明示的な割り当てや消音があればそちらを優先します。対応する規則がなければ通常の基本音色を使います。SF2 のバンク 126 や 127 には効果音や MT-32 が入っていることがあるため、バンク番号だけから MU の音色とは判断しません。
+
+たとえば Native の先頭音だけを SF2 のバンク 8、プログラム 0 にしたい場合は、次の規則を追加します。設定を使うには指定先の音色を収録した SF2 が必要です。
+
+```swift
+let piano = MIDIMapping(map: .xg, variation: 126, program: 0,
+                        target: SoundFontAddress(bank: 8, program: 0))
+let config = MIDIConfiguration(profile: .xg, mappings: [piano])
+```
+
+マップを変えても、すでに鳴っている音と次のプログラム変更を待つバンク番号は維持します。MU の設定は受信した GM System On や XG System On の後も残ります。All Parameter Reset、System Reset またはホストからのリセットで解除します。
+
+#### VL 音色の選択
+
+XG と XGlite では、まず手動規則の `kind: "vl"` を探します。規則の `variation` は CC32 です。CC0 が 81 と 97 の音色には同じ規則を使います。消音を含めて指定があれば、それで確定します。規則がない場合は SF2 のバンク `CC0 × 128 + CC32` で同じプログラム番号を探します。専用プリセットもなければ、次の順で調べます。
+
+- **CC0 が 97** のときは、同じ番号の通常音色の基本設定を使えます。基本音色の手動規則、バンク 0 の順です。
+- **CC0 が 81** のときは、[VL-XG 音色表](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=30)と[追加音色表](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=31)で空欄のバリエーションなら、CC32 が 112 の同じ番号を試します。表にある音が手元の SF2 にない場合、その音を空欄として扱うことはありません。
+- **CC0 が 33** のときは CC32 が 0・1 でプリセット 1・2、2 で Custom、3 で Internal です。XG で [Internal の一括転送](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=45)があった場合、Internal の音色 0〜63 から参照する元の音色を調べます。機器番号に合う `43 0n 57 01 23 40 00 nn` の 163 バイトのブロックで、長さとチェックサムを検査します。参照先の手動規則または専用バンクを使えます。物理モデルや音色名は取り込みません。
+
+#### GM 音色で代用する
+
+CC0 が 81 または 33 の場合、上記で見つからない音は既定で無音です。代用するには NeiroPlayer の「MIDI 音色設定」で「未収録の VL 音色を GM で代用」をオンにして「適用」を押します。Swift とコマンドラインでも同じ設定を使えます。
+
+```swift
+var config = MIDIConfiguration(profile: .xg)
+config.useGMForMissingVL = true
+let ready = try soundFont.preparing(for: file, configuration: config)
+let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: config)
+```
+
+```sh
+neiro resolve /path/to/bank.sf2 33 1 4 --profile xg --vl-gm
+neiro verify-live /path/to/bank.sf2 /path/to/song.mid --vl-gm
+```
+
+たとえば `33 / 1 / 4` は GM のトランペット（バンク 0、プログラム 56）で代用します。音色番号はすべて 0 から数えます。対応表は [NeiroKit が選んだ近い楽器](../Sources/NeiroEngine/VLPrograms.swift)です。VL には GM と番号の対応しない効果音もあり、音色や鍵域は異なります。通常音色の手動規則と消音も反映します。元の音色が分からない Internal と Custom は利用者が割り当ててください。JSON には `"useGMForMissingVL": true` を指定できます。省略時はオフです。C では `neiro_synth_configure_options` に `NEIRO_VL_GM_FALLBACK` を渡します。
+
+選択結果は `selection()` の `msb`、`lsb`、`program` に受信した値、`target` に選んだ SF2 の番号を返します。各鍵の発音先は `noteTarget(key:velocity:)` で調べられます。事前展開と演奏では同じ設定を渡してください。
+
+#### VL 音色の演奏制御
+
+XG モードでは [PLG100-VL のパート設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=41)のうち、`09 pp 03`〜`09 pp 16` の 10 組を扱います。アドレスは 16 進数、`pp` はパート番号 `00`〜`0F` です。各組の先頭が制御元、次が深さで、64 が中立です。CC1〜95（32 を除く）、96 でチャンネルプレッシャー、97 で打鍵の強さ、98 でピッチベンドを選びます。深さの向きと効果は項目ごとに変わります。初期状態では明示した制御だけが働きます。
+
+| 設定 | SF2 の音に加える変化 |
+| --- | --- |
+| 圧力、舌の動き | 音量、明るさ、音程 |
+| アンブシュア | 口の締め方に応じた上下の音程と明るさ |
+| スクリーム、息のノイズ、グロウル | 歪み、元の音量に連動する雑音、周期的な音量の揺れ |
+| 喉の共鳴、倍音 | 特定の帯域の強調と波形の加工 |
+| 減衰、吸収 | 主に高域の減衰 |
+
+たとえば、パート 1 の圧力を CC2 で操作するには `F0 43 10 4C 09 00 03 02 F7` と `F0 43 10 4C 09 00 04 7F F7` を送ります。発音時に VL として選んだ音が対象で、発音後に CC2 を下げても音量が変わります。CC2 と CC4 の初期値は 127、CC13 は 64 として扱います。演奏中の音量などは約 1 ms で移行します。発音のための先読みは増えません。音がないところには雑音を加えません。23 バイトの `09 pp 00` 一括転送でも同じ 10 組を更新できます。
+
+XG での [VL システム設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=38)はモデル ID `57` のパラメーター変更 `F0 43 1n 57 00 00 aa vv F7` を使います。パート 1〜16 の VL 音色に共通です。通常の XG パートと SF2 の CC 番号は書き換えません。
+
+- CC2 を割り当てた制御には `10` のブレスモードが効きます。0 の BC/WX では `0B` で CC2 と CC11 を選び、`0C` で弱い息に敏感なカーブから強い息が必要なカーブまでを指定できます。CC11 自体の音量調整も有効です。
+- 1 は打鍵の強さ、2 は Touch EG です。Touch EG は打鍵からチャンネルプレッシャーへ移行します。`11`〜`17` の順に打鍵の深さとオフセット、移行時間、アフタータッチ下限と上限の深さとオフセットを指定します。変化量はベロシティ 64 を中心に近似し、移行は [VL Version 2](https://th.yamaha.com/files/download/other_assets/4/320964/VLv2E1.pdf#page=59) を参考に約 18 ms〜4.4 秒としています。
+- `0F` を 1 にすると、[WX のリップ入力](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=25)の −16〜+32 をベンドの全域に拡大します。[ロック設定](https://data.yamaha.com/files/download/other_assets/4/316804/VL70mJ1.pdf#page=154)の `0D` はリップ入力、`0E` はブレスモードと CC 番号とカーブの設定を XG System On から保護します。All Parameter Reset と音源のリセットで解除されます。
+
+これらは SF2 に対する独自の近似です。管体やリードの物理モデル、ボード枚数による同時発音数の制限、機種固有の波形は再現しません。XGlite は上記の音色選択に対応し、VL 専用の編集メッセージは無視します。
+
+XG モードの [VL 用のパート設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=40) は音色選択に先立って送れます。`08 nn 70` はベンド下端の移調量（−24〜+24 半音、既定 −2）を指定します。下端の明示がない場合は、通常の RPN 0 によるベンド幅を上下両方に適用します。上端 `08 nn 23` の向きを反転すると下端も反対方向にそろえます。[VL70-m の設定例](https://de.yamaha.com/files/download/other_assets/6/314686/VL70mG1.pdf#page=56) も参照してください。`08 nn 71` と NRPN 1/34（10 進）はフィルターのエンベロープの深さです。64 を基準に 1 段階を約 100 セントとして SF2 のモジュレーションエンベロープに加えます。正の設定では低めの周波数から音色本来のカットオフに向けて開きます。どちらの設定も、発音時に VL として選んだ音だけに適用します。
 
 ### XGlite
 
@@ -136,10 +207,10 @@ XGlite は受信する機種によって収録音色が異なります。XG Syst
 
 - 通常音色の LSB 0 では、別の表に掲載された基本音色を含めて GM の128プログラムを選べます。上の表は XGlite 欄とキット欄の件数です。キットの集合には両機種で入れ替わる番号があります。
 - バンクやプログラムの欠番には上記の XG と同じ代替規則を使います。一般の SF2 でも各機種の音色番号を照合します。`mappings` の `map` に選択中のプロファイルを指定すると、その割り当てが先になります。アドレスが有効でも実際の音色は手元の SF2 に依存します。
-- 受信は両方とも [PSR-E373 MIDI Reference](https://data.yamaha.com/files/download/other_assets/4/1331764/psre373_en_fr_es_de_ja_mr_a0.pdf#page=2) のチャートを基準としています。ポートごとに16チャンネルです。既定で10チャンネルはドラムです。XGlite ではこのパートもバンク選択を受け付けます。
+- 受信は両方とも [PSR-E373 MIDI Reference](https://data.yamaha.com/files/download/other_assets/4/1331764/psre373_en_fr_es_de_ja_mr_a0.pdf#page=2)  と [PSR-E473 Data List](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=36) の受信チャートを基準としています。ポートごとに16チャンネルです。既定で10チャンネルはドラムです。XGlite ではこのパートもバンク選択を受け付けます。
 - CC0・1・5〜7・10・11・32・38・64・65・71〜74・82〜84・91・93・96・97・100・101、チャンネルモードを受信します。CC82・83 の発音への影響は SF2 のモジュレーターに依存します。CC126・127 は即時消音です。アフタータッチ、NRPN、CC94、XG 専用のパート編集、Variation 設定は無視します。Local Control に相当する内蔵鍵盤はありません。
 - XGlite で GM System On を受けると、調律と音色表を維持して音量・パート・効果を初期化します。XG System On は設定した XGlite の音色表に戻ります。Master Volume は MSB を使います。Yamaha Master Tuning (`F0 43 1n 27 30 00 00 mm ll cc F7`) は [ヤマハの換算式](https://data.yamaha.com/files/download/other_assets/0/318130/QY100E2.pdf#page=49) を使い、`mm` と `ll` の下位4ビットを連結した値128を中心に調律します。
-- リバーブとコーラスのタイプは同リファレンス3ページの表に従います。該当する LSB がない場合は最寄りの値、同距離なら小さい方を選びます。DSP は NeiroKit の近似です。鍵盤のパネル専用音色、自動伴奏、機種固有の奏法は含みません。
+- リバーブとコーラスのタイプはPSR-E373 の3ページと PSR-E473 の35ページの表に従います。該当する LSB がない場合は最寄りの値、同距離なら小さい方を選びます。DSP は NeiroKit の近似です。鍵盤のパネル専用音色、自動伴奏、機種固有の奏法は含みません。
 
 ## 割り当てと確認
 
@@ -333,6 +404,7 @@ XG モードで [XG Native Bulk Dump](https://data.yamaha.com/files/download/oth
 | `02 40 00` | 21 | 5バンド EQ |
 | `08 nn 00`、`08 nn 30` | 41、63 | パート 1〜32 の発音数予約、音色、入力、調律、受信スイッチなど |
 | `08 nn 70`、`08 nn 74`、`0A nn 20` | 4、12、2 | パートの 2 バンド EQ、ハイパスと VL のベンド下端、フィルターの深さ |
+| `09 pp 00` | 23 | [VL パート 1〜16 の制御元と深さ](#vl-音色の演奏制御) |
 | `3n rr 00` | 16 | DrumS1〜4 のキー 13〜91 |
 | `3n rr 20`、`3n rr 50`、`3n rr 60` | 14、2、2 | キー別の EQ、ハイパス、音程とカットオフのベロシティ感度 |
 

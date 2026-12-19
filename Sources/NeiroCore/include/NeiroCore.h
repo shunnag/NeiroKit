@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 18
+#define NEIRO_VERSION_MINOR 19
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -78,7 +78,7 @@ enum NeiroProfile {
 enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT,
     /* XG VL addresses only. MSB 97 permits a basic melodic substitute.
-     * MSB 81 or 33 requires an explicit preset. No physical modeling. */
+     * MSB 81 or 33 requires a VL preset or rule by default. */
     NEIRO_VL = 4
 };
 enum NeiroResolution {
@@ -169,6 +169,18 @@ int neiro_synth_configure(NeiroSynth *synth, unsigned profile, unsigned device,
                           const NeiroMappingRule *rules, size_t count);
 int neiro_synth_configure_ex(NeiroSynth *synth, unsigned profile, unsigned device,
                              const NeiroMappingRule *rules, size_t count, NeiroErrorInfo *error);
+/* With this option, a missing MSB 81 or factory MSB 33 VL tone can
+ * use an approximate GM program. Internal slots need a preset reference.
+ * Custom tones cannot be inferred from their program numbers.
+ * Rules and dedicated VL presets take precedence. The two older configure
+ * functions select zero options. Resets retain the current options. */
+enum NeiroMIDIOption {
+    NEIRO_VL_GM_FALLBACK = 1u << 0
+};
+/* Like configure_ex. Unknown option bits fail without changing the synth. */
+int neiro_synth_configure_options(NeiroSynth *synth, unsigned profile, unsigned device,
+                                 const NeiroMappingRule *rules, size_t count, unsigned options,
+                                 NeiroErrorInfo *error);
 int neiro_synth_selection(const NeiroSynth *synth, unsigned part, NeiroSelection *out);
 /* Read-only lookup on a destination part (0..31), after MIDI routing.
  * Returns 1 if a layer matches key 0..127 and velocity 1..127 after kit
@@ -204,7 +216,10 @@ int neiro_synth_restore(NeiroSynth *synth, const void *buffer, size_t size);
  * Calls need not coincide with message boundaries. Render up to the event time
  * before writing. The unqualified calls write port A. Each port (0/1) has
  * independent parser state. Direct part indices are A:0..15 and B:16..31.
- * System Reset (FF) on either input resets the entire synth and both parsers.
+ * Active Sensing (FE) arms just the receiving port. A gap over 300 ms
+ * (420 ms in GS) silences its parts and resets their controllers. Time
+ * advances with audio frames. A new FE is required after disconnect.
+ * System Reset (FF) resets both parsers outside the XGlite profiles.
  * Outside dual mode, GM On and GS Reset also affect parts on both ports. */
 void neiro_synth_write(NeiroSynth *synth, uint8_t byte);
 void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count);
@@ -254,7 +269,9 @@ NeiroLive *neiro_live_retain(NeiroLive *live) NEIRO_REALTIME;
 void neiro_live_free(NeiroLive *live);
 
 /* One complete MIDI 1.0 channel voice message on port 0 or 1. Use data2=0
- * for Program Change and Channel Pressure. host_time uses mach_absolute_time
+ * for Program Change and Channel Pressure. Active Sensing (FE), Clock
+ * (F8) and FA..FC use data1=data2=0. Only FE arms the input timeout.
+ * host_time uses mach_absolute_time
  * ticks, or 0 for the next render. Returns 0 for invalid input or overflow.
  * On overflow pending notes are silenced to avoid a lost Note Off. */
 int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,

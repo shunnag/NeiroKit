@@ -232,3 +232,38 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     s.send(Wire.xgOn)
     #expect(try s.snapshot() == reference)
 }
+
+@Test func vlBulkControllersAreAtomicAndUseTheXGPartNumber() throws {
+    let s = try synth()
+    let base: [UInt8] = [1, 0, 0]
+    var data = base
+    var events: [UInt8] = []
+    for i in 0..<10 {
+        let input = UInt8(89 + i)
+        let depth = UInt8(127 - i)
+        data += [input, depth]
+        events += Wire.xg([9, 15, UInt8(3 + 2 * i), input])
+        events += Wire.xg([9, 15, UInt8(4 + 2 * i), depth])
+    }
+    let empty = try s.snapshot()
+    let good = dump([9, 15, 0], data)
+    var badSource = data
+    badSource[21] = 99
+    var badAssign = data
+    badAssign[0] = 2
+    var badCheck = good
+    badCheck[badCheck.count - 2] ^= 1
+    for invalid in [badCheck, dump([9, 15, 0], badSource), dump([9, 15, 0], badAssign),
+                    dump([9, 16, 0], data), dump([9, 15, 1], data), dump([9, 15, 0], Array(data.dropLast())),
+                    dump([9, 15, 0], data + [1]), dump([9, 15, 0], data, device: 2)] {
+        s.send(invalid)
+        #expect(try s.snapshot() == empty)
+    }
+    s.send(good)
+    let reference = try synth()
+    reference.send(events)
+    #expect(try s.snapshot() == reference.snapshot())
+    #expect(try s.snapshot() != empty)
+    s.send(dump([9, 15, 0], base + Array(repeating: [UInt8(0), 64], count: 10).flatMap { $0 }))
+    #expect(try s.snapshot() == empty)
+}

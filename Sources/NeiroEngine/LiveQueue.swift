@@ -149,6 +149,9 @@ struct Live: ~Copyable {
     let references = Atomic<UInt64>(1)
     let lastFrames = Atomic<Int>(0)
     let rendering = Atomic<Bool>(false)
+    // Producer hint only. Skip untimed clocks on inputs that
+    // have never used Active Sensing. Only the consumer arms a timer.
+    let sensingPorts = Atomic<UInt32>(0)
     let inbox: UnsafeMutablePointer<Slot>
     let schedule: UnsafeMutablePointer<Schedule>
     let synth: Instrument
@@ -206,6 +209,9 @@ struct Live: ~Copyable {
     }
 
     func submit(_ message: Event) -> Bool {
+        if message.status == 0xfe {
+            _ = sensingPorts.bitwiseOr(1 << message.port, ordering: .relaxed)
+        }
         var event = message
         event.generation = generation.load(ordering: .acquiring)
         guard let order = reserve(1) else { return false }

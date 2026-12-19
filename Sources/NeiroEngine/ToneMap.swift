@@ -126,6 +126,8 @@ struct ToneMap {
     let bank: Bank
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
+    var useGMForMissingVL = false
+    var vlSlots = VLSlots()
     let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
@@ -311,20 +313,45 @@ struct ToneMap {
         xg(Request(map: map, kind: Kind.sfx, msb: 64, program: pc), 0).preset
     }
 
+    // Direct MIDI rules have already won in resolve. Check for a packed
+    // SF2 preset before applying any substitutions, even in table holes.
+    private func vlTone(_ r: Request) -> Choice {
+        let pc = r.program
+        if let p = bank.find((r.msb << 7) | r.lsb, pc) {
+            return Choice(p, Resolution.exact, r.lsb)
+        }
+        if r.msb == 81 && r.lsb != 112 && !VLPrograms.present(r.lsb, pc) && VLPrograms.present(112, pc) {
+            if let rule = lookup(r, 112) { return Choice(rule.preset, Resolution.rule, 112, Reason.program) }
+            if let p = bank.find((81 << 7) | 112, pc) {
+                return Choice(p, Resolution.fallback, 112, Reason.program)
+            }
+        }
+        var source = r
+        if r.msb == 33 && r.lsb == 3, let pointer = vlSlots.source(pc) {
+            source.lsb = pointer.bank
+            source.program = pointer.program
+            if let rule = lookup(source, pointer.bank) {
+                return Choice(rule.preset, Resolution.rule, pointer.bank, Reason.missing)
+            }
+            if let p = bank.find((33 << 7) | pointer.bank, pointer.program) {
+                return Choice(p, Resolution.fallback, pointer.bank, Reason.missing)
+            }
+        }
+        // MSB 97 explicitly permits the same basic program. Do not
+        // turn unknown slots into a piano or affect melodic bank history.
+        guard let substitute = r.msb == 97 ? pc : (useGMForMissingVL ? VLPrograms.substitute(source) : nil) else {
+            return .silent(Reason.missing)
+        }
+        let base = Request(map: r.map, kind: Kind.melodic, program: substitute)
+        if let rule = lookup(base, 0) { return Choice(rule.preset, Resolution.rule, 0, Reason.missing) }
+        guard let p = bank.find(0, substitute) else { return .silent(Reason.missing) }
+        return Choice(p, Resolution.fallback, 0, Reason.missing)
+    }
+
     private func xg(_ r: Request, _ previousLSB: Int) -> Choice {
         let pc = r.program
         var b = r.lsb
-        if r.kind == Kind.vl {
-            // MSB 97 permits a basic XG voice if the VL board is absent.
-            // 81 deliberately suppresses substitution. Keep these requests
-            // out of the melodic LSB history and the MSB 64 SFX namespace.
-            if let p = bank.find((r.msb << 7) | b, pc) { return Choice(p, Resolution.exact, b) }
-            if r.msb != 97 { return .silent(Reason.missing) }
-            let base = Request(map: r.map, kind: Kind.melodic, program: pc)
-            if let rule = lookup(base, 0) { return Choice(rule.preset, Resolution.rule, 0, Reason.missing) }
-            guard let p = bank.find(0, pc) else { return .silent(Reason.missing) }
-            return Choice(p, Resolution.fallback, 0, Reason.missing)
-        }
+        if r.kind == Kind.vl { return vlTone(r) }
         let lite = Profile.isLite(r.map)
         if lite && r.kind != Kind.melodic {
             if r.kind == Kind.sfx && b != 0 { return .silent(Reason.bank) }
@@ -388,13 +415,18 @@ struct ToneMap {
         return basic(pc, reason)
     }
 
-    func resolve(_ r: Request, _ previousLSB: Int) -> Choice {
+    func resolve(_ r: Request, _ previousLSB: Int, _ voiceMap: MUSettings.VoiceMap) -> Choice {
         // Unused XG MSBs must not inherit a rule for MSB 64. A pending
         // nonzero GS variation suppresses percussion program changes.
         if r.kind == Kind.sfx && r.msb != 64 { return .silent(Reason.unused) }
         let gsMap = (Profile.sc55...Profile.pro).contains(r.map)
         if gsMap && r.kind == Kind.drum && r.msb != 0 { return .retain(Reason.drum) }
         if let rule = lookup(r, r.variation) { return Choice(rule.preset, Resolution.rule, r.variation) }
+        // An explicit rule at 0/0 wins. An MU variant still represents
+        // variation zero for subsequent unknown-bank fallback.
+        if voiceMap != .unspecified && r.capital, let rule = lookup(r, voiceMap.variation) {
+            return Choice(rule.preset, Resolution.rule)
+        }
         if Profile.isXG(r.map) { return xg(r, previousLSB) }
         if gsMap { return gs(r) }
         if r.kind == Kind.drum {

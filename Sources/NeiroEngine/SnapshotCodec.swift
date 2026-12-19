@@ -32,19 +32,32 @@ struct SnapshotCodec {
     static let reserve: UInt32 = 4096
     static let gsReturns: UInt32 = 8192
     static let midiTuning: UInt32 = 16384
+    static let vlControls: UInt32 = 32768
+    static let muSystem: UInt32 = 65536
+    static let vlSources: UInt32 = 131072
+    static let vlNative: UInt32 = 262144
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
-        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning
+        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning |
+        vlControls | muSystem | vlSources | vlNative
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
                          _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve,
-                         _ returnsEdited: Bool, _ reference: UInt8) -> UInt32 {
+                         _ returnsEdited: Bool, _ reference: UInt8, _ mu: MUSettings,
+                         _ slots: borrowing VLSlots) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
         if reservation.edited { mask |= reserve }
         if returnsEdited { mask |= gsReturns }
         if reference != 128 { mask |= midiTuning }
+        if mu != MUSettings() { mask |= muSystem }
+        if slots != VLSlots() { mask |= vlSources }
+        if channels[0].vlControls.system != VLSystem() { mask |= vlNative }
+        for i in 0..<16 where channels[i].vlControls.changed || channels[i].vlControls.zeroes != 0 {
+            mask |= vlControls
+            break
+        }
         if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
@@ -88,6 +101,10 @@ struct SnapshotCodec {
         if mask & reserve != 0 { n += 32 }
         if mask & gsReturns != 0 { n += 2 * GSReturnSettings.size }
         if mask & midiTuning != 0 { n += 1 }
+        if mask & vlControls != 0 { n += 16 * (2 * VLControls.count + 1) }
+        if mask & muSystem != 0 { n += 4 }
+        if mask & vlSources != 0 { n += 128 }
+        if mask & vlNative != 0 { n += VLSystem.count }
         return n
     }
 
@@ -480,6 +497,43 @@ struct SnapshotCodec {
             try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
             mask &= mask &- 1
         }
+    }
+
+    mutating func articulation(_ ch: inout Channel) throws {
+        for i in 0..<VLControls.count {
+            try byte(&ch.vlControls.sources[i], 0, 98)
+            try byte(&ch.vlControls.depths[i])
+        }
+        try byte(&ch.vlControls.zeroes, 0, 7)
+        for cc in [2, 4, 13] where ch.vlControls.zeroes & VLControls.flag(cc) != 0 {
+            try require(ch.cc[cc] == 0)
+        }
+        ch.vlControls.refresh()
+    }
+
+    mutating func vlNative(_ system: inout VLSystem) throws {
+        for i in 0..<VLSystem.count {
+            var value = system.data[i]
+            try byte(&value)
+            try require(system.set(VLSystem.start + i, Int(value)))
+        }
+    }
+
+    mutating func vlSources(_ slots: inout VLSlots) throws {
+        for i in 0..<64 {
+            try byte(&slots.banks[i], 0, 3)
+            try byte(&slots.programs[i])
+            try require(slots.banks[i] != 0 || slots.programs[i] == 0)
+        }
+    }
+
+    mutating func muSettings(_ mu: inout MUSettings) throws {
+        var map = mu.map.rawValue
+        try byte(&map, 0, 2)
+        mu.map = MUSettings.VoiceMap(rawValue: map)!
+        try flag(&mu.lockEQ)
+        try flag(&mu.receiveSystemOn)
+        try flag(&mu.receiveBank)
     }
 
     mutating func referenceTuning(_ value: inout UInt8) throws {

@@ -41,8 +41,8 @@ to one or more XG and SC-55 parts.
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.17.0, including effects.
---compare-timing checks the workload and available onset frames against 0.17.0
+--compare requires identical PCM with the local Git tag 0.18.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.18.0
 and counts changed PCM hashes. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -138,7 +138,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.17.0
+    tag=0.18.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")

@@ -37,6 +37,7 @@ private extension Channel {
         paramLSB = 127
         nrpn = false
         portamentoSource = -1
+        vlControls.zeroes = 0
         pressure = MIDIValues()
         aftertouch = 0
         bend = 8192
@@ -44,11 +45,22 @@ private extension Channel {
 }
 
 extension Synth {
+    func resetControllers(_ part: Int) {
+        let ch = channels + part
+        ch.pointee.resetControllers()
+        if modules[0].effects.insertion.controlled && (!dual || ch.pointee.input < 16) {
+            modules[0].effects.insertion.resetControls(part, ch)
+        }
+    }
+
     mutating func controllers(_ part: Int, _ cc: Int, _ value: Int,
                               _ changes: UnsafeMutablePointer<ControlChanges>? = nil) {
         let ch = channels + part
         let old = ch.pointee.cc[cc]
         ch.pointee.cc[cc] = value
+        if (cc == 2 || cc == 4 || cc == 13) && part < 16 && ch.pointee.xgPart {
+            ch.pointee.vlControls.receive(cc, value)
+        }
         let slots = voices.slots
         // Bank, data-entry and portamento controllers can also be the
         // source of XG AC1/AC2 or GS CC1/CC2. Refresh held notes too.
@@ -111,10 +123,7 @@ extension Synth {
             modules[b].effects.clear()
             return
         case 121:
-            ch.pointee.resetControllers()
-            if modules[0].effects.insertion.controlled && (!dual || ch.pointee.input < 16) {
-                modules[0].effects.insertion.resetControls(part, ch)
-            }
+            resetControllers(part)
             for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
                 slots[i].sostenuto = false
                 if !slots[i].pressed { slots[i].off(ch.pointee.xgPitch, rate) }
@@ -192,7 +201,9 @@ extension Synth {
                 }
                 if profile == Profile.xg {
                     if ch.pointee.drum != nil && (a == 67 || a == 84) { continue }
-                    if (a == 0 || a == 32) && part % 16 == 9 && ch.pointee.rhythm != 0 { continue }
+                    if (a == 0 || a == 32) && (!mu.receiveBank || (part % 16 == 9 && ch.pointee.rhythm != 0)) {
+                        continue
+                    }
                 }
                 controllers(part, a, b, changes)
             case 0xc0:
@@ -219,6 +230,7 @@ extension Synth {
     }
 
     mutating func write(_ port: Int, _ byte: UInt8) {
+        sensing.receive(port, byte)
         let s = streams + port
         if byte >= 0xf8 {
             if byte == 0xff && !Profile.isLite(modules[dual ? port : 0].profile) { reset() }
