@@ -60,6 +60,23 @@ renderer BANK.sf2 TIMELINE.txt OUTPUT.raw
 4. 最終行 `N 0 0 0` は終了位置です。第 3 引数のファイルに、合計 N フレームのヘッダーなし Float32 PCM をリトルエンディアンで左、右の順に交互に書きます。サイズは N × 8 バイトです。末尾に余韻を足すと比較は失敗します。失敗時は 0 以外の終了コードを返します。
 5. スクリプトは終了時に一時ディレクトリを削除します。CSV を保存する場合は標準出力をファイルに送ります。診断は標準エラー出力に送ります。
 
+## SpessaSynth Core を使う例
+
+[SpessaSynth Core](https://github.com/spessasus/spessasynth_core) を [別プロセスで動かすプログラム](../Benchmarks/SpessaRenderer.mjs) も試せます。Node.js と npm が必要です。下の例では、比較するときだけ作業用ディレクトリに音源エンジンをインストールします。NeiroKit のビルドや利用に Node.js は不要です。
+
+```sh
+peer=$(mktemp -d)
+npm install --prefix "$peer" --ignore-scripts --no-fund --no-audit spessasynth_core@4.4.16
+cp Benchmarks/SpessaRenderer.mjs "$peer/"
+chmod +x "$peer/SpessaRenderer.mjs"
+Scripts/compare-sf2.sh --peer "$peer/SpessaRenderer.mjs" --sine
+Scripts/compare-sf2.sh --peer "$peer/SpessaRenderer.mjs" --velocity "/path/to/bank.sf2" > velocities.csv
+```
+
+テストでは Node.js 26.15.1 を使いました。正弦波で 3 行の `paired` を確認してから、調べたい SF2 を指定します。比較が終わったら、作成した作業用ディレクトリを削除できます。
+
+この例はリバーブとコーラスを切り、1 回に最大 64 フレームずつ処理します。通常は GM で開始し、`--pan-at` でメロディーのバンクに 1〜127 を含むときはバッチ全体で GS のバンク指定を使います。音符の直前に選択中のバンクとプログラムを検査し、代替音色に切り替わっていれば停止します。同じプリセット内のサンプル選択や、実機の GS・XG の音色配置は検証の対象外です。
+
 ## Comparing a local renderer
 
 Run the commands above on macOS 15 or later. `--apple` builds an offline Apple sampler. `--peer` accepts a trusted executable path. The runner starts one process per batch, including the initial calibration batch. It passes a bank path, a timeline path and a new raw output path. Use 48 kHz stereo, up to 256 voices with chorus and reverb off.
@@ -73,3 +90,9 @@ For standard SF2 voices, compare the same bank and dry settings in FluidSynth an
 [Polyphone 2.7.4](https://www.polyphone.io/documentation/manual/annexes/command-line) can render the same MIDI file for comparison. In sine tests, its default CC10 response matched an explicit pan amount of 1000. NeiroKit and FluidSynth matched 500. Check internal pan settings separately from controller depth. For velocity splits, [Csound’s `sfplay3`](https://csound.com/manual/opcodes/sfplay3/) selects samples by velocity and takes a separate amplitude argument. Level and release comparisons also depend on the calling orchestra.
 
 For bank-selection tests use the MIDI inputs directly. The dry timeline carries channel messages only. With test tones at distinct pitches, check root keys and coarse tuning before testing the same program across different banks. Match the initial mode and reset messages. Compare the sound against the selected preset, then repeat with the order reversed. Track load failures, fallback presets and silent samples separately. Agreement between a port and [MeltySynth 2.4.1](https://www.nuget.org/packages/MeltySynth/2.4.1) is useful for checking the port. Use a separate implementation or hardware recording as another reference.
+
+### Optional SpessaSynth Core example
+
+The [standalone renderer](../Benchmarks/SpessaRenderer.mjs) uses [SpessaSynth Core](https://github.com/spessasus/spessasynth_core) 4.4.16. The commands above install it in a temporary directory with npm. Only this example needs Node.js. It was tested with Node.js 26.15.1. Check for three `paired` rows with `--sine`, then supply your own SF2. You can delete the temporary directory after the comparison.
+
+The renderer processes up to 64 frames at a time, with reverb and chorus off. It starts in GM, switching to GS bank selection for a batch that includes melodic bank numbers 1–127. It stops if the selected bank or program differs from the request at Note On. Check the samples used within a preset and any device-specific mappings separately.
