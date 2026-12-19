@@ -138,10 +138,16 @@ struct GSInsertion {
         if value == 0 { settings.parts &= ~(1 << part) }
     }
 
-    mutating func receive(_ address: Int, _ data: Payload, dual: Bool) {
+    mutating func receive(_ address: Int, _ data: Payload, dual: Bool, users: borrowing GSUserEffects) {
         if address == 0 && data.count == 2 {
             let code = UInt16(data[0] << 8 | data[1])
-            settings.select(code, GSProgram(code))
+            if data[0] == 0x40, data[1] < 64, let source = users[data[1]].code {
+                let patch = users[data[1]]
+                settings.select(source, GSProgram(source))
+                for i in 3...0x16 where patch.bytes[i] != 128 { settings.parameters[i] = patch.bytes[i] }
+            } else {
+                settings.select(code, GSProgram(code))
+            }
             restore(settings)
             return
         }

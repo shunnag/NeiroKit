@@ -126,6 +126,17 @@ extension Synth {
             }
             return
         }
+        if high == 0x20 || high == 0x21 {
+            guard Profile.canUseGSEQ(modules[dual ? port : 0].profile) else { return }
+            if high == 0x20 { gsUserInstrument(mid, low, data) }
+            else { gsUserKit(mid, low, data) }
+            return
+        }
+        if high == 0x22 {
+            let profile = modules[dual ? port : 0].profile
+            if profile == Profile.pro || profile == Profile.auto { userEffects.receive(mid, low, data) }
+            return
+        }
         // 40/41 address the receiving port, 50/51 the opposite group.
         var port = port, high = high
         if high == 0x50 || high == 0x51 { port ^= 1; high -= 0x10 }
@@ -179,7 +190,7 @@ extension Synth {
         let pro = b == 0 && (modules[b].profile == Profile.pro || modules[b].profile == Profile.auto)
         if mid == 3 {
             if pro {
-                modules[b].effects.insertion.receive(low, data, dual: dual)
+                modules[b].effects.insertion.receive(low, data, dual: dual, users: userEffects)
                 if !dual && modules[b].profile == Profile.auto {
                     modules[b].effects.settings.delayEnabled = modules[b].effects.insertion.settings.program != 0
                 }
@@ -259,8 +270,7 @@ extension Synth {
                 return
             case 0x2c: if !dual { ch.pointee.cc[94] = value }
             case 0x30...0x37:
-                let ids = SIMD8<Int8>(0, 1, 3, 4, 5, 6, 7, 2)
-                ch.pointee.modify[Int(ids[low - 0x30])] = Int8(value - 64)
+                ch.pointee.modify[Modify.gsIndex(low - 0x30)] = Int8(value - 64)
             default: return
             }
         } else { return }

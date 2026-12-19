@@ -242,22 +242,23 @@ Mac でリポジトリのルートから実行します。無指定では一時�
 
 ```sh
 Scripts/benchmark.sh
-Scripts/benchmark.sh --bank "/path/to/bank.sf2" --compare --all-presets
+Scripts/benchmark.sh --bank "/path/to/bank.sf2" --compare-timing --all-presets
 Scripts/benchmark.sh --frames 128 --seconds 8
-Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
+Scripts/benchmark.sh --suite --compare-timing --all-presets --seconds 1 --notes 32
 Scripts/benchmark.sh --metal
 ```
 
 - `--suite` は通常の合成、連続制御、ライブ演奏、XG、GS、パンとエフェクトの送り、打鍵時と離鍵時の測定をまとめて実行します。各版のエンジンは一度だけコンパイルします。`--notes` は打鍵時の試行数、`--seconds` は再生時間、`--all-presets` は全プリセットの照合を指定します。CI では短い条件で実行します。
-- 0.20.0 の `--compare` は、既定で Git タグ `0.19.0` を使います。同じ Xcode のツールチェーンで旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
+- SF2 の CC とプレッシャーの換算を変更したため、一部の条件で波形が 0.20.0 と変わります。上の `--suite` のコマンドで `# Changed PCM:` に続く行の内容を[想定した条件の一覧](../Benchmarks/ChangedPCM.txt)と照合します。CI は変更の追加と欠落の両方を検出します。イベント数、発音フレームなどの相違はすべてエラーです。現行版のメモリマップ読み込みと事前読み込みでも波形の一致を検査します。変更後の変調量は[別のテスト](../Tests/NeiroCoreChecks/ControlScaleChecks.swift)で確かめます。`--compare` は従来どおり、旧版との波形の違いが 1 件でもあれば失敗します。
+- 0.21.0 の `--compare` は、既定で Git タグ `0.20.0` を使います。同じ Xcode のツールチェーンで旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
 - 発音開始も含めた PCM ハッシュが一致しないと終了コードが失敗になります。`--all-presets` は全音色に同一の演奏を与え、32・64・128・49 フレームを交互に使って比較します。展開する PCM の上限はこのテストでは 1 音色あたり 256 MiB です。ハッシュは同一アーキテクチャ・コンパイラ・音源・試験条件で比較してください。
-- `--compare-timing` は版をまたぐ波形ハッシュの違いを数えます。イベント数や発音開始フレームなどの違いはエラーになります。現行版での通常読み込みと事前展開の波形は引き続き一致が必要です。
+- `--compare-timing` は版をまたぐ波形ハッシュの違いを数え、該当する条件を出力します。イベント数や発音開始フレームなどの違いはエラーになります。現行版での通常読み込みと事前展開の波形は引き続き一致が必要です。
 - 0.15.0 の [SF2 の変調の修正](Host.md#sf2-のベロシティとパン)により、2.01 の音源や独自のパン設定を持つ音色では、0.14.0 から波形が変わる場合があります。検出しきい値に達するフレームが変わると `--compare-timing` も失敗します。
-- 高速化だけを比較する場合は、補正を適用して高速化を加える前のコミットを指定できます。`--compare` または `--compare-timing` に `--against コミットID` を加えます。7〜40 桁の 16 進表記で、手元の Git 履歴にある信頼できる版を指定してください。その版のビルドスクリプトとコードを実行します。0.15.0 なら、`Scripts/benchmark.sh --mixer-cpu --compare --against dee3ea802f80 --bank /path/to/bank.sf2` で[補正済みの版](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219)と波形まで比較できます。
-- `controllers` は 96 kHz・64 フレームでピッチベンド、アフタータッチ、モジュレーション、エクスプレッションを読み込んだ後のレンダーを測ります。`events` が正なら同時刻、負なら 1 ブロック内に等間隔で配置します。別途ペダル操作も加えます。`events=256` は同じ時刻に大量の制御メッセージが届いた場合の負荷試験です。`--compare` は同じメッセージ列を 0.19.0 と現行版に送り、出力ハッシュとキュー超過数も照合します。
+- 高速化だけを比較する場合は、補正を適用して高速化を加える前のコミットを指定できます。`--compare` または `--compare-timing` に `--against コミットID` を加えます。7〜40 桁の 16 進表記で、手元の Git 履歴にある信頼できる版を指定してください。その版のビルドスクリプトとコードを実行します。0.15.0 なら、`Scripts/benchmark.sh --mixer-cpu --compare-timing --against dee3ea802f80 --bank /path/to/bank.sf2` で[補正済みの版](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219)と波形まで比較できます。
+- `controllers` は 96 kHz・64 フレームでピッチベンド、アフタータッチ、モジュレーション、エクスプレッションを読み込んだ後のレンダーを測ります。`events` が正なら同時刻、負なら 1 ブロック内に等間隔で配置します。別途ペダル操作も加えます。`events=256` は同じ時刻に大量の制御メッセージが届いた場合の負荷試験です。`--compare` は同じメッセージ列を 0.20.0 と現行版に送り、出力ハッシュとキュー超過数も照合します。
 - `--metal` は Apple Silicon で 32 タップの補間計算を切り出し、CPU SIMD、GPU 実行時間、コマンド作成から GPU 完了を待つまでの時間を個別に測ります。合成器全体を GPU 化した比較ではありません。短いブロックを出力直前に作るライブ経路では、GPU への送信や完了待ちを挟まずに CPU で合成します。
 
-連続制御だけを測るには `Scripts/benchmark.sh --controllers --compare --bank "/path/to/bank.sf2"` を使います。`--trace-cpu` を追加すると各ブロックの実時間の外側でスレッドの CPU 時間を読みます。最も遅いブロックの先頭フレーム `worst_frame` は、最初の準備用 64 フレームを含みます。1 条件につき 3,000 ブロックです。通常合成、プリセット巡回、連続制御の[測定コード](../Benchmarks/Offline.swift)は Swift です。
+連続制御だけを測るには `Scripts/benchmark.sh --controllers --compare-timing --bank "/path/to/bank.sf2"` を使います。`--trace-cpu` を追加すると各ブロックの実時間の外側でスレッドの CPU 時間を読みます。最も遅いブロックの先頭フレーム `worst_frame` は、最初の準備用 64 フレームを含みます。1 条件につき 3,000 ブロックです。通常合成、プリセット巡回、連続制御の[測定コード](../Benchmarks/Offline.swift)は Swift です。
 
 ### 出力リミッター
 
@@ -278,28 +279,24 @@ Apple M4 Max で [各版の処理時間](Measurements.md) を比較していま�
 0.6.1 では空きボイスの探索や使っていないエフェクトへの送信を減らし、Apple Silicon では補間とフィルター処理を組み合わせます。処理をまとめる範囲は、ホストが要求した音声と次の MIDI イベントまでです。バッファの追加、先読み、補間タップ数の削減はありません。アプリ側の設定はそのまま使えます。
 
 ```sh
-Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
-```
-
-この比較には既定で手元の Git タグ `0.19.0` を使います。現行版のみを測る場合は `--compare` を、生成した正弦波で試す場合は `--bank` とパスを省きます。出力機器は開きません。
-
-48・96 kHz で、待機、単音、ペダル付きの8鍵、連続操作、連続操作とエフェクト、64鍵の和音を順に測ります。両版ともバンク0・プログラム0を事前展開し、最大64ボイスで `trimDefaultDelay` を有効にします。実際の発音数は音色のレイヤーや減衰により変わります。
-
-波形ハッシュの違いを許容して、入力データや発音開始位置を比較するには `--compare-timing` を付けます。
-
-```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
 ```
 
-比較対象は既定でタグ `0.19.0` です。レート、フレーム数、ケース、ブロック数、MIDI 件数、発音開始フレームのいずれかが違うと失敗します。両版の波形ハッシュはそのまま表示します。波形の一致が必要な場合は従来の `--compare` を使ってください。
+この比較には既定で手元の Git タグ `0.20.0` を使います。現行版のみを測る場合は比較オプションを、生成した正弦波で試す場合は `--bank` とパスを省きます。出力機器は開きません。
+
+48・96 kHz で、待機、単音、ペダル付きの8鍵、連続操作、連続操作とエフェクト、64鍵の和音を順に測ります。両版ともバンク0・プログラム0を事前展開し、最大64ボイスで `trimDefaultDelay` を有効にします。実際の発音数は音色のレイヤーや減衰により変わります。
+
+`--compare-timing` は入力データと発音開始位置を照合します。波形ハッシュが異なる条件も出力します。
+
+比較対象は既定でタグ `0.20.0` です。レート、フレーム数、ケース、ブロック数、MIDI 件数、発音開始フレームのいずれかが違うと失敗します。両版の波形ハッシュはそのまま表示します。波形の一致が必要な場合は従来の `--compare` を使ってください。
 
 ### 打鍵時の処理時間を測る
 
 ```sh
-Scripts/benchmark.sh --note-on --compare --frames 64 --notes 500 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --note-on --compare-timing --frames 64 --notes 500 --bank "/path/to/bank.sf2"
 ```
 
-[Swift の打鍵試験](../Benchmarks/Attacks.swift)は 48・96 kHz、最大 64 ボイスで、バンク 0 のプログラム 0 を事前展開し、`trimDefaultDelay` を有効にします。`--notes` は各条件の反復回数です。初めの 16 回は集計から除きます。`--compare` を付けると既定でタグ `0.19.0` と発音開始フレーム、最初のブロックの PCM ハッシュを照合します。
+[Swift の打鍵試験](../Benchmarks/Attacks.swift)は 48・96 kHz、最大 64 ボイスで、バンク 0 のプログラム 0 を事前展開し、`trimDefaultDelay` を有効にします。`--notes` は各条件の反復回数です。初めの 16 回は集計から除きます。`--compare` を付けると既定でタグ `0.20.0` と発音開始フレーム、最初のブロックの PCM ハッシュを照合します。
 
 | 条件 | 測定する打鍵 | 直前の操作 |
 | --- | ---: | --- |
@@ -315,7 +312,7 @@ Scripts/benchmark.sh --note-on --compare --frames 64 --notes 500 --bank "/path/t
 #### 鍵を離したとき
 
 ```sh
-Scripts/benchmark.sh --note-off --compare --frames 64 --notes 500 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --note-off --compare-timing --frames 64 --notes 500 --bank "/path/to/bank.sf2"
 ```
 
 [離鍵の試験](../Benchmarks/Attacks.swift)では、鍵番号 36〜99 を鳴らしてから、最後のパートに Note Off を送ります。準備とペダルの設定は計測の外です。48・96 kHz で 1 パート（最大 64 ボイス）と 4 パート（最大 256 ボイス）を使います。同じ鍵に複数の波形を重ねる SF2 では、上限に達して一部が消えている場合があります。
@@ -337,7 +334,7 @@ Apple シリコンでは、隣り合う 2 ボイスのフィルターに SIMD �
 #### リセットと同時に打鍵したとき
 
 ```sh
-Scripts/benchmark.sh --reset --compare --frames 64 --notes 500 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --reset --compare-timing --frames 64 --notes 500 --bank "/path/to/bank.sf2"
 ```
 
 リバーブとコーラスに送った 8 鍵の和音を 1 ブロック合成し、次のブロックの先頭でパニック、GM System On、GS Reset、XG System On のいずれかと新しい打鍵をまとめて処理します。GS は SC-55 と SC-88Pro、XG は XG と XGlite の各設定で調べます。各設定で単音と 8 鍵を 48・96 kHz で測ります。さらに `xg-edited` では全 4 組のドラム設定で各 2 鍵のレベルや Note Off、EQ、ハイパスを計測前に変えます。通常の 24 条件にこの 4 条件を加えます。
@@ -352,7 +349,7 @@ Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --ban
 
 XG と初代 SC-55 の各モードで、64 ボイスの楽器に 64 鍵を送った後、パート 1 に 8 鍵を追加したブロックを測ります。音源のレイヤー数や鍵域によって実際の発音数は変わります。`held`、`releasing` はパート 1 で保持中、離鍵後の条件です。`spread` は打楽器を除く 15 パートに順番に振り分け、`protected` はパート 1 以外の 14 パートで 1 鍵ずつ鳴らしてからパート 1 に 50 鍵を送ります。[予約による消音順](MIDI.md#同時発音数と予約)を変えた前後で負荷を比べられます。
 
-前の音と重なるため全条件で `onset_frame` は `-1` です。`--compare-timing` は 0.19.0 とレート、フレーム数、条件、試行数、追加の鍵数、発音位置の欄を照合します。残る音が違う場合に備え、波形ハッシュを表示して比較の判定から外します。`--saturation --compare` では 0.19.0 と波形ハッシュまで照合します。`--suite --compare` も同じ検査を行います。
+前の音と重なるため全条件で `onset_frame` は `-1` です。`--compare-timing` は 0.20.0 とレート、フレーム数、条件、試行数、追加の鍵数、発音位置の欄を照合します。残る音が違う場合に備え、波形ハッシュを表示して比較の判定から外します。`--saturation --compare` では 0.20.0 と波形ハッシュまで照合します。`--suite --compare` も同じ検査を行います。
 
 #### リセット後の最初の音（0.13.0 → 0.14.0）
 
@@ -492,20 +489,20 @@ Apple M4 Max で 48・96 kHz、64 フレームのまま、パンか送りを変�
 ### GS でエフェクト別に測る
 
 ```sh
-Scripts/benchmark.sh --gs-cpu --compare --seconds 4 --frames 64 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --gs-cpu --compare-timing --seconds 4 --frames 64 --bank "/path/to/bank.sf2"
 ```
 
-[Swift の測定プログラム](../Benchmarks/Instrument.swift) は、SC-88Pro のパート 1 でバイパスと [64種類の挿入](MIDI.md#gs-の挿入エフェクト) を測ります。パンと送りの試験と同様に、連打の設定は Full Multi にそろえます。`gs-0000` がバイパス、残りの4桁が各タイプの16進表記です。音源を省くとテスト用の正弦波を生成します。`--compare` は全 65 条件で、発音位置と左右の波形ハッシュを 0.19.0 と照合します。各タイプとコーラス・ディレイの設定は計測前に両版に同じ GS DT1 を送ってそろえます。8鍵の和音を毎秒3回弾き、ペダルに加えて毎秒200回のベンド、ブレスコントローラーとエクスプレッションを送ります。挿入の制御元 1 は CC2 に設定します。これはモジュレーションホイールの初期ビブラート量の違いがエフェクト比較に入るのを防ぐためです。
+[Swift の測定プログラム](../Benchmarks/Instrument.swift) は、SC-88Pro のパート 1 でバイパスと [64種類の挿入](MIDI.md#gs-の挿入エフェクト) を測ります。パンと送りの試験と同様に、連打の設定は Full Multi にそろえます。`gs-0000` がバイパス、残りの4桁が各タイプの16進表記です。音源を省くとテスト用の正弦波を生成します。`--compare` は全 65 条件で、発音位置と左右の波形ハッシュを 0.20.0 と照合します。各タイプとコーラス・ディレイの設定は計測前に両版に同じ GS DT1 を送ってそろえます。8鍵の和音を毎秒3回弾き、ペダルに加えて毎秒200回のベンド、ブレスコントローラーとエクスプレッションを送ります。挿入の制御元 1 は CC2 に設定します。これはモジュレーションホイールの初期ビブラート量の違いがエフェクト比較に入るのを防ぐためです。
 
 `onset_frame` は出力の絶対値が初めて `0.000001` 以上になったフレームです。たとえば Lo-Fi は音量を粗い段階に丸めるため、弱い立ち上がりは数値が 0 のままになることがあります。音源のアタックやエフェクトの設定によっても値が変わります。デバイスの伝送時間は含みません。
 
 ### XG でエフェクト別に測る
 
 ```sh
-Scripts/benchmark.sh --xg-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --xg-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
 ```
 
-同じ時刻付き MIDI を XG モードで再生します。`--xg-cpu` の比較対象は、生成音源でも手元の SF2 でも `0.19.0` です。音源によっては、CC91 や CC93 を 0 にしても SF2 側にエフェクトへの送りが残ります。直接音の比較では SysEx でリバーブとコーラス自体をオフにします。
+同じ時刻付き MIDI を XG モードで再生します。`--xg-cpu` の比較対象は、生成音源でも手元の SF2 でも `0.20.0` です。音源によっては、CC91 や CC93 を 0 にしても SF2 側にエフェクトへの送りが残ります。直接音の比較では SysEx でリバーブとコーラス自体をオフにします。
 
 - `xg-dry` と `xg-pedal` は直接音です。ペダル付きの演奏にはホイール、ベンド、エクスプレッションも含みます。
 - `xg-pressure` はペダル演奏にチャンネルプレッシャーを加えます。XG モードでは初期状態で圧力によるビブラートがかからなくなり、0.9.0 と波形が変わります。
@@ -515,8 +512,8 @@ Scripts/benchmark.sh --xg-cpu --compare --frames 64 --seconds 8 --bank "/path/to
 ### XG のコーラスを種類ごとに測る
 
 ```sh
-Scripts/benchmark.sh --xg-motion --compare --frames 64 --seconds 4 --bank "/path/to/bank.sf2"
-Scripts/benchmark.sh --xg-motion --swiftpm --compare --frames 64 --seconds 4 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --xg-motion --compare-timing --frames 64 --seconds 4 --bank "/path/to/bank.sf2"
+Scripts/benchmark.sh --xg-motion --swiftpm --compare-timing --frames 64 --seconds 4 --bank "/path/to/bank.sf2"
 ```
 
 [Swift の演奏試験](../Benchmarks/Instrument.swift)で、リバーブを無効にし、CC93 を 64 にします。XG のコーラスに以下の 6 種類を順に設定します。タイプの LSB は 0 です。

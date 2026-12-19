@@ -42,6 +42,9 @@ private struct Snapshot {
     var reserve = VoiceReserve()
     var mu = MUSettings()
     var vlSlots = VLSlots()
+    var users: GSUserTones
+    var userKits: GSUserKits
+    var userEffects: GSUserEffects
     var insertion = GSInsertionSettings()
     var eq = EQSettings()
     var programs = XGPrograms()
@@ -54,6 +57,9 @@ private struct Snapshot {
     let filters: UnsafeMutablePointer<XGVoiceEQ>
 
     init(_ storage: Storage) throws {
+        users = try GSUserTones(storage)
+        userKits = try GSUserKits(storage)
+        userEffects = try GSUserEffects(storage)
         modules = try storage.make(2) { ModuleState() }
         streams = try storage.streams()
         channels = try storage.make(32) { Channel() }
@@ -78,7 +84,8 @@ private struct Snapshot {
 
     private var sections: UInt32 {
         SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters,
-                               reserve, returnsEdited, modules[0].midiTuning, mu, vlSlots)
+                               reserve, returnsEdited, modules[0].midiTuning, mu, vlSlots,
+                               users.edited, userKits.edited, userEffects.edited)
     }
 
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
@@ -185,6 +192,15 @@ private struct Snapshot {
                 try codec.vlNative(&system)
                 for i in 0..<16 { channels[i].vlControls.system = system }
             }
+            if mask & SnapshotCodec.gsUsers != 0 {
+                try codec.gsUsers(&users)
+            }
+            if mask & SnapshotCodec.gsUserKits != 0 {
+                try codec.gsUserKits(&userKits)
+            }
+            if mask & SnapshotCodec.gsUserEffects != 0 {
+                try codec.gsUserEffects(&userEffects)
+            }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
@@ -213,6 +229,9 @@ private struct Snapshot {
         reserve = s.voices.reserve
         mu = s.mu
         vlSlots = s.mapping.vlSlots
+        users.copy(from: s.mapping.users)
+        userKits.copy(from: s.mapping.userKits)
+        userEffects.copy(from: s.userEffects)
         for i in 0..<(dual ? 2 : 1) {
             let m = s.modules[i]
             modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
@@ -253,6 +272,8 @@ private struct Snapshot {
         // local bank, mapping rules and substitution policy.
         var s = original
         s.mapping.vlSlots = vlSlots
+        s.mapping.users = users
+        s.mapping.userKits = userKits
         for i in 0..<4 { shared[i].preset = resolve(s, &shared[i].tone).preset }
         for i in 0..<32 { local[i].preset = resolve(s, &local[i].tone).preset }
         for i in 0..<32 {
@@ -262,6 +283,7 @@ private struct Snapshot {
             ch.pointee.lastKit = resolve(s, &ch.pointee.kitTone).preset
             let choice = resolve(s, &ch.pointee.tone)
             ch.pointee.preset = choice.preset
+            ch.pointee.user = choice.user
             // Keep ignored requests visible after restoring the sounding tone.
             if ch.pointee.selection.resolution == Resolution.retained || ch.pointee.tone.source == .none { continue }
             if ch.pointee.tone.source == .midi {
@@ -289,6 +311,9 @@ private struct Snapshot {
         s.voices.reserve = reserve
         s.mu = mu
         s.mapping.vlSlots = vlSlots
+        s.mapping.users.copy(from: users)
+        s.mapping.userKits.copy(from: userKits)
+        s.userEffects.copy(from: userEffects)
         for i in 0..<2 {
             let m = modules[i]
             s.modules[i].profile = m.profile
@@ -333,7 +358,10 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       module[0].effects.returns.settings != GSReturnSettings() ||
                                         (Instrument(handle).pointee.dual && module[1].effects.returns.settings != GSReturnSettings()),
                                       module[0].midiTuning, Instrument(handle).pointee.mu,
-                                      Instrument(handle).pointee.mapping.vlSlots)
+                                      Instrument(handle).pointee.mapping.vlSlots,
+                                      Instrument(handle).pointee.mapping.users.edited,
+                                      Instrument(handle).pointee.mapping.userKits.edited,
+                                      Instrument(handle).pointee.userEffects.edited)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesBoard(Instrument(handle).pointee.channels)) {

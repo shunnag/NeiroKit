@@ -5,7 +5,7 @@
 // address the original key. Rebuild this derived value on snapshot restore.
 enum PercussionMap: UInt8 {
     case native, effects1, liteEffects1, effects2, liteEffects2, drums, xgDrums, partialStandard
-    case gsShared, gsDance, sakura
+    case gsShared, gsDance, sakura, gsUser
 
     // MU100 Sound List pp. 74, 88, 105 and PSR-E373/E473 kit lists.
     // Kit notes follow MSB 64 programs with two offsets. MU100 places

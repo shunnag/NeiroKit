@@ -11,6 +11,7 @@ struct Voice {
     // The receiving kit can differ from the SF2 preset used by this layer.
     // MIDI drum edits use the former, SF2 exclusive classes the latter.
     var drumPreset: Tone?
+    var userSet: Int8 = -1
     var percussion: Bool { drumPreset != nil }
     var age: UInt64 = 0
     var pitchKey = 0, velocity = 0
@@ -42,6 +43,7 @@ struct Voice {
     var glideStart: UInt64 = 0, glideEnd: UInt64 = 0
     var pitchSweep = XGPitchSweep()
     var drumKey = DrumKey()
+    var userEdits = SIMD8<Int8>()
     var roll = SnareRoll()
     private(set) var onsetFrame: UInt32 = 0
     var cutoff: Float = 0, q: Float = 0, filterLFO: Float = 0, filterEnv: Float = 0
@@ -238,7 +240,7 @@ struct Voice {
         if fields & ControlChanges.vibrato != 0 {
             let base = layer.pointee.gen[.vibLFOPitch]
             let depth = ch.xgPart || ch.usesGS ? base : applying(.pressure, to: base, mask, ch)
-            pitchVibrato = applying(.wheel, to: depth, mask, ch).plusProduct(Float(ch[.vibratoDepth]), 2)
+            pitchVibrato = applying(.wheel, to: depth, mask, ch).plusProduct(Float((ch.modify &+ userEdits)[.vibratoDepth]), 2)
         }
         if fields & ControlChanges.level != 0 {
             let velocity = applying(.velocity, to: layer.pointee.gen[.attenuation], mask, ch)
@@ -277,28 +279,31 @@ struct Voice {
             expression.pointee.set(ch, rate, initial || age <= UInt64(onsetFrame), &g)
         }
         tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
-        pitchVibrato = g[.vibLFOPitch].plusProduct(Float(ch[.vibratoDepth]), 2)
+        // Both inputs are in -64...63, so their sum fits in each signed
+        // lane. User edits stay with the voice across program changes.
+        let edits = ch.modify &+ userEdits
+        pitchVibrato = g[.vibLFOPitch].plusProduct(Float(edits[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
         gain *= amplitude
-        g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(ch[.brightness] + Int(drumKey.cutoff)), 100)
-        g[.filterQ] = g[.filterQ].plusProduct(Float(ch[.resonance] + Int(drumKey.resonance)), 2)
+        g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(edits[.brightness] + Int(drumKey.cutoff)), 100)
+        g[.filterQ] = g[.filterQ].plusProduct(Float(edits[.resonance] + Int(drumKey.resonance)), 2)
         if drumKey.velocityCutoff != 0 {
             // Map the MU100's signed depth to up to four octaves.
             g[.filterCutoff] += Float(Int(drumVelocity) * Int(drumKey.velocityCutoff)) * (4800 / (127 * 16))
         }
         if ch.cc[67] >= 64 { g[.filterCutoff] -= 1200 }
-        g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(ch[.vibratoRate]), 25)
+        g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(edits[.vibratoRate]), 25)
         func timeOffset(_ target: Generator, _ amount: Int, in g: inout Generators) {
             if amount > 0 && g[target] <= -32_768 { g[target] = -12_000 }
             g[target] = g[target].plusProduct(Float(amount), 120)
         }
-        timeOffset(.vibLFODelay, ch[.vibratoDelay], in: &g)
-        timeOffset(.volAttack, ch[.attackTime] + Int(drumKey.attack), in: &g)
-        timeOffset(.volDecay, ch[.decayTime] + Int(drumKey.decay), in: &g)
-        timeOffset(.volRelease, ch[.releaseTime] + Int(drumKey.release), in: &g)
-        timeOffset(.modAttack, ch[.attackTime] + Int(drumKey.attack), in: &g)
-        timeOffset(.modDecay, ch[.decayTime] + Int(drumKey.decay), in: &g)
-        timeOffset(.modRelease, ch[.releaseTime] + Int(drumKey.release), in: &g)
+        timeOffset(.vibLFODelay, edits[.vibratoDelay], in: &g)
+        timeOffset(.volAttack, edits[.attackTime] + Int(drumKey.attack), in: &g)
+        timeOffset(.volDecay, edits[.decayTime] + Int(drumKey.decay), in: &g)
+        timeOffset(.volRelease, edits[.releaseTime] + Int(drumKey.release), in: &g)
+        timeOffset(.modAttack, edits[.attackTime] + Int(drumKey.attack), in: &g)
+        timeOffset(.modDecay, edits[.decayTime] + Int(drumKey.decay), in: &g)
+        timeOffset(.modRelease, edits[.releaseTime] + Int(drumKey.release), in: &g)
 
         pitchLFO = g[.modLFOPitch]
         pitchEnv = g[.modEnvPitch]
@@ -346,6 +351,7 @@ struct Voice {
         channel = part
         note = serial
         self.key = key
+        userEdits = ch.user.modify
         let forcedKey = Int(layer.pointee.gen[.forcedKey]), forcedVelocity = Int(layer.pointee.gen[.forcedVelocity])
         pitchKey = (0...127).contains(forcedKey) ? forcedKey : (ch.drum == nil ? key : sampleKey)
         self.velocity = (0...127).contains(forcedVelocity) ? forcedVelocity : velocity
@@ -353,6 +359,7 @@ struct Voice {
             // Part velocity precedes an SF2 zone’s forced velocity.
             drumVelocity = UInt8(velocity)
             drumPreset = ch.preset
+            userSet = Int8(ch.tone.userSet ?? -1)
             drumKey = kit.pointee.settings(ch, key, sampleMode)
         }
         // A kit assignment can change while a sample is still sounding.

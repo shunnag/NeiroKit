@@ -164,7 +164,8 @@ struct VoicePool {
                  sampleKey: Int, velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
         var held: UInt64 = 0
         matching(part, source) { v in
-            if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing {
+            if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing &&
+                v.pointee.userEdits == ch.user.modify {
                 held = max(held, v.pointee.note)
             }
         }
@@ -219,6 +220,10 @@ extension Synth {
                 if key < 29 && tone.pointee.sharedXGKeys & (1 << key) != 0, let base = mapping.standardXG {
                     tone = base
                 }
+            } else if ch.tone.percussion == .gsUser {
+                guard let set = ch.tone.userSet,
+                      let target = mapping.userDrum(set, ch.tone.request.map, &sampleKey) else { return nil }
+                tone = target
             } else if ch.tone.percussion == .gsShared {
                 if tone.pointee.gsKit.needs(key), let other = mapping.sharedGS { tone = other }
             } else if ch.tone.percussion == .gsDance {
@@ -241,7 +246,7 @@ extension Synth {
             }
         } else if mapping.extendMelodicRange && ch.tone.source == .midi &&
                     ch.tone.request.map != Profile.mt32 &&
-                    ((ch.tone.request.kind == Kind.melodic && ch.tone.request.program < 120) ||
+                    ((ch.tone.request.kind == Kind.melodic && (ch.user.source?.program ?? ch.tone.request.program) < 120) ||
                      (ch.tone.request.kind == Kind.vl && tone.pointee.bank == 0)) {
             // Keep the attack, expression and Note Off on the input
             // key. Only the lookup into the preset moves to its edge.

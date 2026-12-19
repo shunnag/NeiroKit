@@ -22,6 +22,14 @@ struct Switches {
 
 enum Modify: Int {
     case vibratoRate, vibratoDepth, vibratoDelay, brightness, resonance, attackTime, decayTime, releaseTime
+
+    static func gsIndex(_ field: Int) -> Int {
+        Int(SIMD8<UInt8>(0, 1, 3, 4, 5, 6, 7, 2)[field])
+    }
+}
+
+extension SIMD8 where Scalar == Int8 {
+    subscript(_ control: Modify) -> Int { Int(self[control.rawValue]) }
 }
 
 enum Assignment: Int {
@@ -187,6 +195,7 @@ struct Channel {
     }
     var input = 0, aftertouch = 0
     var selection = NeiroSelection()
+    var user = GSUserTone()
     var tone = ToneAddress(), kitTone = ToneAddress()
     var program = 0, rhythm = 0, mapZero = 3, lastLSB = 0, kitProgram = 0
     var lastKit: Tone?, preset: Tone?

@@ -58,6 +58,7 @@ struct Choice {
     let variation: Int
     let reason: UInt8
     let percussion: PercussionMap
+    var user = GSUserTone()
 
     init(_ preset: Tone?, _ resolution: UInt8, _ variation: Int = 0, _ reason: UInt8 = 0,
          percussion: PercussionMap = .native) {
@@ -137,12 +138,16 @@ struct ToneMap {
     var useGMForMissingVL = false
     var extendMelodicRange = false
     var vlSlots = VLSlots()
+    var users: GSUserTones
+    var userKits: GSUserKits
     let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG: Tone?
     let sharedGS, electronic, tr808, asia, taiko: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
-    init(_ bank: Bank) {
+    init(_ bank: Bank, _ storage: Storage) throws {
         self.bank = bank
+        users = try GSUserTones(storage)
+        userKits = try GSUserKits(storage)
         func drum(_ program: Int) -> Tone? {
             guard let kit = bank.find(128, program), kit.pointee.gsDrumKeys != 0 else { return nil }
             return kit
@@ -444,6 +449,14 @@ struct ToneMap {
         return basic(pc, reason)
     }
 
+    // Look up a base GS object without following user pointers again.
+    func gsSource(_ source: Request) -> Choice {
+        if let rule = lookup(source, source.variation) {
+            return Choice(rule.preset, Resolution.rule, source.variation)
+        }
+        return gs(source)
+    }
+
     func resolve(_ r: Request, _ previousLSB: Int, _ voiceMap: MUSettings.VoiceMap) -> Choice {
         // Unused XG MSBs must not inherit a rule for MSB 64. A pending
         // nonzero GS variation suppresses percussion program changes.
@@ -457,7 +470,19 @@ struct ToneMap {
             return Choice(rule.preset, Resolution.rule)
         }
         if Profile.isXG(r.map) { return xg(r, previousLSB) }
-        if gsMap { return gs(r) }
+        if gsMap {
+            if let set = r.userDrumSet, userKits.mask(set) != 0 { return userKit(set, r.map) }
+            if users.edited, let i = r.userInstrument, let source = users[i].source {
+                let choice = gsSource(source)
+                var result = Choice(choice.preset,
+                                    choice.resolution == Resolution.exact ? Resolution.alias :
+                                      choice.resolution == Resolution.retained ? Resolution.silent : choice.resolution,
+                                    r.msb, choice.reason)
+                result.user = users[i]
+                return result
+            }
+            return gs(r)
+        }
         if r.kind == Kind.drum {
             let kit = r.map == Profile.mt32 ? 127 : r.program
             if let p = bank.find(128, kit) { return Choice(p, Resolution.exact) }

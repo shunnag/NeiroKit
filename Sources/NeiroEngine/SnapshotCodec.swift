@@ -36,15 +36,19 @@ struct SnapshotCodec {
     static let muSystem: UInt32 = 65536
     static let vlSources: UInt32 = 131072
     static let vlNative: UInt32 = 262144
+    static let gsUsers: UInt32 = 524288
+    static let gsUserKits: UInt32 = 1048576
+    static let gsUserEffects: UInt32 = 2097152
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
         gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning |
-        vlControls | muSystem | vlSources | vlNative
+        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
                          _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve,
                          _ returnsEdited: Bool, _ reference: UInt8, _ mu: MUSettings,
-                         _ slots: borrowing VLSlots) -> UInt32 {
+                         _ slots: borrowing VLSlots, _ usersEdited: Bool, _ kitsEdited: Bool,
+                         _ effectsEdited: Bool) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
@@ -52,6 +56,9 @@ struct SnapshotCodec {
         if returnsEdited { mask |= gsReturns }
         if reference != 128 { mask |= midiTuning }
         if mu != MUSettings() { mask |= muSystem }
+        if usersEdited { mask |= gsUsers }
+        if kitsEdited { mask |= gsUserKits }
+        if effectsEdited { mask |= gsUserEffects }
         if slots != VLSlots() { mask |= vlSources }
         if channels[0].vlControls.system != VLSystem() { mask |= vlNative }
         for i in 0..<16 where channels[i].vlControls.changed || channels[i].vlControls.zeroes != 0 {
@@ -105,6 +112,9 @@ struct SnapshotCodec {
         if mask & muSystem != 0 { n += 4 }
         if mask & vlSources != 0 { n += 128 }
         if mask & vlNative != 0 { n += VLSystem.count }
+        if mask & gsUsers != 0 { n += 256 * 11 }
+        if mask & gsUserKits != 0 { n += 24 + 256 * 12 }
+        if mask & gsUserEffects != 0 { n += 64 * 22 }
         return n
     }
 
@@ -523,6 +533,40 @@ struct SnapshotCodec {
             var value = system.data[i]
             try byte(&value)
             try require(system.set(VLSystem.start + i, Int(value)))
+        }
+    }
+
+    mutating func gsUsers(_ users: inout GSUserTones) throws {
+        for i in 0..<256 {
+            var slot = users[i]
+            try byte(&slot.map, 0, 3)
+            try byte(&slot.bank, 0, 128)
+            try byte(&slot.program, 0, 128)
+            for j in 0..<8 { try byte(&slot.modify[j], -64, 63) }
+            if input != nil { users[i] = slot }
+        }
+    }
+
+    mutating func gsUserKits(_ kits: inout GSUserKits) throws {
+        for i in 0..<24 { try byte(&kits.names[i], 32, 127) }
+        for set in 0..<2 {
+            for note in 0..<128 {
+                var drum = kits[set, note]
+                for j in 1...12 {
+                    try byte(&drum.row[j], 0, 128)
+                    try require(drum.row[j] == 128 || GSUserDrum.valid(j, Int(drum.row[j])))
+                }
+                if input != nil { kits[set, note] = drum }
+            }
+        }
+    }
+
+    mutating func gsUserEffects(_ patches: inout GSUserEffects) throws {
+        for i in 0..<64 {
+            var patch = patches[i]
+            for field in 0...0x16 where field != 2 { try byte(&patch.bytes[field], 0, 128) }
+            try require(patch.valid)
+            if input != nil { patches[i] = patch }
         }
     }
 

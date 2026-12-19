@@ -904,3 +904,79 @@ private func replaceChecksum(_ data: inout Data) {
         }
     }
 }
+
+@Test func gsUserToneSnapshotChecksEveryFieldAndRejectsAnEmptyBlock() throws {
+    let s = try makeStateSynth(.sc88Pro)
+    let clean = try s.snapshot()
+    s.send(Wire.gs([0x20, 0x1a, 127, 127]))
+    let saved = try s.snapshot()
+    let start = clean.count + 38 + 4
+    try #require(saved.count == start + 256 * 11)
+    let delay = start + 255 * 11 + 3 + 2
+    #expect(saved[delay] == 63)
+    for (offset, wrong): (Int, UInt8) in [
+        (start, 4), (start + 1, 129), (start + 2, 129), (start + 3, 64), (delay, 191), (delay, 0)
+    ] {
+        var bad = saved
+        bad[offset] = wrong
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(bad) }
+        #expect(try s.snapshot() == saved)
+    }
+    s.send(Wire.gs([0x20, 0x1a, 127, 64]))
+    #expect(try s.snapshot() == clean)
+}
+
+@Test func gsUserKitSnapshotChecksNamesKeysAndLiveWorkingCopies() throws {
+    let s = try makeStateSynth(.sc88Pro)
+    let clean = try s.snapshot()
+    s.send(Wire.gs([0x21, 0, 0] + Array("Recorded Kit".utf8)))
+    s.send(Wire.gs([0x21, 0x1a, 127, 1]))
+    s.send(Wire.gs([0x21, 0x1b, 127, 25]))
+    s.send(Wire.gs([0x21, 0x1c, 127, 69]))
+    s.send(Wire.select(0, 3, 65, channel: 9))
+    s.send(Wire.gs([0x41, 2, 127, 53]))
+    let start = clean.count + 38 + 4
+    let original = try s.snapshot()
+    try #require(original.count == start + 24 + 256 * 12)
+    let last = start + 24 + 255 * 12
+    let copy = try makeStateSynth(.xg)
+    try copy.restore(original)
+    #expect(try copy.snapshot() == original)
+    #expect(copy.noteTarget(key: 127, velocity: 90, channel: 9)?.key == 69)
+    for (offset, value): (Int, UInt8) in [
+        (start, 31), (start + 23, 128), (last, 129), (last + 6, 3), (last + 7, 2),
+        (last + 9, 0), (last + 9, 4), (last + 10, 129), (last + 11, 129)
+    ] {
+        var bad = original
+        bad[offset] = value
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(bad) }
+        #expect(try copy.snapshot() == original)
+    }
+    try copy.restore(clean)
+    #expect(try copy.snapshot() == clean)
+}
+
+@Test func gsUserEffectSnapshotValidatesSourcesAndTypedParameters() throws {
+    let s = try makeStateSynth(.sc88Pro)
+    let clean = try s.snapshot()
+    s.send(Wire.gs([0x22, 0, 63, 1, 0]))
+    s.send(Wire.gs([0x22, 9, 63, 76]))
+    let saved = try s.snapshot()
+    let start = clean.count + 38 + 4
+    try #require(saved.count == start + 64 * 22)
+    let eq = start + 63 * 22
+    for (offset, value): (Int, UInt8) in [
+        (start, 1), (eq, 128), (eq, 0x40), (eq + 1, 127), (eq + 2, 2),
+        (eq + 8, 51), (eq + 8, 77), (eq + 21, 129)
+    ] {
+        var bad = saved
+        bad[offset] = value
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(bad) }
+        #expect(try s.snapshot() == saved)
+    }
+    try s.restore(clean)
+    #expect(try s.snapshot() == clean)
+}

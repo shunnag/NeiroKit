@@ -92,7 +92,10 @@ extension Synth {
         case 13: key.attack = offset
         case 14: key.decay = offset
         case 15: key.release = offset
-        case 16: key.coarse = Int8(value - note)
+        case 16:
+            var base = note
+            if let set = kit.pointee.tone.userSet { base = mapping.userKits[set, note].playBase(note) }
+            key.coarse = Int8(value - base)
         case 0x60, 0x61:
             guard (-16...16).contains(offset) else { return }
             if id == 0x60 { key.velocityPitch = offset }
@@ -105,7 +108,8 @@ extension Synth {
         let slots = voices.slots
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].key == note && slots[i].percussion {
             let ch = channels[slots[i].channel]
-            if ch.drum == kit && ch.preset == slots[i].drumPreset {
+            if ch.drum == kit && ch.preset == slots[i].drumPreset &&
+                slots[i].userSet == Int8(ch.tone.userSet ?? -1) {
                 slots[i].drumKey = kit.pointee.settings(ch, note, slots[i].sampleMode)
                 slots[i].update(ch, rate, initial: false)
             }

@@ -52,6 +52,7 @@ struct Synth: BitwiseCopyable {
     var preferred = Profile.auto, device = 0
     var dual = false, skipping = false
     var mu = MUSettings()
+    var userEffects: GSUserEffects
     let channels: UnsafeMutablePointer<Channel>
     let receivers: UnsafeMutablePointer<UInt32>
     let modules: UnsafeMutablePointer<Module>
@@ -66,7 +67,8 @@ struct Synth: BitwiseCopyable {
 
     init(_ bank: Bank, _ rate: Double, _ polyphony: Int, storage: Storage) throws {
         self.storage = .passUnretained(storage)
-        self.mapping = ToneMap(bank)
+        self.mapping = try ToneMap(bank, storage)
+        userEffects = try GSUserEffects(storage)
         self.rate = rate
         channels = try storage.make(32) { Channel() }
         receivers = try storage.buffer(repeating: UInt32(0), count: 32).baseAddress!

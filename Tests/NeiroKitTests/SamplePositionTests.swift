@@ -76,3 +76,57 @@ private func relocated(_ original: Data, depth: Int) throws -> SoundFont {
         }
     }
 }
+
+// Three overlapping regions share one pool, but the imported piano and
+// the original piano have independent storage. Keep only the union of each.
+@Test func importingShiftedAndOverlappingRegionsKeepsEachWaveform() throws {
+    let piano = SoundFontAddress(bank: 0, program: 0)
+    let octave = SoundFontAddress(bank: 0, program: 1)
+    let notes = [piano, octave]
+    let perBank = (96 - 5) * MemoryLayout<Float>.stride
+    func region(_ start: Int, _ end: Int, _ pan: Int) -> Fixture.Zone {
+        Fixture.Zone(generators: Fixture.base + [
+            (0, start), (1, end - 100), (2, start), (3, end - 100), (17, pan), (53, 0)
+        ])
+    }
+    let ranges = [region(29, 96, 500), region(5, 80, -500), region(15, 58, 0)]
+    func hear(_ bank: SoundFont, _ p: SoundFontAddress) throws -> [Float] {
+        let s = try Synthesizer(soundFont: bank, sampleRate: 48_000, polyphony: 16)
+        try #require(s.select(bank: p.bank, program: p.program))
+        s.send([0xb0, 91, 0, 93, 0, 0x90, 58, 106, 78, 90])
+        var pcm = s.render(frames: 2053)
+        s.send([0xe0, 27, 95])
+        s.advance(frames: 47_117)
+        pcm += s.render(frames: 1025)
+        s.releaseNotes()
+        pcm += s.render(frames: 1279)
+        return pcm
+    }
+    let ordinary = try Fixture.bank(Fixture.sf2(depth: 16, cycles: 1, zones: ranges))
+    let other = Fixture.sf2(depth: 24, cycles: 3, zones: ranges)
+    let near = try Fixture.bank(other)
+    let far = try relocated(other, depth: 24)
+    let referenceA = try hear(ordinary, piano)
+    let referenceB = try hear(near, octave)
+    #expect(peak(referenceA) > 0.01 && peak(referenceB) > 0.01)
+    #expect(!referenceA.elementsEqual(referenceB))
+    for donor in [far, try far.preparing(notes)] {
+        #expect(throws: NeiroError.self) {
+            try ordinary.importing([octave], from: donor, maximumSampleBytes: perBank - 1)
+        }
+        let mixed = try ordinary.importing([octave], from: donor, maximumSampleBytes: perBank)
+        #expect(mixed.decodedSampleBytes == perBank)
+        #expect(throws: NeiroError.self) {
+            try mixed.preparing(notes, maximumSampleBytes: 2 * perBank - 1)
+        }
+        let unpacked = try mixed.preparing(notes, maximumSampleBytes: 2 * perBank)
+        let again = try unpacked.preparing([octave, piano])
+        #expect(again.preparedSampleBytes == 2 * perBank)
+        for bank in [mixed, unpacked, again] {
+            let a = try hear(bank, piano)
+            let b = try hear(bank, octave)
+            #expect(a.elementsEqual(referenceA))
+            #expect(b.elementsEqual(referenceB))
+        }
+    }
+}

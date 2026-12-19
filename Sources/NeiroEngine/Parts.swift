@@ -16,6 +16,9 @@ extension Synth {
 
     mutating func reset() {
         sensing = ActiveSensing()
+        mapping.users.reset()
+        mapping.userKits.reset()
+        userEffects.reset()
         streams[0].reset()
         streams[1].reset()
         dual = false
@@ -178,6 +181,7 @@ extension Synth {
 
         ch.preset = choice.preset
         ch.tone = address
+        ch.user = choice.user
         ch.program = program
         if kind == Kind.melodic && Profile.isXG(profile) && choice.preset != nil {
             ch.lastLSB = choice.variation
@@ -206,8 +210,10 @@ extension Synth {
             let groups = GSDrumGroups.layout(address.request.map, address.request.program)
             let prior = kit.pointee.preset == nil ? GSDrumGroups.layout(profile) :
                 GSDrumGroups.layout(previous.map, previous.program)
-            if sharedChange || groups != prior || (different && kit.pointee.preset != nil) {
+            let newSet = kit.pointee.tone.userSet != address.userSet
+            if sharedChange || groups != prior || newSet || (different && kit.pointee.preset != nil) {
                 kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg, gs: groups)
+                if let set = address.userSet { mapping.userKits.load(set, into: kit) }
                 if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
             }
             kit.pointee.preset = ch.preset
@@ -216,6 +222,7 @@ extension Synth {
                 for i in 0..<32 where i != part && channels[i].drum == kit {
                     channels[i].preset = ch.preset
                     channels[i].tone = address
+                    channels[i].user = GSUserTone()
                     channels[i].program = program
                     channels[i].selection = ch.selection
                     // The last ordinary drum kit remains the fallback
@@ -265,6 +272,7 @@ extension Synth {
                 channels[part].preset = other.preset
                 channels[part].lastKit = other.preset
                 channels[part].tone = other.tone
+                channels[part].user = GSUserTone()
                 channels[part].kitTone = other.preset != nil ? other.tone : ToneAddress()
                 channels[part].program = other.program
                 channels[part].kitProgram = other.program
@@ -281,6 +289,7 @@ extension Synth {
         let xg = Profile.isXG(profile)
         var ch = channels[part]
         ch.preset = p
+        ch.user = GSUserTone()
         ch.tone = ToneAddress(source: .direct, bank: b, program: program)
         ch.program = Int(UInt8(truncatingIfNeeded: program))
         ch.rhythm = b == 128 ? 1 : 0
