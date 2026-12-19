@@ -32,7 +32,7 @@ private func pitchAt(_ samples: [Float], _ center: Int) -> Double {
         for frame in [1100,11000,22000] {
             let x = Double(frame) / 44000
             let start = 1 + (40.0 / 96) * log10(0.5)
-            let expected = 440 * exp2(start * (1 - x) * Double(amount) / 1200)
+            let expected = 440 * exp2(max(0, start - x) * Double(amount) / 1200)
             #expect(abs(pitchAt(tail,frame) - expected) < 3)
         }
     }
@@ -78,7 +78,7 @@ private func pitchAt(_ samples: [Float], _ center: Int) -> Double {
     let b = filtered.render(frames: 11000)
     let start = 1 + (40.0 / 96) * log10(0.5)
     for i in [1100, 4400, 8800] {
-        verify(a, b, frame: i, envelope: start * (1 - Double(i) / 44000))
+        verify(a, b, frame: i, envelope: max(0, start - Double(i) / 44000))
     }
 }
 
@@ -119,6 +119,49 @@ private func pitchAt(_ samples: [Float], _ center: Int) -> Double {
             play([0xb0, 1, 0, 0xd0, 0], 405)
             play([0xb0, 64, 0], rate / 20)
             #expect(cached.activeVoices == 0)
+        }
+    }
+}
+
+// A one-second modulation release describes the slope from 100% to 0%.
+// The volume release remains independent and keeps the oscillator audible.
+@Test func sf2ModulationReleaseUsesFullScaleTimeAtPartialSustain() throws {
+    for sustain in [250, 500, 750] {
+        let g: [Fixture.Generator] = [
+            (7, 1200), (25, -32768), (26, -32768), (27, -32768), (28, -32768),
+            (29, sustain), (30, 0), (33, -32768), (34, -32768), (38, 1200), (54, 1), (53, 0)
+        ]
+        let sf = Fixture.sf2(zones: [.init(generators: g)])
+        let held = 1 - Double(sustain) / 1000
+        for rate in [44_000, 96_000] {
+            let bank = try Fixture.bank(sf)
+            func begin() throws -> Synthesizer {
+                let s = try Synthesizer(soundFont: bank, sampleRate: rate)
+                s.send([0xb0, 91, 0, 93, 0, 0x90, 69, 127])
+                _ = s.render(frames: 513)
+                s.send([0x80, 69, 0])
+                return s
+            }
+            let whole = try begin()
+            let split = try begin()
+            let count = rate * 9 / 10
+            let audio = whole.render(frames: count)
+            var pieces = [Float]()
+            var frames = 0
+            while frames < count {
+                let n = min(count - frames, [1, 7, 16, 63, 128, 257][frames % 6])
+                pieces += split.render(frames: n)
+                frames += n
+            }
+            #expect(audio.elementsEqual(pieces))
+            for dt in [0.10, held / 2, held + 0.07] {
+                let frame = Int((dt * Double(rate)).rounded())
+                let radius = rate / 50
+                let window = Array(audio[(frame - radius) * 2..<(frame + radius) * 2])
+                let expected = 440 * exp2(max(held - dt, 0))
+                #expect(abs(frequency(window, rate: rate) - expected) < 2.5)
+                #expect(peak(window) > 0)
+            }
         }
     }
 }

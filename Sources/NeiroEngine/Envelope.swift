@@ -108,15 +108,40 @@ struct Envelope {
         }
         delta = 0
         multiplier = 1
-        if isVolume { multiplier = powf(10, -5 / Float(remaining)) }
-        else { delta = -level / Float(remaining) }
+        if isVolume {
+            multiplier = powf(10, -5 / Float(remaining))
+        } else {
+            // SF2 generator 30 sets the time for a *full* modulation
+            // excursion. At half height the same slope reaches zero
+            // in half the time. Preserve the fractional final frame.
+            level = min(level, 1)
+            let duration = Double(level) * Double(remaining)
+            delta = -1 / Float(remaining)
+            remaining = Int(duration.rounded(.up))
+            target = Float(duration - Double(remaining))
+        }
+    }
+
+    // Evaluate from the frame count instead of accumulating a Float
+    // slope over a potentially multi-million-frame tail. During release,
+    // target is the fractional correction to the remaining frame count.
+    @inline(__always)
+    func releaseLevel(_ frames: Int) -> Float {
+        frames > 0 ? (Float(frames) + target) * -delta : 0
+    }
+
+    @inline(__always)
+    mutating func commitModulation(_ n: Int, _ accumulated: Float) {
+        remaining -= n
+        level = stage == .release ? releaseLevel(remaining) : accumulated
     }
 
     // The caller stops at the next stage boundary. Keep next()'s rounding.
     @inline(__always)
     mutating func move(_ n: Int) {
-        if remaining == 0 { return }
+        if remaining == 0 || n == 0 { return }
         remaining -= n
+        if stage == .release && !isVolume { level = releaseLevel(remaining); return }
         if delta == 0 && multiplier == 1 { return }
         for _ in 0..<n { level = delta.plusProduct(level, multiplier) }
     }
@@ -126,8 +151,8 @@ struct Envelope {
         while remaining == 0 && stage != .sustain && stage != .done { advance() }
         let output = level
         if remaining > 0 {
-            level = delta.plusProduct(level, multiplier)
             remaining -= 1
+            level = stage == .release && !isVolume ? releaseLevel(remaining) : delta.plusProduct(level, multiplier)
         }
         return output
     }

@@ -33,10 +33,10 @@ enum MovingPairChecks {
                 let base = k + (k & 256 == 0 ? 0 : lane * 289)
                 let layer = layers + lane
                 var r = tone.pointee.regions[0]
-                r.begin = depth == 0 ? (base & 4 == 0 ? 16 : 0x7fff_0000) : lane * 2048
-                r.end = r.begin + 2048
-                r.loopBegin = r.begin + 16
-                r.loopEnd = r.begin + 1920
+                r.poolOffset = depth == 0 ? (base & 4 == 0 ? 16 : 0x7fff_0000) : lane * 2048
+                r.length = 2048
+                r.loopBegin = 16
+                r.loopEnd = 1920
                 r.pcm = depth == 0 ? UnsafePointer(pcm + lane * 2048) : nil
                 r.gen[.modes] = 1
                 r.gen[.filterQ] = base & 128 == 0 ? 0 : Float(5 + base % 891)
@@ -61,7 +61,7 @@ enum MovingPairChecks {
                         velocity: 115, serial: UInt64(lane + 1), rate: rate)
                 let stagger = k % 11 == 1 ? lane : 0
                 for _ in 0..<(53 + k % 117 + stagger) { _ = x.tick(bank, rate) }
-                x.position = Double(r.begin + 75) + Double((k + 211 * lane) % 1024) / 1024
+                x.position = Double(75) + Double((k + 211 * lane) % 1024) / 1024
                 if k & 1024 != 0 { x.off(Channel().xgPitch, rate) }
                 if lane == 1 {
                     switch k % 13 {

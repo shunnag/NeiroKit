@@ -12,10 +12,10 @@ enum FilterEnvelopeChecks {
         for rate: Double in [8_000, 44_100, 48_000, 96_000, 384_000] {
             for variant in 0..<128 {
                 var r = tone.pointee.regions[0]
-                r.begin = variant & 1 == 0 ? 0 : 0x7fff0000
-                r.end = r.begin + 1024
-                r.loopBegin = r.begin + 12
-                r.loopEnd = r.begin + (variant & 2 == 0 ? 900 : 153)
+                r.poolOffset = variant & 1 == 0 ? 0 : 0x7fff0000
+                r.length = 1024
+                r.loopBegin = 12
+                r.loopEnd = (variant & 2 == 0 ? 900 : 153)
                 r.pcm = UnsafePointer(pcm)
                 r.gen[.modes] = 1
                 r.gen[.filterCutoff] = variant & 4 == 0 ? 8_400 : 13_500

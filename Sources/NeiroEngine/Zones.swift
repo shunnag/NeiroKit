@@ -146,13 +146,13 @@ private extension Region {
             let sample = header.u32(offset) + Int(gen[fine]) + Int(gen[coarse]) * 32_768
             return min(points, max(0, sample))
         }
-        begin = address(20, .startOffset, .startCoarse)
-        end = address(24, .endOffset, .endCoarse)
-        loopBegin = address(28, .loopStartOffset, .loopStartCoarse)
-        loopEnd = address(32, .loopEndOffset, .loopEndCoarse)
+        poolOffset = address(20, .startOffset, .startCoarse)
+        length = address(24, .endOffset, .endCoarse) - poolOffset
+        loopBegin = address(28, .loopStartOffset, .loopStartCoarse) - poolOffset
+        loopEnd = address(32, .loopEndOffset, .loopEndCoarse) - poolOffset
         sampleRate = header.u32(36)
-        guard end > begin, (1...768_000).contains(sampleRate) else { return nil }
-        if loopBegin < begin || loopEnd > end || loopBegin >= loopEnd { gen[.modes] = 0 }
+        guard length > 0, (1...768_000).contains(sampleRate) else { return nil }
+        if loopBegin < 0 || loopEnd > length || loopBegin >= loopEnd { gen[.modes] = 0 }
         if !(0...127).contains(gen[.rootKey]) {
             gen[.rootKey] = header.bytes[40] <= 127 ? Float(header.bytes[40]) : 60
         }

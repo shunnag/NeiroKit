@@ -101,7 +101,9 @@ extension Modulator {
 
 struct Region {
     var lowKey = 0, highKey = 127, lowVelocity = 0, highVelocity = 127
-    var begin = 0, end = 0, loopBegin = 0, loopEnd = 0, sampleRate = 0
+    // Advance the fractional cursor from zero in every region. Only
+    // accesses to the mapped sample pool need the physical offset.
+    var poolOffset = 0, length = 0, loopBegin = 0, loopEnd = 0, sampleRate = 0
     var correction = 0
     var gen = Generators()
     var defaultMask: UInt16 = 0
@@ -117,8 +119,7 @@ struct Region {
         fullUpdateFor = routes.reduce(0) { $0 | $1.affectedControls }
     }
 
-    // The PCM pointer addresses the first sample. Keep the original SF2
-    // indices to preserve fractional pitch rounding after preparation.
+    // A prepared buffer starts at the region's first sample.
     var pcm: UnsafePointer<Float>?
 }
 
@@ -260,9 +261,10 @@ struct Bank {
 
     @inline(__always)
     func sample(_ region: borrowing Region, _ index: Int) -> Float {
-        if let pcm = region.pcm { return pcm[index - region.begin] }
-        let hi = high!.loadUnaligned(fromByteOffset: index * 2, as: Int16.self)
-        return Float(Int32(hi) * 256 + Int32(low?[index] ?? 0)) * (1 / 8_388_608)
+        if let pcm = region.pcm { return pcm[index] }
+        let offset = region.poolOffset + index
+        let hi = high!.loadUnaligned(fromByteOffset: offset * 2, as: Int16.self)
+        return Float(Int32(hi) * 256 + Int32(low?[offset] ?? 0)) * (1 / 8_388_608)
     }
 }
 

@@ -41,9 +41,9 @@ to one or more XG and SC-55 parts.
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.19.0, including effects.
---compare-timing checks the workload and available onset frames against 0.19.0
-and counts changed PCM hashes. Changes in SF2 response can also move an
+--compare requires identical PCM with the local Git tag 0.20.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.20.0
+and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
@@ -138,7 +138,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.19.0
+    tag=0.20.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -201,9 +201,14 @@ compare_versions() {
         sed -E 's/(,|combined PCM hash )[0-9a-f]{16}$/\1-/' "$file" > "$file.events"
     done
     diff -u "$a.events" "$b.events" || return 1
-    awk 'NR==FNR {before[FNR]=$0;next} before[FNR]!=$0 {changed++}
+    awk 'NR==FNR {before[FNR]=$0;next} before[FNR]!=$0 {
+             sub(/[0-9a-f]+$/, "", $0)
+             sub(/[, ]$/, "", $0)
+             print "# Changed PCM: " group "," $0
+             changed++
+         }
          END {printf "# Matched workloads, %d PCM hashes differ (%s vs %s)\n", changed, a, b}' \
-        a="$1" b="$2" "$a" "$b"
+        group="${3:-$2}" a="$1" b="$2" "$a" "$b"
 }
 run_swift() {
     local name=$1 benchmark=$2 workload=$3 flag
@@ -238,7 +243,7 @@ run_swift() {
 swift_case() {
     if [[ $compare == yes ]]; then run_swift "v$tag" "$@" "${baseline[@]}"; fi
     run_swift current "$@" "${current[@]}"
-    if [[ $compare == yes ]]; then compare_versions "v$tag" current; fi
+    if [[ $compare == yes ]]; then compare_versions "v$tag" current "$1"; fi
 }
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
 if [[ $live == yes || $gs == yes || $suite == yes ]]; then swift_case Instrument "$seconds"; fi

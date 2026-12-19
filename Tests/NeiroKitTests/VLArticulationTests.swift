@@ -385,3 +385,31 @@ private let touchSettings: [UInt8] = [
     }
     #expect(live.overruns == 0)
 }
+
+// With only a volume LFO in the SF2 layer, the VL transition can still
+// change the pitch and filter. The stereo gain cannot replace those ticks.
+@Test func volumeLFOAllowsTheVLTouchTransitionToFinish() throws {
+    func play(_ depth: Int, prepared: Bool) throws -> [Float] {
+        let generators: [Fixture.Generator] = [(13, depth), (21, -32768), (22, -1238), (48, 90), (53, 0)]
+        let data = Fixture.sf2(patches: [Fixture.piano, Fixture.drum, Wire.patch(0, 73, "Flute")],
+                               zones: [.init(generators: Fixture.base + generators)])
+        let raw = try Fixture.bank(data)
+        let bank = prepared ? try raw.preparing([.init(bank: 0, program: 73)]) : raw
+        let s = try vlPlayer(bank)
+        s.send(touchSettings + native(19, 64) + flute + edits(2, address: 5) + a4)
+        var pcm = s.render(frames: 4096)
+        s.advance(frames: 10_137)
+        pcm += s.render(frames: 4096)
+        return pcm
+    }
+    let control = try play(0, prepared: false)
+    let first = frequency(Array(control.prefix(8192)))
+    let last = frequency(Array(control.suffix(8192)))
+    #expect(first > last + 20)
+    for prepared in [false, true] {
+        let moving = try play(60, prepared: prepared)
+        #expect(!moving.elementsEqual(control))
+        #expect(abs(frequency(Array(moving.prefix(8192))) - first) < 1)
+        #expect(abs(frequency(Array(moving.suffix(8192))) - last) < 1)
+    }
+}

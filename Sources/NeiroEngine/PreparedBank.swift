@@ -4,11 +4,11 @@ import NeiroCore
 
 private extension Bank {
     func decode(_ region: borrowing Region, from start: Int, to output: UnsafeMutablePointer<Float>) {
-        let count = region.end - start
+        let count = region.length - start
         if let pcm = region.pcm {
-            output.initialize(from: pcm + (start - region.begin), count: count)
+            output.initialize(from: pcm + start, count: count)
         } else {
-            decode(start: start, count: count, into: output)
+            decode(start: region.poolOffset + start, count: count, into: output)
         }
     }
 }
@@ -29,9 +29,9 @@ private struct SampleSpan {
             let index = UInt(bitPattern: samples) / UInt(MemoryLayout<Float>.stride)
             start = index | (1 << (UInt.bitWidth - 1))
         } else {
-            start = UInt(r.begin)
+            start = UInt(r.poolOffset)
         }
-        end = start + UInt(r.end - r.begin)
+        end = start + UInt(r.length)
     }
 }
 
@@ -101,7 +101,7 @@ private extension Storage {
             let shared = Int(end - span.start)
             let offset = filled - shared
             if end < span.end {
-                source.decode(r.pointee, from: r.pointee.begin + shared, to: samples + filled)
+                source.decode(r.pointee, from: shared, to: samples + filled)
                 filled += Int(span.end - end)
                 end = span.end
             }

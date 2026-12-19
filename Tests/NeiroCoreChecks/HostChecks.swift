@@ -131,6 +131,7 @@ enum HostChecks {
         print("Allocation failures, reference level and non-finite mixer contributions passed")
         InterpolationChecks.run()
         VoiceChecks.run()
+        ReleaseChecks.run()
         #if arch(arm64)
         PairChecks.run()
         #endif

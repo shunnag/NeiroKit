@@ -49,7 +49,7 @@ private func level(_ synth: Synthesizer) -> Double {
     start(synth, velocity: 64)
     #expect(abs(full - level(synth) - drop) < 0.01)
 
-    // CC16 adds 100 true centibels. The preset can compensate for the
+    // CC16 adds up to 100 × 127/128 centibels. The preset covers the
     // first 5 dB of that loss, but cannot raise the unmodulated level.
     let mod = [[0x0090, 48, 100, 0, 0]]
     let offset = try Fixture.synth(attenuationBank(instrument: 0, preset: -125, modulators: mod))
@@ -57,7 +57,8 @@ private func level(_ synth: Synthesizer) -> Double {
     let zero = level(offset)
     #expect(abs(zero - full - 4) < 0.001)
     offset.send([0xb0, 16, 127])
-    #expect(abs(zero - level(offset) - 5) < 0.001)
+    let residual = 10.0 * 127 / 128 - 5
+    #expect(abs(zero - level(offset) - residual) < 0.001)
     offset.send([0xb0, 16, 0])
     #expect(abs(zero - level(offset)) < 0.001)
 }
@@ -77,5 +78,50 @@ private func level(_ synth: Synthesizer) -> Double {
         samples.withUnsafeMutableBufferPointer { live.render(into: $0, at: 0) }
         #expect(samples == ref.render(frames: 64))
         #expect((peak(samples) > 0) == (volume > 0))
+    }
+}
+
+// The preset adds an offset to the instrument. SF2 generator 37 uses
+// centibels of loss from the peak, with a lower bound of zero after addition.
+@Test func presetSustainOffsetsCannotAmplifyOrEraseStoredAttenuation() throws {
+    func held(_ amount: Int, _ offset: Int, attenuation: Int = 0) throws -> [Float] {
+        let patch = Fixture.Patch(name: "Sustain", bank: 0, program: 0, zones: [
+            .init(generators: [(37, offset), (48, attenuation), (41, 0)])
+        ])
+        let zone = Fixture.Zone(generators: Fixture.base + [(36, -7200), (37, amount), (53, 0)])
+        let bank = try Fixture.bank(Fixture.sf2(patches: [patch], zones: [zone]))
+        let address = SoundFontAddress(bank: 0, program: 0)
+        let file = try Synthesizer(soundFont: bank, sampleRate: 48_000)
+        let live = try LiveInstrument(prepared: bank.preparing([address]), sampleRate: 48_000, fixedPreset: address)
+        start(file)
+        for (cc, value): (UInt8, UInt8) in [(7, 127), (11, 127), (91, 0), (93, 0)] {
+            #expect(live.send(0xb0, cc, value))
+        }
+        #expect(live.send(0x90, 69, 127))
+        var samples = [Float]()
+        for frames in [1, 47, 128, 192, 1024, 1680] {
+            var buffer = [Float](repeating: .nan, count: frames * 2)
+            buffer.withUnsafeMutableBufferPointer { live.render(into: $0, at: 0) }
+            #expect(buffer == file.render(frames: frames))
+            samples += buffer
+        }
+        let finite = samples.allSatisfy(\.isFinite)
+        #expect(finite)
+        return samples
+    }
+
+    let reference = try held(0, 0)
+    let full = peak(Array(reference.suffix(2048)))
+    try #require(full > 0)
+    for offset in [-100, -110, -200, -1000] {
+        let result = try held(100, offset)
+        #expect(result == reference)
+    }
+    for (amount, offset, attenuation, drop) in [
+        (100, 100, 0, 20.0), (100, -50, 0, 5.0), (100, -1000, 260, 10.4)
+    ] {
+        let sound = try held(amount, offset, attenuation: attenuation)
+        let actual = 20 * log10(Double(full) / Double(peak(Array(sound.suffix(2048)))))
+        #expect(abs(actual - drop) < 0.001)
     }
 }

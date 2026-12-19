@@ -30,7 +30,13 @@ jobs:
       - run: swift build -c release
       - run: Scripts/test-core.sh
       - run: swift run --package-path Benchmarks/Response -c release response --self-test
-      - run: Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
+      - name: Check onset, workload and the exact set of changed PCM cases
+        shell: bash
+        run: |
+          Scripts/benchmark.sh --suite --compare-timing --all-presets --seconds 1 --notes 32 |
+            tee "$RUNNER_TEMP/benchmark.log"
+          sed -n 's/^# Changed PCM: //p' "$RUNNER_TEMP/benchmark.log" |
+            diff -u Benchmarks/ChangedPCM.txt -
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
 

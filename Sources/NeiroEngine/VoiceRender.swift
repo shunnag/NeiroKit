@@ -12,11 +12,11 @@ private struct Filtered: SampleProcessor {
     var filter: Filter
     var amplitude: SIMD2<Float>
     let multiplier, delta: SIMD2<Float>
-    let gain, modGain: Float
+    let gain, modGain, ceiling: Float
 
     @inline(__always)
     mutating func process(_ x: Float) -> Float {
-        let output = filter.processActive(x) * gain * amplitude.x * modGain
+        let output = filter.processActive(x) * gain * fminf(amplitude.x, ceiling) * modGain
         #if arch(arm64)
         amplitude = delta.addingProduct(amplitude, multiplier)
         #else
@@ -50,10 +50,11 @@ extension Voice {
             let length = Double(layer.pointee.loopEnd - layer.pointee.loopBegin)
             position = begin + fmod(position - begin, length)
         }
-        if position >= Double(layer.pointee.end) { region = nil; return 0 }
+        if position >= Double(layer.pointee.length) { region = nil; return 0 }
         guard let bank else { position += stride; return 0 }
         let sample = resampler.sample(bank, layer, position, loop, wrapped)
         position += stride
+        amplitude = fminf(amplitude, lfoCeiling)
         if fadeFrame < fadeLength {
             amplitude *= Float(fadeFrame) / Float(fadeLength)
             fadeFrame += 1
@@ -68,7 +69,7 @@ extension Voice {
         var steps = SIMD4<Double>()
         let vibratoOnly = (dirtied || !steady) && frames >= 17 && frames <= 64 && region != nil &&
             pitchVibrato != 0 && pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
-            filterLFO == 0 && volumeLFO == 0 && !gsWave.active &&
+            filterLFO == 0 && !hasVolumeLFO && !gsWave.active &&
             age >= glideEnd && pitchSweep.end == 0 && fadeFrame == fadeLength && expression == nil
         if vibratoOnly {
             // Keep the normal pitch evaluation order. Rounding the route
@@ -110,7 +111,8 @@ extension Voice {
                 let gain = gain, modGain = modGain
                 var filtered = Filtered(filter: filter, amplitude: SIMD2(amp, modulation.level),
                                         multiplier: SIMD2(multiplier, modulation.multiplier),
-                                        delta: SIMD2(delta, modulation.delta), gain: gain, modGain: modGain)
+                                        delta: SIMD2(delta, modulation.delta), gain: gain, modGain: modGain,
+                                        ceiling: lfoCeiling)
                 var unfiltered = Unfiltered()
                 // A steady voice can cross the next control tick but not an
                 // envelope boundary. Otherwise stop at the first of the two.
@@ -159,18 +161,18 @@ extension Voice {
                     count = length
                     if !filter.bypass {
                         if modulation.remaining != 0 {
-                            modulation.level = filtered.amplitude.y
-                            modulation.remaining -= count
+                            modulation.commitModulation(count, filtered.amplitude.y)
                         }
                         filter = filtered.filter
                         volume.level = filtered.amplitude.x
                     } else {
                         modulation.move(count)
                         if volume.remaining == 0 || (multiplier == 1 && delta == 0) {
-                            for i in n..<(n + count) { samples[i] = samples[i] * gain * amp * modGain }
+                            let height = fminf(amp, lfoCeiling)
+                            for i in n..<(n + count) { samples[i] = samples[i] * gain * height * modGain }
                         } else {
                             for i in n..<(n + count) {
-                                samples[i] = samples[i] * gain * amp * modGain
+                                samples[i] = samples[i] * gain * fminf(amp, lfoCeiling) * modGain
                                 amp = delta.plusProduct(amp, multiplier)
                             }
                             volume.level = amp
@@ -200,7 +202,7 @@ extension Voice {
             var n = dirtied || age & 15 == 0 ? 0 : min(frames, 16 - Int(age & 15))
             n = modulation.limit(volume.limit(n))
             if n != 0 && volume.stage != .delay {
-                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.end)
+                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.length)
                 var moved = 0
                 while moved < n && position < end {
                     position += stride
