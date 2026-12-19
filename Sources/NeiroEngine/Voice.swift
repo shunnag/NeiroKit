@@ -54,6 +54,11 @@ struct Voice {
     var gsWave = GSWave()
     var controlLevel: Float = 1
 
+    init(resampler: Resampler, attenuation: UnsafePointer<Float>) {
+        self.resampler = resampler
+        self.attenuation = attenuation
+    }
+
     // SF2 2.04 generator 26. A modulation attack is convex in
     // cents/centibels. Interpolate the complement of the precomputed
     // attenuation curve. The amplitude envelope stays linear in gain.
