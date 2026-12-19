@@ -115,6 +115,10 @@ private struct Performance {
         func parameter(_ body: [UInt8]) { send([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]) }
 
         if let program = insertion {
+            // Repeat strikes on part 1 in Full Multi on both versions.
+            // A long release may otherwise be cut by Limited Multi
+            // before the mixer or effect performs the same work.
+            dt1([0x40, 0x11, 0x14, 2])
             // Pin the system returns before comparing insertions.
             dt1([0x40, 1, 0x3b, 8])
             dt1([0x40, 1, 0x3c, 80])
