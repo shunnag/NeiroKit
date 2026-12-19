@@ -21,6 +21,8 @@ struct Voice {
     // A full control tick has established the pitch, gain and filter.
     // Any change to their sources invalidates this via dirtied.
     private(set) var filterEnvelopeOnly = false
+    private var tremoloOnly = false
+    private(set) var hasVolumeLFO = false
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
     var vl = false
@@ -31,6 +33,10 @@ struct Voice {
     var left: Float = 0, right: Float = 0, gain: Float = 0, modGain: Float = 1
     var reverbSend: Float = 0, chorusSend: Float = 0, delaySend: Float = 0, dry: Float = 1
     var randomPosition: Float = 0
+    private var soundFontGain: Float = 1
+    private var extraVolumeLFO: Float = 0
+    private(set) var lfoCeiling: Float = .greatestFiniteMagnitude
+
     var glideCents = 0.0
     var glideFrames: UInt64 = 0
     var pitchSweep = XGPitchSweep()
@@ -181,6 +187,7 @@ struct Voice {
     private mutating func setLevel(_ ch: Channel, _ raw: Float) {
         let amount = ch.cc[67] >= 64 ? raw + 30 : raw
         gain = powf(10, -amount.clamped(0, 1440) / 200)
+        soundFontGain = gain
         gain *= Float(drumKey.level) / 127
         if ch.cc[7] == 0 || ch.cc[11] == 0 { gain = 0 }
     }
@@ -246,6 +253,7 @@ struct Voice {
         }
         dirtied = true
         var g = generators(layer, ch)
+        let bankDepth = g[.modLFOVolume]
         let gs = ch.gsControls.changed ? ch.gsControls.apply(ch, key, &g) : GSModulation()
         gsWave = gs.wave
         let amplitude = ch.xgControls.changed ? ch.xgControls.apply(ch, key, percussion, &g) : gs.gain
@@ -275,7 +283,9 @@ struct Voice {
 
         pitchLFO = g[.modLFOPitch]
         pitchEnv = g[.modEnvPitch]
-        volumeLFO = g[.modLFOVolume]
+        volumeLFO = bankDepth.clamped(-960, 960)
+        extraVolumeLFO = g[.modLFOVolume] - bankDepth
+        hasVolumeLFO = volumeLFO != 0 || extraVolumeLFO != 0
         filterEnv = g[.modEnvFilter]
         if vl && ch.vl.depth != 64 {
             // Let a positive envelope open up to the preset cutoff even
@@ -367,8 +377,18 @@ struct Voice {
             }
             return
         }
+        // A level-only control tick needs the same oscillator phase
+        // as a full update. Pitch and filter settings stay unchanged.
+        if tremoloOnly && !dirtied {
+            controlMod = lfo.value(age)
+            if audible {
+                if fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
+                else { applyTremolo() }
+            }
+            return
+        }
         let env = modulationValue(level)
-        let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0 || gsWave.level2 != 0
+        let usesLFO = pitchLFO != 0 || filterLFO != 0 || hasVolumeLFO || gsWave.level2 != 0
         let mod = usesLFO ? lfo.value(age) : 0
         let vib = pitchVibrato != 0 || gsWave.active ? vibrato.value(age) : 0
         var pitch = cents + Double(pitchVibrato * vib)
@@ -390,6 +410,9 @@ struct Voice {
         let fixedControls = !usesLFO && pitchVibrato == 0 && !gsWave.active &&
             age >= glideFrames && age >= pitchSweep.end
         steady = fixedControls && fixedEnvelope
+        tremoloOnly = hasVolumeLFO && pitchLFO == 0 && filterLFO == 0 &&
+            pitchVibrato == 0 && pitchEnv == 0 && filterEnv == 0 && !gsWave.active &&
+            age >= glideFrames && age >= pitchSweep.end
         filterEnvelopeOnly = fixedControls && pitchEnv == 0 && filterEnv != 0
         if audible { prepareOutput(rate) }
         dirtied = false
@@ -397,8 +420,27 @@ struct Voice {
 
     mutating func prepareOutput(_ rate: Double) {
         resampler.setStride(stride)
-        modGain = volumeLFO != 0 ? powf(10, (controlMod * volumeLFO).clamped(-960, 120) / 200) : 1
-        modGain *= controlLevel
+        applyTremolo()
         filter.configure(rate, controlCutoff, q)
+    }
+
+    @inline(__always)
+    private mutating func applyTremolo() {
+        lfoCeiling = .greatestFiniteMagnitude
+        modGain = controlLevel
+        // The SF2 amplifier can recover attenuation from the source and
+        // envelope, but cannot amplify past its unattenuated level. Cap
+        // only the audible copy so the envelope keeps its original slope.
+        if volumeLFO != 0 {
+            let factor = powf(10, (controlMod * volumeLFO) / 200)
+            let full = soundFontGain * factor
+            if full > 1 { lfoCeiling = 1 / full }
+            modGain *= factor
+        }
+        // An XG AMOD assignment is a separate part control. Enabling it
+        // must not change the amount of headroom inside the SoundFont.
+        if extraVolumeLFO != 0 {
+            modGain *= powf(10, (controlMod * extraVolumeLFO).clamped(-960, 120) / 200)
+        }
     }
 }

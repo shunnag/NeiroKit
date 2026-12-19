@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**SoundFont tremolo.** [Generator 13](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=32) sets a depth in centibels. Following the Sound Blaster behavior in [test 5](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-5-modulation-lfo), a 6 dB tremolo can recover up to 6 dB of attenuation. At full level only the downward excursion remains. This limit applies separately to each SF2 layer. A mix can still exceed full scale. The [tests](../Tests/NeiroKitTests/VolumeLFOTests.swift) exercise attack, expression edits, seek fades and the separate XG AMOD control.
+
 **SF2 sample placement.** Each layer now advances from its own first sample. This prevents a large file offset from reducing the precision of the playback cursor during sustained notes. Moving identical samples within the file preserves the waveform. Hashes from earlier versions can change. The [placement test](../Tests/NeiroKitTests/SamplePositionTests.swift) compares mapped and prepared samples at both bit depths.
 
 **SF2 modulation release.** [Generator 30](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=33) sets the time to go from full modulation to zero. A one-second setting at half depth returns pitch and cutoff to their base values in half a second. Earlier versions took the full second. This can change note tails and mix peaks. The volume envelope and onset frame stay the same. The [tests](../Tests/NeiroKitTests/ModulationEnvelopeTests.swift) use a generated bank.
