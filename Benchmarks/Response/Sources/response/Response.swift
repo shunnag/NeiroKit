@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Local measurement of tests 14 and 22 in S. Christian Collins' v3.1 sequence.
+// Local measurement of tests 14, 17, 18 and 22 in S. Christian Collins' v3.1 sequence.
 // No input files, recordings or renderer outputs are bundled with the tool.
 import Accelerate
 import AVFAudio
@@ -174,6 +174,70 @@ private struct Response {
     }
 }
 
+// The fixed v3.1 pattern strikes the same sound four times. A changes
+// the instrument send, B changes the MIDI controller and C changes both.
+// Measure the tail while the key is still down. The sample has already
+// ended, so the player's Note Off behavior does not enter either window.
+private struct EffectResponse {
+    private static let startsMS = [171_500, 181_000, 190_500, 201_000, 210_500, 220_000]
+    private static let names = ["stereo", "side", "at955ms", "at1275ms"]
+    private var levels = [SIMD4<Double>]()
+
+    private static func power(_ samples: [Stereo]) throws -> Stereo {
+        var stereo = 0.0, side = 0.0
+        for x in samples {
+            stereo += (x.x * x.x + x.y * x.y) * 0.5
+            let diff = (x.x - x.y) * 0.5
+            side += diff * diff
+        }
+        let mean = Stereo(stereo, side) / Double(samples.count)
+        guard mean.x.isFinite && mean.y.isFinite else { throw Failure("Non-finite effect window") }
+        return mean
+    }
+
+    init(read: Window) throws {
+        for group in Self.startsMS {
+            var dry = 0.0
+            for step in 0..<4 {
+                let start = group + 2_000 * step
+                func measure(_ ms: Int, _ end: Int) throws -> Stereo {
+                    try Self.power(read((start + ms) * 48, (end - ms) * 48))
+                }
+                let early = try measure(45, 590)
+                let a = try measure(870, 1040), b = try measure(1150, 1400)
+                if step == 0 {
+                    guard early.x > 0 else { throw Failure("Silent effect reference") }
+                    dry = early.x
+                }
+                // Normalize each group to its own zero-send strike. Clip
+                // the display floor only, including exact digital silence.
+                func relative(_ energy: Double) -> Double {
+                    10 * log10(max(1e-14, energy / dry))
+                }
+                levels.append(SIMD4(relative(early.x), relative(early.y), relative(a.x), relative(b.x)))
+            }
+        }
+    }
+
+    func check() throws {
+        let side = 10 * log10(0.1) // Left is twice right in the test tone.
+        guard levels.count == 24, levels.allSatisfy({
+            abs($0.x) < 1e-7 && abs($0.y - side) < 1e-7 && abs($0.z) < 1e-7 && abs($0.w) < 1e-7
+        }) else { throw Failure("Effect windows or side normalization failed") }
+    }
+
+    func compare(with reference: EffectResponse) {
+        print("test,series,step,metric,neiro_db,reference_db,delta_db")
+        for (i, local) in levels.enumerated() {
+            let test = i < 12 ? 17 : 18, series = ["A", "B", "C"][(i / 4) % 3]
+            for (k, metric) in Self.names.enumerated() {
+                let other = reference.levels[i][k]
+                print("\(test),\(series),\(i % 4),\(metric),\(local[k]),\(other),\(local[k] - other)")
+            }
+        }
+    }
+}
+
 private func log(_ value: String) {
     FileHandle.standardError.write(Data((value + "\n").utf8))
 }
@@ -200,14 +264,17 @@ private func validate(_ url: URL, _ digest: String) throws {
               a.cutoff.joined().allSatisfy({ abs($0 - 1) < 1e-7 }),
               a.pan.joined().allSatisfy({ abs($0[0] - 1) < 1e-7 && abs($0[1] - 0.5) < 1e-7 }),
               a.mismatch(4) < 1e-7 else { throw Failure("Tone check failed") }
+        try EffectResponse(read: samples).check()
         log("Checked 1 kHz centroid, half-amplitude right channel and normalization.")
     }
 
     private static func run() throws {
-        let args = CommandLine.arguments
+        var args = CommandLine.arguments
         if args.count == 2 && args[1] == "--self-test" { return try check() }
+        let effects = args.dropFirst().first == "--effects"
+        if effects { args.remove(at: 1) }
         guard args.count == 4 else {
-            throw Failure("Usage: response sf_spec_test.sf2 sf_spec_test.mid reference.flac | --self-test")
+            throw Failure("Usage: response [--effects] sf_spec_test.sf2 sf_spec_test.mid reference.flac | --self-test")
         }
         let bank = URL(fileURLWithPath: args[1])
         let sequence = URL(fileURLWithPath: args[2])
@@ -215,11 +282,17 @@ private func validate(_ url: URL, _ digest: String) throws {
         try validate(sequence, "53995f9ab0ebec98ace9721da37e2c1488e10ebf88bdaf7dc3657d87545c712e")
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: args[3]),
                                    commonFormat: .pcmFormatFloat32, interleaved: false)
-        let reference = try Response(read: reading(file))
         let renderer = try MIDIRenderer(file: MIDIFile(contentsOf: sequence), soundFont: SoundFont(url: bank),
                                         sampleRate: rate, configuration: .init(profile: .automatic))
-        let local = try Response(read: playing(renderer))
-        local.compare(with: reference)
+        if effects {
+            let reference = try EffectResponse(read: reading(file))
+            let local = try EffectResponse(read: playing(renderer))
+            local.compare(with: reference)
+        } else {
+            let reference = try Response(read: reading(file))
+            let local = try Response(read: playing(renderer))
+            local.compare(with: reference)
+        }
     }
 
     static func main() {

@@ -8,16 +8,20 @@ private typealias LiveHandle = UnsafeMutablePointer<Live>
 private extension Live {
     // All layers of one key move together. Preserve explicit zero delay,
     // intentional longer delays and the relative timing between layers.
+    // A legato layer can receive a new serial in the middle of this
+    // range. Its envelope has already advanced and must not skip ahead.
     func trimLeadIn(_ previous: UInt64) {
         let voices = synth.pointee.voices
         let slots = voices.slots
         if voices.addedBegin >= voices.addedEnd { return }
         var earliest = trimFrames + 1
-        for i in voices.addedBegin..<voices.addedEnd where slots[i].region != nil && slots[i].note > previous {
+        for i in voices.addedBegin..<voices.addedEnd
+            where slots[i].region != nil && slots[i].note > previous && slots[i].age == 0 {
             earliest = min(earliest, slots[i].volume.remaining)
         }
         if earliest != trimFrames { return }
-        for i in voices.addedBegin..<voices.addedEnd where slots[i].region != nil && slots[i].note > previous {
+        for i in voices.addedBegin..<voices.addedEnd
+            where slots[i].region != nil && slots[i].note > previous && slots[i].age == 0 {
             slots[i].volume.move(trimFrames)
             if slots[i].roll.active { slots[i].roll.remaining -= Int32(trimFrames) }
             if slots[i].modulation.remaining >= trimFrames { slots[i].modulation.move(trimFrames) }

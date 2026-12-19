@@ -24,7 +24,10 @@ enum Modify: Int {
     case vibratoRate, vibratoDepth, vibratoDelay, brightness, resonance, attackTime, decayTime, releaseTime
 }
 
-enum Assignment: Int { case single, multi, instrument }
+enum Assignment: Int {
+    // The first three values follow XG 08 nn 06. Limited Multi is GS only.
+    case single, multi, instrument, limited
+}
 
 // The last program request may have been ignored, and CC0/32 may already
 // describe the next request. Preserve the address of the sounding tone.
@@ -82,7 +85,11 @@ struct DrumSetup {
         // A looped SF2 layer still needs an endpoint. Respect explicit
         // edits and the original layout of direct or custom selections.
         let layout = ch.tone.percussion
-        if ch.xgPart && mode & 1 == 0 && (layout == .drums || layout == .xgDrums) &&
+        var shared = false
+        if layout == .partialStandard, let source = ch.preset {
+            shared = source.pointee.sharedXGKeys & (1 << note) != 0
+        }
+        if ch.xgPart && mode & 1 == 0 && (layout == .drums || layout == .xgDrums || shared) &&
             Self.oneShot(note) && receiveOff & (1 << note) == 0 {
             settings.noteOff = false
         }

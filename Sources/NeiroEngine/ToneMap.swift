@@ -126,7 +126,7 @@ struct ToneMap {
     let bank: Bank
     private var rules = UnsafeBufferPointer<Rule>(start: nil, count: 0)
     private var firstMelodic: Tone?
-    let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap: Tone?
+    let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
     init(_ bank: Bank) {
@@ -136,6 +136,8 @@ struct ToneMap {
             return kit
         }
         standard = drum(0)
+        let xg = bank.find(128, 100)
+        standardXG = xg?.pointee.standardXG == true ? xg : nil
         jazz = drum(32)
         brushes = drum(40)
         func individual(_ b: Int, _ p: Int, _ label: String) -> Tone? {
@@ -295,6 +297,9 @@ struct ToneMap {
         guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }
         if kit.pointee.gsDrumKeys != 0 {
             return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: .drums)
+        }
+        if pc == 1 && mixed && standardXG != nil && kit.pointee.sharedXGKeys != 0 {
+            return Choice(kit, Resolution.exact, percussion: .partialStandard)
         }
         return Choice(kit, Resolution.exact)
     }

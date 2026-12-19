@@ -222,3 +222,54 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
     #expect(actual.elementsEqual(expected))
     #expect(live.overruns == 0)
 }
+
+@Test func portamentoLiveMatchesTheSerialSynthAtUnalignedTimestamps() throws {
+    let bank = try Fixture.bank().preparing([piano])
+    for reset in [Wire.gsReset, Wire.xgOn] {
+        let live = try LiveInstrument(prepared: bank, sampleRate: 48_000)
+        let ref = try Synthesizer(soundFont: bank)
+        let events: [(Int, [UInt8])] = [(0, reset), (0, [0xb0, 91, 0]), (0, [0xb0, 5, 72]),
+            (0, [0x90, 69, 113]), (67, [0xb0, 84, 69]), (173, [0x90, 81, 11]), (251, [0x80, 69, 0]),
+            (1_149, [0xb0, 84, 81]), (1_177, [0x90, 60, 90]), (2_011, [0x80, 60, 0])]
+        var expected = [Float](), actual = [Float]()
+        for (frame, data) in events {
+            if frame * 2 > expected.count {
+                expected += ref.render(frames: frame - expected.count / 2)
+            }
+            ref.send(data)
+            if data[0] == 0xf0 { #expect(live.sendSystemExclusive(data, at: clock(frame))) }
+            else { #expect(live.send(data[0], data[1], data[2], at: clock(frame))) }
+        }
+        expected += ref.render(frames: 3_072 - expected.count / 2)
+        for frame in stride(from: 0, to: 3_072, by: 64) {
+            actual += pcm(live, at: clock(frame))
+        }
+        #expect(actual == expected)
+        #expect(peak(actual) > 0.01)
+        #expect(live.overruns == 0)
+    }
+}
+
+@Test func liveMasterVolumeMutesExactlyUntilTheNextEdit() throws {
+    let bank = try Fixture.bank()
+    let begin = 173, end = 501
+    for mode in [Wire.xgOn, Wire.gsReset] {
+        let live = try configured(bank)
+        let ref = try Synthesizer(soundFont: bank)
+        #expect(live.sendSystemExclusive(mode, at: clock(0)))
+        #expect(live.send(0x90, 69, 103, at: clock(0)))
+        // SysEx7 Complete, including an LSB that is nonzero when muted.
+        #expect(packet([0x30067f7f, 0x04011100], live, at: clock(begin)) == 1)
+        #expect(packet([0x30067f7f, 0x0401007f], live, at: clock(end)) == 1)
+        let actual = pcm(live, 197, at: clock(0)) + pcm(live, 314, at: clock(197))
+            + pcm(live, 209, at: clock(511))
+        ref.send(mode + [0x90, 69, 103])
+        let full = ref.render(frames: 720)
+        #expect(peak(full) > 0)
+        #expect(actual.prefix(2 * begin).elementsEqual(full.prefix(2 * begin)))
+        #expect(actual[(2 * begin)..<(2 * end)].allSatisfy { $0 == 0 })
+        #expect(actual.dropFirst(2 * end).elementsEqual(full.dropFirst(2 * end)))
+        #expect(peak(Array(actual.dropFirst(2 * end))) > 0)
+        #expect(live.overruns == 0)
+    }
+}

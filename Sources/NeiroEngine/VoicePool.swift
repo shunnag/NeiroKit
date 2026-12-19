@@ -127,9 +127,65 @@ struct VoicePool {
         return candidate
     }
 
+    // Roland describes Limited Multi as partial overlap without specifying
+    // a polyphony or envelope curve. Approximate it with the new strike
+    // plus the most recent one. A layered stereo strike has a single serial.
+    @inline(never)
+    private func limitOverlap(_ part: Int, _ key: Int, _ rate: Double) {
+        var latest: UInt64 = 0
+        var multiple = false
+        matching(part, key) { voice in
+            let serial = voice.pointee.note
+            if latest != 0 && latest != serial { multiple = true }
+            latest = max(latest, serial)
+        }
+        guard multiple else { return }
+        let frames = Int(rate * 0.005)
+        matching(part, key) { voice in
+            if voice.pointee.note == latest { return }
+            voice.pointee.pressed = false
+            voice.pointee.sostenuto = false
+            // A rapid roll should not keep restarting the same short fade.
+            if !voice.pointee.releasing || voice.pointee.volume.remaining > frames {
+                voice.pointee.volume.finish(frames)
+            }
+        }
+    }
+
+    // SC-88Pro p.191 and MU100 MIDI Data Format 1.2.16. Select one
+    // sounding strike and transfer all its surviving layers together.
+    // A released tail cannot take the gate of the new note.
+    @inline(never)
+    func connect(_ ch: Channel, _ tone: Tone, _ part: Int, from source: Int, to key: Int,
+                 velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
+        var held: UInt64 = 0
+        matching(part, source) { v in
+            if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing {
+                held = max(held, v.pointee.note)
+            }
+        }
+        guard held != 0 else { return false }
+        var playable = false
+        tone.pointee.play(key: key, velocity: velocity) { _ in playable = true; return false }
+        guard playable else { return false }
+        if ch.assignment == .limited && !ch.mono && source != key { limitOverlap(part, key, rate) }
+        matching(part, source) { v in
+            guard v.pointee.note == held && !v.pointee.releasing else { return }
+            index(slots.baseAddress!.distance(to: v), source, key)
+            v.pointee.connect(ch, key: key, serial: serial, time: time, rate: rate)
+        }
+        return true
+    }
+
     mutating func trigger(_ ch: Channel, _ tone: Tone, _ part: Int, _ key: Int,
                           _ sampleKey: Int, _ velocity: Int, _ serial: UInt64, _ rate: Double) {
+        var limitPrior = ch.assignment == .limited && !ch.mono
         tone.pointee.play(key: sampleKey, velocity: velocity) { layer in
+            // A velocity or key gap in an SF2 does not count as a strike.
+            if limitPrior {
+                limitOverlap(part, key, rate)
+                limitPrior = false
+            }
             let i = allocate(part, tone, layer, serial, rate)
             if i < 0 || (slots[i].region != nil && slots[i].note == serial) { return false }
             index(i, slots[i].key, key)
@@ -154,7 +210,11 @@ extension Synth {
             if ch.tone.percussion == .drums {
                 guard let target = mapping.xgDrum(tone, &sampleKey) else { return nil }
                 tone = target
-            } else if ch.tone.percussion != .native && ch.tone.percussion != .xgDrums {
+            } else if ch.tone.percussion == .xgDrums || ch.tone.percussion == .partialStandard {
+                if key < 29 && tone.pointee.sharedXGKeys & (1 << key) != 0, let base = mapping.standardXG {
+                    tone = base
+                }
+            } else if ch.tone.percussion != .native {
                 guard let pc = ch.tone.percussion.effectProgram(key) else { return nil }
                 if let mapped = PercussionMap.effectKey(pc, mapping.bank.layout.gsKitKeys) {
                     sampleKey = mapped
@@ -190,14 +250,34 @@ extension Synth {
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0
         let slots = voices.slots
+        noteSerial &+= 1
+        let serial = noteSerial
+        var connected = false
+        if drum == nil && (ch.portamentoSource >= 0 || (mono && ch.xgPart && ch.cc[65] >= 64 && ch.lastKey >= 0)) {
+            let explicit = ch.portamentoSource >= 0
+            let source = explicit ? ch.portamentoSource : ch.lastKey
+            let instant = explicit && Profile.isXG(mode(part))
+            if instant || ch.gsPart || (ch.xgPart && !explicit) {
+                connected = voices.connect(ch, tone, part, from: source, to: key, velocity: velocity,
+                                           serial: serial, time: instant ? 0 : ch.cc[5], rate: rate)
+            }
+            if instant {
+                // Even without a sounding source, CC84 overrides a
+                // simultaneous CC65 slide for exactly one XG attack.
+                ch.lastKey = -1
+                ch.portamentoSource = -1
+            }
+        }
         if single && !mono && group == 0 {
             voices.matching(part, key) { v in
+                if v.pointee.note == serial { return }
                 v.pointee.pressed = false
                 v.pointee.sostenuto = false
                 v.pointee.volume.finish(Int(rate * 0.005))
             }
         } else if mono || group != 0 {
             for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+                if slots[i].note == serial { continue }
                 if mono || (single && slots[i].key == key) || (group != 0 && slots[i].drumKey.group == group) {
                     slots[i].pressed = false
                     slots[i].sostenuto = false
@@ -205,8 +285,7 @@ extension Synth {
                 }
             }
         }
-        noteSerial &+= 1
-        voices.trigger(ch, tone, part, key, sampleKey, velocity, noteSerial, rate)
+        if !connected { voices.trigger(ch, tone, part, key, sampleKey, velocity, serial, rate) }
         ch.lastKey = key
         ch.portamentoSource = -1
     }

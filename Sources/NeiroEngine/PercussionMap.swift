@@ -4,7 +4,7 @@
 // Only the lookup key changes. MIDI releases, pressure and drum edits still
 // address the original key. Rebuild this derived value on snapshot restore.
 enum PercussionMap: UInt8 {
-    case native, effects1, liteEffects1, effects2, liteEffects2, drums, xgDrums
+    case native, effects1, liteEffects1, effects2, liteEffects2, drums, xgDrums, partialStandard
 
     // MU100 Sound List pp. 74, 88, 105 and PSR-E373/E473 kit lists.
     // Kit notes follow MSB 64 programs with two offsets. MU100 places
@@ -204,5 +204,43 @@ extension ToneMap {
             return standard
         }
         return nil
+    }
+}
+
+// MU100 Sound List pp. 101–103 and the PSR-E373/E473 kit lists.
+// Some combined banks omit the low percussion shared with Standard.
+// An empty velocity interval on an existing key is not an absent key.
+extension PercussionMap {
+    static func xgKit(_ p: Preset) -> (standard: Bool, shared: UInt32) {
+        let pc = p.program
+        guard pc == 1 || (100...107).contains(pc) && p.label.xg else { return (false, 0) }
+        let label = p.normalizedLabel
+        let family: Bool = switch pc {
+        case 1: ["standard", "standard01", "standard2", "standardkit2"].contains(label)
+        case 100: label.contains("standard") || label.contains("std")
+        case 101: label.contains("room")
+        case 102: label.contains("rock")
+        case 103: label.contains("electr")
+        case 104: label.contains("analog")
+        case 105: label.contains("jazz")
+        case 106: label.contains("brush")
+        default: label.contains("symph")
+        }
+        guard family else { return (false, 0) }
+        var discrete: UInt128 = 0, covered: UInt32 = 0
+        for r in p.regions where r.highVelocity != 0 {
+            if r.lowKey == r.highKey { discrete |= 1 << r.lowKey }
+            if r.lowKey < 29 {
+                covered |= (UInt32.max << r.lowKey) & (UInt32.max >> (31 - min(31, r.highKey)))
+            }
+        }
+        guard [35, 36, 38, 42, 46, 49, 81].allSatisfy({ discrete & (1 << $0) != 0 }) else {
+            return (false, 0)
+        }
+        let low: UInt32 = 0xffff << 13 // notes 13...28
+        if pc == 100 { return (UInt32(truncatingIfNeeded: discrete) & low == low, 0) }
+        // In the Electronic and Analog kits 28 is a reverse cymbal.
+        let inherited = (pc == 103 || pc == 104) ? low & ~(1 << 28) : low
+        return (false, inherited & ~covered)
     }
 }

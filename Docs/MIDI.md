@@ -28,14 +28,21 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 | `xgLite` | PSR-E373 の XGlite 339音色と22キット |
 | `xgLiteExtended` | PSR-E473 の XGlite 458音色と28キット |
 
-バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。GM System On や XG System On を受けるとそのモードに移ります。XGlite での扱いは[下記](#xglite)を参照してください。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
+バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。初期設定が `automatic` のときは GM System On や XG System On を受けるとそのモードに移ります。XGlite での扱いは[下記](#xglite)を参照してください。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
 
 ### GM1
 
-- [General MIDI Level 1](https://midi.org/general-midi-level-1) の System On (`F0 7E id 09 01 F7`) で全パートを初期化します。`id` は `7F` または `10` ＋設定の機器番号です。音量 100、パン 64、エクスプレッション 127、ベンド幅 ±2 半音、通常音色は PC 0、10チャンネルはドラムです。
+- [General MIDI Level 1](https://midi.org/general-midi-level-1) の System On (`F0 7E id 09 01 F7`) で全パートを初期化します。`id` は `7F` または `10` ＋設定の機器番号です。XG モードには下記の例外があります。音量 100、パン 64、エクスプレッション 127、ベンド幅 ±2 半音、通常音色は PC 0、10チャンネルはドラムです。
 - GM1 動作中に System Off (`F0 7E id 09 02 F7`) を受けると、NeiroKit は発音を止め、ホストが設定した初期モードで初期化します。初期モードが `gm` なら `automatic`、GS Mode 2 なら受信側の GS グループに戻します。GM1 以外では無視します。ホストの初期設定は書き換えません。GM2 の音色表や機能は実装していません。
 - [開発者ガイド](https://midi.org/general-midi-level-1-developer-guidelines) に合わせ、ドラムではハイハット（42・44・46）とトライアングル（80・81）を別々の排他グループとして扱います。SF2 の `exclusiveClass` も有効です。直接選んだプリセットは SF2 の設定に従います。
 - CC121 はペダル、モジュレーション、ベンド位置、プレッシャー、エクスプレッション、パラメーター選択を戻します。音色、音量、パン、ベンド幅と調律、音色調整 CC71〜74、効果量 CC91・93・94 は維持します。NRPN は音色を変更せず、直前の RPN 選択を解除します。CC123 はペダルによる保留を尊重します。
+- [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=34) に合わせ、XG モードでは GM System On とユニバーサルマスター音量は機器番号が下位 4 ビットで一致する指定と一斉指定 `7F` を受け付けます。ホストが `xg` を選んだ場合は GM System On でも XG の初期音色と受信設定を使います。`automatic` では GM1 に切り替わります。ローランド DT1 とヤマハの機種固有メッセージはそれぞれの機器番号を使います。
+
+### マスター音量と調律
+
+ユニバーサルマスター音量 `F0 7F id 04 01 ll mm F7` は再生中の音にも適用します。[SC-88](https://cdn.roland.com/assets/media/pdf/SC-88_OM.pdf#page=128)・[SC-88Pro](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=193) の各マップ（`sc55Map` を含む）、XG と XGlite は上位の `mm` を使います。`ll` が残っていても `mm = 0` で消音します。GM1 と未確定の `automatic`、初代 `sc55` と MT-32 向けの互換機能は従来どおり 14 ビットで受けます。GS Mode 2 では入力ポートごとに独立します。
+
+[XG 仕様書](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=16)の MIDI Master Tuning `F0 43 1n 27 30 00 00 mm ll cc F7` で基準の調律を指定できます。`n` は機器番号です。`mm` と `ll` は各 0〜15 で、合わせた値が 128 のときに変化はありません。256 段階で 200 セントの幅です。XG パラメーター `00 00 00` のチューニングで一時的に変更しても XG System On でその基準に戻ります。All Parameters Reset は基準も初期化します。
 
 ### MT-32・CM-32L・CM-64
 
@@ -107,6 +114,8 @@ XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC に
 | Symphony キットの 41〜53 | ティンパニ列を避け、ジャズまたは標準キットのタムやシンバルを使用 |
 
 この代替では XG の鍵を 13〜84 に限定し、対応する音が音源内になければ発音しません。代替ロールは初回の音をそのまま使い、35、30、36、31 ms の間隔で強弱を付けて繰り返します。発音数はレイヤーごとに 1 のままです。Note Off を受けない設定なら単発にし、演奏中に設定を変えた場合も次の打音を止めます。音量変更や消音は曲の元のキーで行います。
+
+GS と XG の両方を収めた音源で標準 XG キット `128:100` を識別できたときは、ほかの XG キット候補で抜けた低い鍵（13〜28）を標準キットの同じ鍵から補います。候補は `128:101`〜`128:107` と標準キットのバリエーション PC 1 です。音色名と配列の両方を確認し、もとのキットに鍵域がある場合は、その鍵の音が特定の強さで鳴らなくても補いません。電子系キットで役割が異なる鍵 28 は除きます。専用バンクと手動マッピングにも適用しません。対応する鍵の例は [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)、[PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=2)、[PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=12) のドラム表を参照してください。
 
 `selection` はパートの選択、`noteTarget` は発音する個別の鍵とプリセットを示します。`SoundFont.hasRegion` は SF2 の生の鍵域を調べます。ファイルの演奏に必要な音色を先読みするときは、[曲ごとの準備](Live.md)を使うと代替キットも含まれます。手動の割り当て、SF2 の直接選択、XG 専用キットにはこの読み替えを使いません。
 
@@ -250,6 +259,26 @@ GS では [初代 SC-55](https://cdn.roland.com/assets/media/pdf/SC-55_OM.pdf#pa
 XG モードでは [MU100 のドラム表](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)に従い、ハイハット（42・44・46）、トライアングル（80・81）、スルド（13・14）、スクラッチ（17・18）をそれぞれグループ 1〜4 とします。別の音を鳴らしたときに同じグループの音を止めます。DrumS1〜4 の `3n rr 03` で変更、`00 00 7D` で初期化できます。SF2 自体の排他設定は別に働きます。
 
 認識した XG 通常キットと GS 配列からの代替では、ループのない 13〜84 番の音は短いノートでも最後まで鳴らします。26・28・29・71・72・74 番は Note Off を受け、ブラシやロールを鍵の長さで調節できます。ループを持つ波形も音が残らないように Note Off を受けます。曲中の `3n rr 09`（Rcv NOTE OFF）が優先されます。`n` は 0〜3、`rr` は元のキーです。SF2 の直接選択とユーザーの音色規則、XGlite にはこの自動判定を適用しません。
+
+### ポルタメントとノートの引き継ぎ
+
+CC84 は、次の打鍵に引き継ぐノート番号を指定します。同じパートと音色で該当の打鍵が押鍵中かペダルで保留中で、移動先に発音可能なレイヤーがあれば、直近の打鍵のレイヤーをまとめて新しい鍵に移します。サンプルの再生位置とエンベロープを維持し、以前の鍵の Note Off では新しい音を止めません。
+
+- [GS](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=191) は CC5 で設定した時間で移動します。
+- [XG](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=10) と XGlite は、CC84 による移動では CC5 と CC65 にかかわらず時間を 0 として扱います。[MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=30) に合わせて、XG では Rcv PORTAMENTO がオフでも CC84 を受け取り、VL 音色の演奏には適用しません。
+- XG のモノ演奏で CC65 をオンにすると、CC84 を送らずに前の鍵を押したまま弾いた場合も、CC5 の時間でつながります。
+
+### GS で同じ鍵を弾き直したとき
+
+[SC-88Pro の ASSIGN MODE](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=199) は DT1 の `40 1x 14` で指定します。パート番号の並びは他のパート設定と同じです。
+
+| 値 | 動作 |
+| --- | --- |
+| 0 | Single。前の打鍵を短く消して新しい音を鳴らす |
+| 1 | Limited Multi。直前の打鍵と新しい打鍵を重ねる。古い打鍵は最大約 5 ms で消す |
+| 2 | Full Multi。同じ鍵にも通常の同時発音数の上限を適用 |
+
+初期値は 1 です。初代 SC-55 と SC-55 マップでは、各ポートのパート 10 だけが 0 です。説明書では 1 で許される重なりの数を定めていないため、NeiroKit では 2 打鍵を残す近似を使います。SF2 の複数レイヤーは一つの打鍵として扱います。ペダルで保留された音や減衰中の音も数えます。モノ指定、打楽器の排他グループ、SF2 の排他設定は別に処理されます。
 
 ### 同時発音数と予約
 

@@ -8,7 +8,8 @@ private extension Channel {
         case 0: return receive[.bankSelect]
         case 32: return receive[.bankSelect] && receive[.bankLSB]
         case 1: return receive[.modWheel]
-        case 5, 65, 84: return receive[.portamento]
+        case 5, 65: return receive[.portamento]
+        case 84: return xgPart || receive[.portamento]
         case 7: return receive[.volumeCC]
         case 10: return receive[.panCC]
         case 11: return receive[.expressionCC]
@@ -67,6 +68,9 @@ extension Synth {
             }
         case 5, 65: return
         case 84:
+            // MU100, MIDI Data Format 1.2.16. CC84 is independent of
+            // the portamento receive switch and has no effect on VL.
+            if ch.pointee.xgPart && ch.pointee.tone.source == .midi && ch.pointee.tone.request.kind == Kind.vl { return }
             ch.pointee.portamentoSource = value
             return
         case 98...101:

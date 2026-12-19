@@ -763,3 +763,22 @@ private func replaceChecksum(_ data: inout Data) {
         }
     }
 }
+
+@Test func xgReferenceSnapshotRejectsRedundantAndForeignTuning() throws {
+    let s = try makeStateSynth(.xg)
+    let plain = try s.snapshot()
+    s.send([0xf0, 0x43, 0x10, 0x27, 0x30, 0, 0, 12, 0, 0, 0xf7])
+    let saved = try s.snapshot()
+    #expect(saved.count == plain.count + 38 + 4 + 1)
+    #expect(saved.last == 192)
+    for (offset, replacement): (Int, UInt8) in [(saved.count - 1, 128), (16, 1), (21, 0)] {
+        var broken = saved
+        broken[offset] = replacement
+        replaceChecksum(&broken)
+        #expect(throws: Synthesizer.SnapshotError.self) { try s.restore(broken) }
+        #expect(try s.snapshot() == saved)
+    }
+    try s.restore(plain)
+    s.send(Wire.xgOn)
+    #expect(try s.snapshot() == plain)
+}

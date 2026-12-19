@@ -4,6 +4,7 @@ struct ModuleState {
     var profile = Profile.auto
     var master: Float = 1, attenuation: Float = 1, pan: Float = 0, tuning: Float = 0
     var transpose = 0
+    var midiTuning: UInt8 = 128
     var mtReverb = SIMD4<UInt8>(0, 5, 3, 0)
     var fx = EffectSettings()
     var returns = GSReturnSettings()
@@ -70,6 +71,11 @@ private struct Snapshot {
         modules[0].returns != GSReturnSettings() || (dual && modules[1].returns != GSReturnSettings())
     }
 
+    private var sections: UInt32 {
+        SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters,
+                               reserve, returnsEdited, modules[0].midiTuning)
+    }
+
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
         try codec.flag(&dual)
         try codec.uint32(&serial)
@@ -88,7 +94,7 @@ private struct Snapshot {
         if codec.extended {
             try codec.insertion(&insertion)
             let profile = modules[0].profile
-            var mask = SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited)
+            var mask = sections
             if codec.size > SnapshotCodec.extendedSize { try codec.uint32(&mask) }
             try codec.require(mask & ~SnapshotCodec.supported == 0 && codec.size == SnapshotCodec.bytes(mask))
             if mask & SnapshotCodec.equalizer != 0 {
@@ -151,7 +157,11 @@ private struct Snapshot {
                     try codec.gsReturns(&modules[i].returns, modules[i].profile, dual, i == 0 || dual)
                 }
             }
-            try codec.require(mask == SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited))
+            if mask & SnapshotCodec.midiTuning != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                try codec.referenceTuning(&modules[0].midiTuning)
+            }
+            try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
@@ -161,7 +171,7 @@ private struct Snapshot {
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
-            try codec.require(SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters, reserve, returnsEdited) == 0)
+            try codec.require(sections == 0)
         }
         try codec.require(codec.position == codec.size)
         if codec.input != nil && !dual && modules[0].profile == Profile.xg && system == XGSystemPrograms() {
@@ -181,7 +191,7 @@ private struct Snapshot {
             let m = s.modules[i]
             modules[i] = ModuleState(profile: m.profile, master: m.master, attenuation: m.attenuation,
                                      pan: m.pan, tuning: m.tuning, transpose: m.transpose,
-                                     mtReverb: m.effects.mtReverb, fx: m.effects.settings,
+                                     midiTuning: m.midiTuning, mtReverb: m.effects.mtReverb, fx: m.effects.settings,
                                      returns: m.effects.returns.settings, variation: m.effects.xg.variation)
         }
         for i in 0..<2 { streams[i].copy(from: s.streams[i]) }
@@ -253,6 +263,7 @@ private struct Snapshot {
             s.modules[i].attenuation = m.attenuation
             s.modules[i].pan = m.pan
             s.modules[i].tuning = m.tuning
+            s.modules[i].midiTuning = m.midiTuning
             s.modules[i].transpose = m.transpose
             s.modules[i].effects.clear()
             s.modules[i].effects.mtReverb = m.mtReverb
@@ -287,7 +298,8 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.voiceFilters.pointee.settings,
                                       Instrument(handle).pointee.voices.reserve,
                                       module[0].effects.returns.settings != GSReturnSettings() ||
-                                        (Instrument(handle).pointee.dual && module[1].effects.returns.settings != GSReturnSettings()))
+                                        (Instrument(handle).pointee.dual && module[1].effects.returns.settings != GSReturnSettings()),
+                                      module[0].midiTuning)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesVL(Instrument(handle).pointee.channels)) {

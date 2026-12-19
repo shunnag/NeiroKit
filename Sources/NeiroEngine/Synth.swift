@@ -17,6 +17,9 @@ struct Module {
     var profile = Profile.auto
     var master: Float = 1, attenuation: Float = 1, pan: Float = 0, tuning: Float = 0
     var transpose = 0
+    // XG Master Tune overrides this MIDI Master Tuning value until
+    // System On. XGlite only implements the MIDI message.
+    var midiTuning: UInt8 = 128
 
     mutating func reset(_ profile: Int, _ dual: Bool) {
         self.profile = profile
@@ -24,6 +27,7 @@ struct Module {
         attenuation = 1
         pan = 0
         tuning = 0
+        midiTuning = 128
         transpose = 0
         effects.reset(profile, dual)
     }

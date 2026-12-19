@@ -46,15 +46,20 @@ extension Synth {
         let n = s.count, id = 0x10 + device
         if n < 4 { return }
         let bus = dual ? port : 0, profile = modules[bus].profile
-        if (s[0] == 0x7e || s[0] == 0x7f) && (s[1] == 0x7f || s[1] == id) {
-            if s[0] == 0x7e && n == 4 && s[2] == 9 && (s[3] == 1 || s[3] == 3) {
-                if s[3] == 1 && Profile.isLite(profile) {
-                    // On these keyboards GM System On resets the 16 receive
-                    // channels but preserves MIDI Master Tuning.
-                    let pitch = modules[bus].tuning
-                    initialize(port, profile, keepDefaults: true)
-                    modules[bus].tuning = pitch
-                    tune(port)
+        if s[0] == 0x7e || s[0] == 0x7f {
+            // MU80/MU100 accept 0xxxnnnn as well as the broadcast ID
+            // for Master Volume and GM System On. Native Yamaha and
+            // Roland messages have separate addressing rules below.
+            let addressed = s[1] == 0x7f || s[1] == id
+            let xgAddress = profile == Profile.xg && s[1] & 15 == device
+            if !addressed && !xgAddress { return }
+            if s[0] == 0x7e && n == 4 && s[2] == 9 && (s[3] == 1 || (addressed && s[3] == 3)) {
+                if s[3] == 1 && !dual && (Profile.isLite(profile) || preferred == Profile.xg) {
+                    // A host explicitly emulating an XG instrument keeps
+                    // XG defaults on GM System On. Automatic detection
+                    // still follows the incoming mode change.
+                    let target = Profile.isLite(profile) ? profile : Profile.xg
+                    resetXG(port, target, preserveTuning: true)
                 } else {
                     initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
                 }
@@ -64,17 +69,23 @@ extension Synth {
                 let target = dual ? gsProfile : (preferred == Profile.gm ? Profile.auto : preferred)
                 initialize(port, target, keepDefaults: true)
             } else if s[0] == 0x7f && n == 6 && s[2] == 4 && s[3] == 1 {
-                modules[bus].master = Profile.isLite(profile) ? Float(s[5]) / 127 :
-                    Float((s[5] << 7) | s[4]) / 16_383
+                // The GS maps on SC-88/88Pro and the MU series use
+                // the MSB as their 7-bit Master Volume parameter.
+                let coarse = Profile.isXG(profile) || (Profile.map55...Profile.pro).contains(profile)
+                modules[bus].master = coarse ? Float(s[5]) / 127 : Float((s[5] << 7) | s[4]) / 16_383
             }
             return
         }
-        // Yamaha MIDI Master Tuning. Device nibble and checksum are
-        // deliberately ignored. Only the low nibbles of mm and ll are used.
+        // Yamaha MIDI Master Tuning. The final checksum is ignored.
+        // The PSR keyboards also ignore the device nibble.
         if n == 9 && s[0] == 0x43 && s[1] & 0x70 == 0x10 && s[2] == 0x27 &&
             s[3] == 0x30 && s[4] == 0 && s[5] == 0 && Profile.isXG(profile) {
-            let value = ((s[6] & 15) << 4) | (s[7] & 15)
-            modules[bus].tuning = Float(value - 128) * (200 / 256)
+            let value = UInt8(((s[6] & 15) << 4) | (s[7] & 15))
+            if profile == Profile.xg {
+                if s[1] != id || s[6] > 15 || s[7] > 15 { return }
+                modules[bus].midiTuning = value
+            }
+            modules[bus].tuning = Self.midiCents(value)
             tune(port)
             return
         }
@@ -215,7 +226,14 @@ extension Synth {
                 return
             case 0x03...0x12: return ch.pointee.receiveSwitch(low - 3, value)
             case 0x13: if value <= 1 { ch.pointee.mono = value == 0 }; return
-            case 0x14: if value <= 2 { ch.pointee.assignment = value == 0 ? .single : .multi }; return
+            case 0x14:
+                switch value {
+                case 0: ch.pointee.assignment = .single
+                case 1: ch.pointee.assignment = controls ? .limited : .multi
+                case 2: ch.pointee.assignment = .multi
+                default: break
+                }
+                return
             case 0x15: return setRhythm(part, value)
             case 0x16: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
             case 0x19: ch.pointee.cc[7] = value
@@ -244,15 +262,28 @@ extension Synth {
         update(part)
     }
 
+    private static func midiCents(_ value: UInt8) -> Float {
+        Float(Int(value) - 128) * (200 / 256)
+    }
+
+    private mutating func resetXG(_ port: Int, _ target: Int, preserveTuning: Bool) {
+        let reference = modules[0].midiTuning
+        let cents = Profile.isLite(modules[0].profile) ? modules[0].tuning : Self.midiCents(reference)
+        initialize(port, target, keepDefaults: true)
+        if preserveTuning && cents != 0 {
+            if target == Profile.xg { modules[0].midiTuning = reference }
+            modules[0].tuning = cents
+            tune(port)
+        }
+    }
+
     private mutating func xgMessage(_ port: Int, _ high: Int, _ mid: Int, _ low: Int, _ data: Payload) {
         let value = data[0], length = data.count
         if high == 0 && mid == 0 && (low == 0x7e || low == 0x7f) && length == 1 && value == 0 {
             dual = false
             let active = modules[0].profile
             let target = Profile.isLite(preferred) ? preferred : (Profile.isLite(active) ? active : Profile.xg)
-            let tuning = low == 0x7e && Profile.isXG(active) ? modules[0].tuning : 0
-            initialize(port, target, keepDefaults: true)
-            if tuning != 0 { modules[0].tuning = tuning; tune(port) }
+            resetXG(port, target, preserveTuning: low == 0x7e)
             return
         }
         if dual { return }
@@ -327,7 +358,9 @@ extension Synth {
         case 3: return choose(mid, value, programChange: true)
         case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
         case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
-        case 6: if let a = Assignment(rawValue: value) { ch.pointee.assignment = a }; return
+        case 6:
+            if value <= 2, let mode = Assignment(rawValue: value) { ch.pointee.assignment = mode }
+            return
         case 7: return setRhythm(mid, value)
         case 8: if (40...88).contains(value) { ch.pointee.shift = value - 64 }
         case 0x0b: ch.pointee.cc[7] = value

@@ -130,6 +130,8 @@ struct Preset {
     let name: UnsafePointer<CChar>
     let regions: UnsafeBufferPointer<Region>
     let label: LabelHints
+    private(set) var sharedXGKeys: UInt32 = 0
+    private(set) var standardXG = false
     private(set) var gsDrumKeys: UInt128 = 0
     // Single-preset substitutes for kit notes use a nearby sample root.
     // Prefer middle C for a multi-sampled instrument.
@@ -143,7 +145,10 @@ struct Preset {
         self.label = LabelHints(name)
         let r = regions.first { $0.lowKey <= 60 && $0.highKey >= 60 } ?? regions.first
         percussionKey = r.map { min($0.highKey, max($0.lowKey, Int($0.gen[.rootKey]))) } ?? 60
-        if bank == 128 { gsDrumKeys = PercussionMap.gsDrumKeys(self) }
+        if bank == 128 {
+            gsDrumKeys = PercussionMap.gsDrumKeys(self)
+            (standardXG, sharedXGKeys) = PercussionMap.xgKit(self)
+        }
     }
 
     // Two masks for each group of 64 layers, indexed by MIDI key and velocity.

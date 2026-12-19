@@ -60,7 +60,12 @@ extension Synth {
                 ch.receive[.nonRegistered] = false
             } else if profile != Profile.auto {
                 ch.cc[91] = 40
-                if Profile.isXG(profile) {
+                if ch.gsPart {
+                    // ASSIGN MODE is initialized from the part's default
+                    // map. Subsequent bank changes are not parameter resets.
+                    let early = profile == Profile.sc55 || map == 1
+                    ch.assignment = early && ch.rhythm != 0 ? .single : .limited
+                } else if Profile.isXG(profile) {
                     if Profile.isLite(profile) {
                         ch.receive[.polyPressure] = false
                         ch.receive[.channelPressure] = false

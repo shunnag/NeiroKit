@@ -32,7 +32,7 @@ struct Voice {
     var reverbSend: Float = 0, chorusSend: Float = 0, delaySend: Float = 0, dry: Float = 1
     var randomPosition: Float = 0
     var glideCents = 0.0
-    var glideFrames: UInt64 = 0
+    var glideStart: UInt64 = 0, glideEnd: UInt64 = 0
     var pitchSweep = XGPitchSweep()
     var drumKey = DrumKey()
     var roll = SnareRoll()
@@ -334,9 +334,8 @@ struct Voice {
         // All layers of a note pan together, including after rewind.
         randomPosition = Float(UInt32(truncatingIfNeeded: serial &* 2_654_435_761) >> 8) / 8_388_608 - 1
         let from = ch.portamentoSource >= 0 ? ch.portamentoSource : ch.lastKey
-        if !percussion && from >= 0 && (ch.cc[65] >= 64 || ch.portamentoSource >= 0) && ch.cc[5] != 0 {
-            glideCents = Double(from - key) * 100
-            glideFrames = UInt64(rate * 0.005 * exp2(Double(ch.cc[5]) / 12))
+        if !percussion && from >= 0 && (ch.cc[65] >= 64 || ch.portamentoSource >= 0) {
+            glide(Double(from - key) * 100, ch.cc[5], rate)
         }
         pressed = true
         update(ch, rate, initial: true)
@@ -345,6 +344,28 @@ struct Voice {
             if drumKey.noteOff { roll.start(rate, volume.remaining, modulation.remaining) }
             else { sampleMode = 0 }
         }
+    }
+
+    private mutating func glide(_ offset: Double, _ time: Int, _ rate: Double) {
+        glideCents = offset
+        glideStart = age
+        glideEnd = time == 0 ? age : age + UInt64(rate * 0.005 * exp2(Double(time) / 12))
+    }
+
+    private var glideRemaining: Double {
+        1 - Double(age - glideStart) / Double(glideEnd - glideStart)
+    }
+
+    // Reuse the oscillator, envelopes, velocity and filter history of a
+    // held note. A second slide can begin before the first one has ended.
+    mutating func connect(_ ch: Channel, key: Int, serial: UInt64, time: Int, rate: Double) {
+        let from = age < glideEnd ? cents.plusProduct(glideCents, glideRemaining) : cents
+        self.key = key
+        note = serial
+        pressed = true
+        if !(0...127).contains(Int(region!.pointee.gen[.forcedKey])) { pitchKey = key }
+        update(ch, rate, initial: false)
+        glide(from - cents, time, rate)
     }
 
     @inline(__always)
@@ -373,7 +394,7 @@ struct Voice {
         let vib = pitchVibrato != 0 || gsWave.active ? vibrato.value(age) : 0
         var pitch = cents + Double(pitchVibrato * vib)
             + Double(pitchLFO * mod) + Double(pitchEnv * env)
-        if age < glideFrames { pitch = pitch.plusProduct(glideCents, 1 - Double(age) / Double(glideFrames)) }
+        if age < glideEnd { pitch = pitch.plusProduct(glideCents, glideRemaining) }
         if pitchSweep.end != 0 { pitch += pitchSweep.cents(age) }
         stride = stepForPitch(rate, pitch)
         controlCutoff = cutoff.plusProduct(filterEnv, env).plusProduct(filterLFO, mod)
@@ -388,7 +409,7 @@ struct Voice {
         envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
         let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
         let fixedControls = !usesLFO && pitchVibrato == 0 && !gsWave.active &&
-            age >= glideFrames && age >= pitchSweep.end
+            age >= glideEnd && age >= pitchSweep.end
         steady = fixedControls && fixedEnvelope
         filterEnvelopeOnly = fixedControls && pitchEnv == 0 && filterEnv != 0
         if audible { prepareOutput(rate) }

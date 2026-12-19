@@ -18,8 +18,29 @@ private let window = framesPerMS * heldMS
 private let slot = framesPerMS * slotMS
 
 private enum Sweep: String {
-    case standard = "--notes", velocity = "--velocity", pan = "--pan", selected = "--pan-at"
+    case standard = "--notes", velocity = "--velocity", pan = "--pan", selected = "--pan-at", effects = "--returns-at"
     var panning: Bool { self == .pan || self == .selected }
+    var targeted: Bool { self == .selected || self == .effects }
+}
+
+private enum Returns: String, CaseIterable {
+    case dry, embedded, reverb, chorus, both
+
+    var roomOn: Bool { self != .dry && self != .chorus }
+    var chorusOn: Bool { self != .dry && self != .reverb }
+    var cc91: UInt8 { self == .reverb || self == .both ? 80 : 0 }
+    var cc93: UInt8 { self == .chorus || self == .both ? 64 : 0 }
+
+    // Silence unused returns, including any sends in the preset itself.
+    // FluidSynth gets the same enable switches on its command line.
+    func muteUnused(_ send: ([UInt8]) -> Void) {
+        for address: UInt8 in [0x33, 0x3a, 0x58] {
+            if address == 0x33 && roomOn { continue }
+            if address == 0x3a && chorusOn { continue }
+            let checksum = (0 &- 0x41 &- address) & 127
+            send([0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 1, address, 0, checksum, 0xf7])
+        }
+    }
 }
 
 private struct Note {
@@ -29,6 +50,7 @@ private struct Note {
     var bank: UInt8 = 0
     var drums: Bool { bank == 128 }
     var pan: UInt8 = 64
+    var effects: Returns = .dry
     var channel: UInt8 { drums ? 9 : 0 }
 
     // Numeric addresses avoid ambiguous preset names. Channel 10
@@ -52,7 +74,7 @@ private struct Note {
     func events(_ send: (Int, [UInt8]) -> Void) {
         let ch = channel
         for (cc, value): (UInt8, UInt8) in [(120, 0), (121, 0), (0, drums ? 0 : bank), (32, 0), (7, 127),
-                                          (10, pan), (11, 127), (91, 0), (93, 0), (64, 0), (66, 0)] {
+                                          (10, pan), (11, 127), (91, effects.cc91), (93, effects.cc93), (64, 0), (66, 0)] {
             send(0, [0xb0 | ch, cc, value])
         }
         send(8, [0xc0 | ch, program])
@@ -63,16 +85,7 @@ private struct Note {
     }
 }
 
-// Setting the MIDI sends to zero still leaves SF2 generator 15/16 sends.
-// Mute the return levels in NeiroKit as well as passing -R no -C no.
-private func muteReturns(_ send: ([UInt8]) -> Void) {
-    for address: UInt8 in [0x33, 0x3a, 0x58] {
-        let checksum = (0 &- 0x41 &- address) & 127
-        send([0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 1, address, 0, checksum, 0xf7])
-    }
-}
-
-private func sequence(_ notes: [Note]) -> Data {
+private func sequence(until end: Int, _ events: ((Int, [UInt8]) -> Void) -> Void) -> Data {
     // Type 0 at 120 BPM, 1,000 ticks/quarter. All deltas fit two bytes.
     var track = Data([0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20])
     var last = 0
@@ -82,17 +95,16 @@ private func sequence(_ notes: [Note]) -> Data {
         track.append(UInt8(ticks & 127))
         last = ms
     }
-    muteReturns { bytes in
-        track.append(contentsOf: [0, 0xf0, UInt8(bytes.count - 1)])
-        track.append(contentsOf: bytes.dropFirst())
-    }
-    for (i, note) in notes.enumerated() {
-        note.events { ms, bytes in
-            delta(i * slotMS + ms)
+    events { ms, bytes in
+        delta(ms)
+        if bytes.first == 0xf0 {
+            track.append(contentsOf: [0xf0, UInt8(bytes.count - 1)])
+            track.append(contentsOf: bytes.dropFirst())
+        } else {
             track.append(contentsOf: bytes)
         }
     }
-    delta(notes.count * slotMS)
+    delta(end)
     track.append(contentsOf: [0xff, 0x2f, 0])
     var data = Data("MThd".utf8)
     data.append(contentsOf: [0, 0, 0, 6, 0, 0, 0, 1, 0x03, 0xe8])
@@ -192,19 +204,94 @@ private struct Comparison {
         }
     }
 
-    func render(_ bank: URL, _ notes: [Note], _ file: URL) throws {
+    func render(_ bank: URL, _ midi: Data, _ mode: String, _ file: URL, _ returns: Returns = .dry) throws {
         let input = directory.appendingPathComponent("events.mid")
-        try sequence(notes).write(to: input, options: .atomic)
+        try midi.write(to: input, options: .atomic)
         let process = Process()
         process.executableURL = executable
         process.arguments = ["-n", "-i", "-q", "-f", "/dev/null", "-r", "48000", "-g", "0.2",
-                             "-C", "no", "-R", "no", "-o", "synth.lock-memory=0",
-                             "-o", "synth.polyphony=256", "-o", sweep == .selected ? "synth.midi-bank-select=gs" : "synth.midi-bank-select=gm",
+                             "-C", returns.chorusOn ? "yes" : "no", "-R", returns.roomOn ? "yes" : "no",
+                             "-o", "synth.lock-memory=0",
+                             "-o", "synth.polyphony=256", "-o", "synth.midi-bank-select=" + mode,
                              "-T", "raw", "-O", "float", "-E", "little", "-F", file.path, bank.path, input.path]
         process.standardOutput = FileHandle.standardError
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Failure("External render failed") }
+    }
+
+    // Measure one held tone. The Universal Master Volume message,
+    // the device family and CC7 are independent variables. Avoid
+    // comparing absolute gain between different rendering engines.
+    func masterResponse(_ path: URL) throws {
+        guard let bank = neiro_bank_open_ex(path.path, NEIRO_BANK_MAPPED.rawValue, nil) else {
+            throw Failure("Cannot load generated tone")
+        }
+        defer { neiro_bank_free(bank) }
+        let modes: [(String, [UInt8])] = [
+            ("gm", [0xf0, 0x7e, 0x7f, 9, 1, 0xf7]),
+            ("gs", [0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7]),
+            ("xg", [0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7])
+        ]
+        let levels: [(UInt8, UInt8)] = [(127, 127), (64, 0), (64, 17), (64, 127), (1, 0),
+                                       (0, 17), (0, 127), (0, 0), (127, 0), (127, 127)]
+        let controls: [(UInt8, UInt8)] = [(127, 0), (64, 0), (0, 0), (127, 0)]
+        print("mode,control,msb,lsb,neiro_rms_ratio,reference_rms_ratio")
+        for (mode, reset) in modes {
+            guard let synth = neiro_synth_create(bank, 48_000, 64) else { throw Failure("Cannot create synth") }
+            defer { neiro_synth_free(synth) }
+            var events: [(Int, [UInt8])] = [
+                (0, reset), (100, [0xc0, 0]), (100, [0xb0, 91, 0]),
+                (100, [0xb0, 93, 0]), (100, [0xb0, 7, 127]), (100, [0x90, 69, 110])
+            ]
+            let changes = levels + controls
+            for (i, point) in changes.enumerated() {
+                let bytes: [UInt8] = i < levels.count
+                    ? [0xf0, 0x7f, 0x7f, 4, 1, point.1, point.0, 0xf7] : [0xb0, 7, point.0]
+                events.append((600 + i * 500, bytes))
+            }
+            let end = 600 + changes.count * 500
+            events.append((end, [0x80, 69, 0]))
+            let midi = sequence(until: end) { send in
+                for (time, bytes) in events { send(time, bytes) }
+            }
+            let file = directory.appendingPathComponent("volume.raw")
+            try render(path, midi, mode, file)
+            let count = end * framesPerMS * 2
+            var a = [Float](repeating: 0, count: count)
+            var b = a
+            let input = try FileHandle(forReadingFrom: file)
+            defer { try? input.close() }
+            let size = count * MemoryLayout<Float>.stride
+            guard let pcm = try input.read(upToCount: size), pcm.count == size else {
+                throw Failure("Truncated master volume render")
+            }
+            _ = b.withUnsafeMutableBytes { pcm.copyBytes(to: $0) }
+            a.withUnsafeMutableBufferPointer { buffer in
+                var frame = 0
+                for (ms, bytes) in events {
+                    let next = ms * framesPerMS
+                    if next > frame { neiro_synth_render(synth, buffer.baseAddress! + frame * 2, next - frame) }
+                    neiro_synth_send(synth, bytes, bytes.count)
+                    frame = next
+                }
+            }
+            // Use the same 200 ms window, 180 ms after each change.
+            func rms(_ samples: [Float], _ index: Int) throws -> Double {
+                let start = (780 + index * 500) * framesPerMS * 2
+                let n = 200 * framesPerMS * 2
+                let energy = samples[start..<(start + n)].reduce(0.0) { $0 + Double($1) * Double($1) }
+                guard energy.isFinite else { throw Failure("Non-finite master volume output") }
+                return sqrt(energy / Double(n))
+            }
+            let local = try rms(a, 0), reference = try rms(b, 0)
+            guard local > 0, reference > 0 else { throw Failure("Silent master volume reference") }
+            for (i, point) in changes.enumerated() {
+                let kind = i < levels.count ? "master" : "cc7"
+                let x = try rms(a, i) / local, y = try rms(b, i) / reference
+                print("\(mode),\(kind),\(point.0),\(point.1),\(x),\(y)")
+            }
+        }
     }
 
     mutating func run(_ bankURL: URL, _ notes: [Note], calibrate: Bool = false) throws {
@@ -217,9 +304,10 @@ private struct Comparison {
         guard neiro_synth_configure(synth, NEIRO_GM.rawValue, 0, nil, 0) != 0 else {
             throw Failure("GM initialization failed")
         }
-        muteReturns { neiro_synth_send(synth, $0, $0.count) }
+        let returns = notes.first?.effects ?? .dry
+        returns.muteUnused { neiro_synth_send(synth, $0, $0.count) }
 
-        if sweep == .selected {
+        if sweep.targeted {
             for n in notes {
                 guard neiro_bank_has_region(bank, UInt16(n.bank), UInt16(n.program), -1, -1) != 0 else {
                     throw Failure("Missing SF2 preset \(n.bank):\(n.program)")
@@ -231,12 +319,18 @@ private struct Comparison {
         if peer {
             try renderPeer(bankURL, notes, pcmURL)
         } else {
-            try render(bankURL, notes, pcmURL)
+            let midi = sequence(until: notes.count * slotMS) { send in
+                returns.muteUnused { send(0, $0) }
+                for (i, note) in notes.enumerated() {
+                    note.events { ms, bytes in send(i * slotMS + ms, bytes) }
+                }
+            }
+            try render(bankURL, midi, sweep.targeted ? "gs" : "gm", pcmURL, returns)
         }
         let reference = try FileHandle(forReadingFrom: pcmURL)
         defer { try? reference.close() }
         var local = [Float](repeating: 0, count: slot * 2)
-        var remote = [Float](repeating: 0, count: window * 2)
+        var remote = [Float](repeating: 0, count: slot * 2)
         for note in notes {
             var offset = 0
             func advance(_ ms: Int) {
@@ -251,7 +345,7 @@ private struct Comparison {
             var accepted = true
             note.events { ms, bytes in
                 advance(ms)
-                if sweep == .selected && bytes[0] & 0xf0 == 0xc0 {
+                if sweep.targeted && bytes[0] & 0xf0 == 0xc0 {
                     accepted = neiro_synth_select(synth, UInt32(note.channel), UInt32(note.bank), UInt32(note.program)) != 0
                 } else {
                     neiro_synth_send(synth, bytes, bytes.count)
@@ -265,22 +359,32 @@ private struct Comparison {
             }
             let first = attackMS * framesPerMS * 2
             let samples = first..<(first + window * 2)
+            remote.withUnsafeMutableBytes { raw in _ = input.copyBytes(to: raw) }
             let localLevel = try local.withUnsafeBufferPointer { try Level(.init(rebasing: $0[samples])) }
-            let remoteLevel = try remote.withUnsafeMutableBufferPointer { buffer -> Level in
-                let bytes = UnsafeMutableRawBufferPointer(buffer)
-                let start = first * MemoryLayout<Float>.stride
-                input.copyBytes(to: bytes, from: start..<(start + bytes.count))
-                return try Level(.init(buffer))
-            }
+            let remoteLevel = try remote.withUnsafeBufferPointer { try Level(.init(rebasing: $0[samples])) }
             var selection = NeiroSelection()
             let selected = neiro_synth_selection(synth, UInt32(note.channel), &selection) != 0
             let exact = selected && selection.has_preset != 0 && selection.bank == note.bank
                 && selection.preset == note.program
-            try report(note, localLevel, remoteLevel, exact, calibrate)
+            var tail = ""
+            if sweep == .effects {
+                // The 500 ms beginning 100 ms after Note Off includes
+                // the release of any samples still playing.
+                func level(_ data: [Float]) throws -> Double {
+                    let begin = (attackMS + heldMS + 100) * framesPerMS * 2
+                    let frames = data[begin..<(begin + 500 * framesPerMS * 2)]
+                    let sum = frames.reduce(0.0) { $0 + Double($1) * Double($1) }
+                    guard sum.isFinite else { throw Failure("Non-finite release") }
+                    return 10 * log10(max(1e-18, sum / Double(frames.count)))
+                }
+                tail = ",\(returns.rawValue),\(returns.cc91),\(returns.cc93)" +
+                    (try String(format: ",%.6f,%.6f", level(local), level(remote)))
+            }
+            try report(note, localLevel, remoteLevel, exact, calibrate, tail)
         }
     }
 
-    mutating func report(_ note: Note, _ a: Level, _ b: Level, _ exact: Bool, _ calibrate: Bool) throws {
+    mutating func report(_ note: Note, _ a: Level, _ b: Level, _ exact: Bool, _ calibrate: Bool, _ suffix: String) throws {
         let value = a.rmsDB - b.rmsDB
         if calibrate {
             guard exact, !a.silent, !b.silent, a.similarity(b) > 0.99 else {
@@ -319,7 +423,7 @@ private struct Comparison {
                 fields += ",,"
             }
         }
-        print(fields)
+        print(fields + suffix)
     }
 
     func summary() throws {
@@ -351,20 +455,29 @@ private struct Comparison {
         var args = CommandLine.arguments
         let peer = args.count > 1 && args[1] == "--peer"
         if peer { args.remove(at: 1) }
+        let master = args.count == 5 && args[4] == "--master"
         guard (4...6).contains(args.count),
-              let sweep = Sweep(rawValue: args.count >= 5 ? args[4] : "--notes"),
-              (sweep == .selected) == (args.count == 6) else {
+              let sweep = Sweep(rawValue: args.count >= 5 && !master ? args[4] : "--notes"),
+              sweep.targeted == (args.count == 6) else {
             throw Failure("Expected executable, SF2, temporary directory and optional sweep")
         }
-        let targets = sweep == .selected ? try Note.targets(args[5]) : []
+        guard !peer || !master && sweep != .effects else {
+            throw Failure("External peers support the dry and pan comparisons only")
+        }
+        let targets = sweep.targeted ? try Note.targets(args[5]) : []
         let directory = URL(fileURLWithPath: args[3], isDirectory: true)
         let sine = directory.appendingPathComponent("sine.sf2")
         try TestSoundFont.data().write(to: sine, options: .withoutOverwriting)
         let test = Note(program: 0, key: 69, velocity: 127)
         var comparison = Comparison(URL(fileURLWithPath: args[1]), directory, sweep, peer: peer)
+        if master {
+            guard args[2] == "--sine" else { throw Failure("Use --master with --sine") }
+            return try comparison.masterResponse(sine)
+        }
         try comparison.run(sine, [test], calibrate: true)
         let header = "bank,program,key,velocity,result,neiro_db,reference_db,delta_db,neiro_frame,reference_frame,envelope"
-        print(header + (sweep.panning ? ",cc10,neiro_right,reference_right,delta_right" : ""))
+        let extra = sweep == .effects ? ",returns,cc91,cc93,neiro_tail_db,reference_tail_db" : ""
+        print(header + (sweep.panning ? ",cc10,neiro_right,reference_right,delta_right" : extra))
         let generated = args[2] == "--sine"
         let bank = generated ? sine : URL(fileURLWithPath: args[2])
         let programs: ClosedRange<UInt8> = generated ? 0...1 : 0...127
@@ -387,6 +500,15 @@ private struct Comparison {
         case .velocity:
             for key: UInt8 in [48, 60, 84] {
                 for value: UInt8 in [31, 62, 63, 64, 65, 96] { try batch(key, value) }
+            }
+        case .effects:
+            // Isolate one strike per synth and external process. A prior
+            // preset's reverb must not contribute to the next measurement.
+            for var note in targets {
+                for setting in Returns.allCases {
+                    note.effects = setting
+                    try comparison.run(bank, [note])
+                }
             }
         case .pan, .selected:
             for value: UInt8 in [0, 16, 32, 48, 64, 80, 96, 112, 127] {

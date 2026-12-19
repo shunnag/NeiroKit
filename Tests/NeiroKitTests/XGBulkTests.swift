@@ -222,3 +222,13 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     try #require(after.count > before.count + 32)
     #expect(after[after.count - 32] == 6)
 }
+
+@Test func xgSystemDumpDoesNotReplaceTheMidiTuningReference() throws {
+    let s = try synth()
+    s.send([0xf0, 0x43, 0x10, 0x27, 0x30, 0, 0, 10, 7, 12, 0xf7])
+    let reference = try s.snapshot()
+    s.send(dump([0, 0, 0], [0, 3, 4, 0, 127, 0, 64]))
+    #expect(try s.snapshot() != reference)
+    s.send(Wire.xgOn)
+    #expect(try s.snapshot() == reference)
+}

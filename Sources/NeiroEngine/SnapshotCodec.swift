@@ -31,18 +31,20 @@ struct SnapshotCodec {
     static let drumVelocity: UInt32 = 2048
     static let reserve: UInt32 = 4096
     static let gsReturns: UInt32 = 8192
+    static let midiTuning: UInt32 = 16384
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
-        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns
+        gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
                          _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve,
-                         _ returnsEdited: Bool) -> UInt32 {
+                         _ returnsEdited: Bool, _ reference: UInt8) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
         if reservation.edited { mask |= reserve }
         if returnsEdited { mask |= gsReturns }
+        if reference != 128 { mask |= midiTuning }
         if system != XGSystemPrograms() { mask |= systemEffects }
         for i in 0..<4 where kits[i].receiveOff != 0 { mask |= xgDrumOff; break }
         for i in 0..<32 where channels[i].xgControls.changed { mask |= controls; break }
@@ -85,6 +87,7 @@ struct SnapshotCodec {
         if mask & drumVelocity != 0 { n += 4 * 79 * 2 }
         if mask & reserve != 0 { n += 32 }
         if mask & gsReturns != 0 { n += 2 * GSReturnSettings.size }
+        if mask & midiTuning != 0 { n += 1 }
         return n
     }
 
@@ -435,9 +438,13 @@ struct SnapshotCodec {
         try require(ch.selection.program < 128 || ch.tone.source == .direct)
         try byte(&ch.paramMSB)
         try byte(&ch.paramLSB)
-        var assignment = ch.assignment.rawValue
+        // Keep 0 and 1 as single and unrestricted overlap for older saves.
+        // Only XG used byte 2. GS can store Limited Multi there without
+        // changing the size, and XG drum assignment keeps its old encoding.
+        var assignment = ch.assignment == .limited ? 2 : ch.assignment.rawValue
         try byte(&assignment, 0, 2)
-        ch.assignment = Assignment(rawValue: assignment)!
+        let gs = profile == Profile.auto || Profile.isGS(profile)
+        ch.assignment = assignment == 2 && gs ? .limited : Assignment(rawValue: assignment)!
         try flag(&ch.nrpn)
         try flag(&ch.mono)
         try flag(&ch.randomPan)
@@ -473,6 +480,10 @@ struct SnapshotCodec {
             try require(DrumSetup.oneShot(key) && drum.keys[key].noteOff)
             mask &= mask &- 1
         }
+    }
+
+    mutating func referenceTuning(_ value: inout UInt8) throws {
+        try byte(&value, 0, 255)
     }
 
     mutating func gsReturns(_ s: inout GSReturnSettings, _ profile: Int, _ dual: Bool, _ active: Bool) throws {

@@ -9,7 +9,14 @@ private let gmOff: [UInt8] = [0xf0, 0x7e, 0x7f, 9, 2, 0xf7]
     let bank = try Fixture.bank()
     for profile in [MIDIProfile.automatic, .gm, .sc88Pro, .xg, .mt32] {
         let s = try Synthesizer(soundFont: bank, configuration: .init(profile: profile, deviceNumber: 5))
-        s.send(Wire.gm)
+        if profile == .xg {
+            // GM On uses XG defaults on an explicitly selected XG
+            // module. A restored GM1 session can still exit to XG.
+            let gm = try Synthesizer(soundFont: bank, configuration: .init(profile: .gm))
+            try s.restore(gm.snapshot())
+        } else {
+            s.send(Wire.gm)
+        }
         #expect(s.selection()?.map == .gm)
         s.send([0x90, 69, 127, 0xf0, 0x7e, 0x10, 9, 2, 0xf7])
         s.send([0xf0, 0x7e, 0x7f, 9, 2, 0, 0xf7])

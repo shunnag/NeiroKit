@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.17.0.** Apple silicon can filter two voices at a time. Note Off looks up the voices for the requested key. The output limiter can take its fast path again after a peak. These changes preserve the audio buffer size and lookahead. The Swift [release benchmark](Live.md#鍵を離したとき) covers pedals, repeated pitches across parts and unmatched keys. [Compare a local SoundFont](Comparison.md) with the macOS sampler or a separate reference renderer.
+**New in 0.18.0.** GS and XG handle master volume and tuning by profile, including fades that should reach silence. This version also changes repeated GS notes, portamento, XG legato and the resolution of low XG drum keys in some combined SoundFonts.
 
-**Added in 0.16.0.** XG modulation effects read their delay lines in place. Use `neiro verify-live bank.sf2 song.mid --measure 64` to measure a local performance, or `Scripts/benchmark.sh --xg-motion --swiftpm` to test six programs with the Swift package build.
+**Added in 0.17.0.** Apple silicon can filter two voices at a time. Note Off looks up the voices for the requested key. The output limiter can take its fast path again after a peak. These changes preserve the audio buffer size and lookahead. The Swift [release benchmark](Live.md#鍵を離したとき) covers pedals, repeated pitches across parts and unmatched keys. [Compare a local SoundFont](Comparison.md) with the macOS sampler or a separate reference renderer.
 
 <details>
-<summary>Changes in 0.9.0 through 0.15.0</summary>
+<summary>Changes in 0.9.0 through 0.16.0</summary>
+
+**Added in 0.16.0.** XG modulation effects read their delay lines in place. Use `neiro verify-live bank.sf2 song.mid --measure 64` to measure a local performance, or `Scripts/benchmark.sh --xg-motion --swiftpm` to test six programs with the Swift package build.
 
 **Added in 0.15.0.** The SF2 velocity filter respects the 2.01 switch, and explicit pan modulators use their full range. Held notes can update pan and effect sends without recomputing unrelated parameters. Measure this with `--mixer-cpu` or compare the sound with [FluidSynth](#comparing-gm-output-with-fluidsynth) and [a SoundFont hardware recording](#comparing-a-soundfont-hardware-recording).
 
@@ -89,7 +91,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.17.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.18.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -175,7 +177,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.17.0, `--compare` defaults to the local Git tag `0.16.0` for both your SoundFont and the generated sine bank. Omit `--compare` to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.18.0, `--compare` defaults to the local Git tag `0.17.0` for both your SoundFont and the generated sine bank. Omit `--compare` to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -187,7 +189,7 @@ Use `--compare-timing` to compare workloads and available onset frames against t
 
 To isolate optimizations, add `--against COMMIT` to either mode. Use a trusted local commit ID (7–40 hexadecimal digits) with the same audio behavior. The script builds and runs code from the selected revision. For 0.15.0, use `Scripts/benchmark.sh --mixer-cpu --compare --against dee3ea802f80 --bank /path/to/bank.sf2` to check the mixer changes against the [corrected engine](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219).
 
-Run `Scripts/benchmark.sh --note-on --compare --frames 64 --notes 500 --bank /path/to/bank.sf2` to time [the first callback after a key press](../Benchmarks/Attacks.swift). Single notes and 8- and 32-key chords start from silence. Two more cases add eight notes over 64 held or released keys. The callback times exclude preparation and MIDI enqueue. `send_render_p99_us` includes enqueue. The times include scheduling stalls. The onset is `-1` for the two cases with existing notes. This comparison checks first-block PCM hashes and onsets against 0.16.0, without device I/O.
+Run `Scripts/benchmark.sh --note-on --compare --frames 64 --notes 500 --bank /path/to/bank.sf2` to time [the first callback after a key press](../Benchmarks/Attacks.swift). Single notes and 8- and 32-key chords start from silence. Two more cases add eight notes over 64 held or released keys. The callback times exclude preparation and MIDI enqueue. `send_render_p99_us` includes enqueue. The times include scheduling stalls. The onset is `-1` for the two cases with existing notes. This comparison checks first-block PCM hashes and onsets against 0.17.0, without device I/O.
 
 Use `Scripts/benchmark.sh --note-off --compare --frames 64 --notes 500 --bank /path/to/bank.sf2` to measure [key releases](../Benchmarks/Attacks.swift). One or four parts first hold keys 36 through 99, with 64 or 256 available voices. The timed callback releases one key, eight keys or all 64 keys on the last part. Two further cases release all 64 with sustain held or send Note Off to an idle channel. Each runs at 48 and 96 kHz. The benchmark checks the block's PCM including release tails. All onset values are `-1`. Envelope duration and pedal state determine when the sound ends.
 
@@ -195,7 +197,7 @@ A key index takes 1 KiB per 64 voice slots. Note Off filters the matches by part
 
 Use `Scripts/benchmark.sh --reset --compare --bank /path/to/bank.sf2` to include the reset in the first attack callback. The driver plays an eight-key chord with both effects sends, then submits a panic, GM System On, GS Reset (SC-55 and SC-88Pro) or XG System On (XG and XGlite) immediately followed by one or eight new keys. Four additional `xg-edited` cases change the level, Note Off, EQ and high-pass settings for two keys in each of the four drum setups before timing. The suite checks both onset and the first block's PCM hash in all 28 cases at 48 and 96 kHz.
 
-To test the [voice allocation policy](MIDI.md#同時発音数と予約), run `Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2`. The XG and original SC-55 workloads time eight more notes on part 1 after 64 held or released keys. `spread` distributes the first 64 across 15 melodic parts. `protected` starts one note on each of the other 14 melodic parts before 50 on part 1. Each SF2 layer occupies one slot. The test checks the workloads against 0.16.0 and reports changed hashes. The onset field is always `-1`. Both `--saturation --compare` and `--suite --compare` check the hashes against 0.16.0.
+To test the [voice allocation policy](MIDI.md#同時発音数と予約), run `Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2`. The XG and original SC-55 workloads time eight more notes on part 1 after 64 held or released keys. `spread` distributes the first 64 across 15 melodic parts. `protected` starts one note on each of the other 14 melodic parts before 50 on part 1. Each SF2 layer occupies one slot. The test checks the workloads against 0.17.0 and reports changed hashes. The onset field is always `-1`. Both `--saturation --compare` and `--suite --compare` check the hashes against 0.17.0.
 
 Use `--mixer-cpu` for five GS tests of held keys and continuous pan or effect sends, with the insertion bypassed. The 32-key cases hold a chord, automate CC10, automate CC91/93/94 together, or spread all four across each millisecond. The lighter eight-key case sends all four at 200 Hz. The engine checks primary inputs, secondary inputs and destinations when loading each SF2 region. Independent controllers can update only their own mix settings. The MIDI timestamps and audio buffer length are unchanged.
 
@@ -203,7 +205,7 @@ Across the eight settings with continuous edits at 48 and 96 kHz, CPU time per 6
 
 For GS, run `Scripts/benchmark.sh --gs-cpu --compare --seconds 4 --bank /path/to/bank.sf2`. The [Swift benchmark](../Benchmarks/Instrument.swift) plays chords, sustain and continuous controls through bypass (`gs-0000`) and all 64 inserts. The four digits identify the hexadecimal effect type. Both versions use CC2 as the first insert controller to keep the GS modulation wheel depth out of this comparison. The driver sets the same chorus and delay parameters in both engines. Setup is outside the timed loop. The onset threshold includes the effect of filters, sample quantization and program delays. It excludes hardware latency.
 
-Use `--xg-cpu` in place of `--live-cpu` for the XG instrument. It tests the default piano, isolated reverb and chorus returns, both returns, and a series of compressor, overdrive and auto-pan feeding both returns. It also tests a pedal performance with and without channel pressure. `--compare` checks event counts, onset frames and PCM hashes against 0.16.0 in all cases including the effect chain. The dry cases disable both system effects because a SoundFont can set its own sends even at CC91 and CC93 zero.
+Use `--xg-cpu` in place of `--live-cpu` for the XG instrument. It tests the default piano, isolated reverb and chorus returns, both returns, and a series of compressor, overdrive and auto-pan feeding both returns. It also tests a pedal performance with and without channel pressure. `--compare` checks event counts, onset frames and PCM hashes against 0.17.0 in all cases including the effect chain. The dry cases disable both system effects because a SoundFont can set its own sends even at CC91 and CC93 zero.
 
 Use `--xg-motion` to compare six XG chorus programs with reverb off and CC93 at 64. The [Swift driver](../Benchmarks/Instrument.swift) plays A4 once per second, then a separate performance of eight-key chords with pedal and continuous controls. Both run at 48 and 96 kHz. Add `--swiftpm` to any offline audio benchmark to build the same Release engine target as NeiroPlayer. The default build uses the compiler settings of the XCFramework. Swift inlining and temporary copies can differ between these builds. For a version comparison, the script builds both engines the same way.
 
@@ -224,7 +226,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.16.0` tag to compare PCM hashes under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare --all-presets --bank /path/to/bank.sf2` with the local `0.17.0` tag to compare PCM hashes under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -244,6 +246,18 @@ For variations and kits use `Scripts/compare-fluidsynth.sh --pan-at 0:0:60:100,1
 
 As of 0.15.0 the implicit velocity-to-filter route on [SF2 2.01](https://www.suonoelettronico.com/downloads/soundfont_specifications_2_1.pdf#page=53) banks uses a negative unipolar switch. Only velocities 1–63 activate it. Other supported versions retain the continuous [2.04](https://www.synthfont.com/sfspec24.pdf#page=42) response. An instrument overrides a default modulator only when its identity matches, including the secondary source. The built-in CC10 pan range is unchanged. Explicit CC10-to-pan modulators use their full amount, allowing both layers of a stereo instrument to reach the same side. These changes affect live and file playback in all profiles.
 
+Run `Scripts/compare-fluidsynth.sh --master --sine` to compare Universal Master Volume on held notes in GM, SC-88Pro and XG modes. CC7 changes provide a separate check of the control path. This measures command handling by two synthesizers. See each device's MIDI implementation for profile-specific behavior.
+
+For a controlled effects comparison, run
+`Scripts/compare-fluidsynth.sh --returns-at 0:0:60:100,128:0:38:100 bank.sf2`.
+Each address gives the SF2 bank, zero-based program, key and velocity. Each
+strike starts fresh. The five settings disable both effects, allow the
+preset's own sends at zero CCs, enable reverb alone (CC91 = 80), enable
+chorus alone (CC93 = 64), then enable both. The 800 ms held-level difference
+is calibrated against a generated sine. Compare the last two columns with
+each engine's own dry row. These raw RMS levels cover 100–600 ms after
+note-off and include the instrument's release.
+
 ### Comparing a SoundFont hardware recording
 
 Set `TEST` to a local copy of [SoundFont Spec Implementation Test v3.1 by S. Christian Collins](https://github.com/mrbumpy409/SoundFont-Spec-Test/tree/07e9de77db6f4c9fdfeacdf69b9c576e1f5f481b). The [macOS utility](../Benchmarks/Response) verifies the MIDI and bank checksums, renders in memory and reads a time-aligned 48 kHz stereo reference. Audio never goes to the device or disk. The first command tests the math with a generated sine and needs no files.
@@ -256,6 +270,18 @@ swift run --package-path Benchmarks/Response -c release response \
 ```
 
 Test 14 compares power-weighted spectral centroids relative to velocity 127 in each group. Test 22 compares normalized left and right RMS at nine pan positions. Its summary gives the largest internal-pan versus CC10 difference for each renderer separately. The mean absolute difference from the Audigy 2 ZS recording across the 40 normalized centroids in test 14 fell from 18.86 percentage points in 0.14.0 to 0.34 in 0.15.0. Disabling only the default velocity-to-cutoff modulator increased that difference to 18.60 points and left test 22 unchanged. Both tests isolate specific behaviors. The recording cannot establish full GS or XG fidelity.
+
+#### Effect sends
+
+Add `--effects` immediately after `response` in the second command to get
+96 rows for reverb (test 17) and chorus (test 18). A sweeps the instrument
+send, B sweeps CC91 or CC93 and C sweeps both. With [default modulators](https://www.suonoelettronico.com/downloads/soundfont_specifications_2_1.pdf#page=56),
+the highest CC value contributes about 20% of full send.
+Levels in dB are relative to the first strike's stereo power in each
+group. Stereo and side (half the left minus right difference) cover
+45–590 ms. The later stereo windows cover 870–1,040 and 1,150–1,400 ms
+from the strike. Values stop at −140 dB. The recording includes noise
+and uses customized effects. It does not establish factory decay times.
 
 ## MIDI profiles and mappings
 
@@ -271,7 +297,13 @@ For XG effects in bank 64, LSB 0, explicit mappings, native presets and XG alias
 
 For XG SFX kits 1 and 2, a missing dedicated kit can use the [GS kit at 128:56](../Sources/NeiroEngine/PercussionMap.swift) after a label and key-range check. Unmapped notes stay silent. For example, kit 2 routes key 37 to key 59. Note Off and drum edits still use key 37. When that kit lacks a matching key, the individual MSB 64 effect can fill the gap. For instance, key 60 (Burst) can use program 88 or GS Burst Noise at 9:125. The kit stays selected and `noteTarget(key:velocity:)` returns the preset that will play. XG follows the MU100 list and XGlite uses the PSR-E373 and PSR-E473 lists. Direct selections and user mappings keep their own key layout.
 
+XG, XGlite and the GS profiles for the SC-88 family (including the SC-55 map) take the high seven bits of Universal Master Volume. A zero high byte mutes sounding voices even if the low byte is nonzero. Other profiles keep the full 14-bit response. In XG mode, MIDI Master Tuning (Yamaha model 27h) sets the reference restored by XG System On. Selecting `.xg` as the initial profile keeps XG defaults on GM System On. With `.automatic` that message selects GM1.
+
+GS Assign Mode can replace a strike, allow partial overlap or leave repeated strikes independent. The [limited mode](MIDI.md#gs-で同じ鍵を弾き直したとき) keeps the two most recent strikes as an approximation. A strike can have multiple SF2 layers. CC84 can transfer a held note to a new key without restarting the sample. GS uses CC5 for the slide, while XG and XGlite use zero time. XG mono legato with CC65 on and no CC84 uses CC5. See [the control details](MIDI.md#ポルタメントとノートの引き継ぎ).
+
 For MSB 127, a recognized GS drum layout can serve as a fallback when a dedicated XG kit is absent. The loader checks both the label and the key ranges. For example, XG key 33 can play GS key 35 and a brush hit can use another preset. Key 19 can use the individual Finger Snaps patch or the Ethnic kit. Keys 23 and 24 can use GS sequencer beeps. These substitutions cover keys 13–84 and require matching voices. Key 29 prefers a sampled roll. Otherwise the same snare layer repeats with alternating accents while held, using a single voice per layer. Disabling Note Off prevents repeated strokes. These are approximations. See the [mapping and source tables](MIDI.md#xg). Native XG patches, direct selections and explicit mappings keep their own keys. For file playback, `preparing(for:configuration:maximumSampleBytes:)` includes the extra sounds when needed.
+
+In combined banks with a recognized XG standard kit at 128:100, missing low keys in select variants can come from the same key of that kit. The engine checks labels and key ranges and leaves velocity gaps, dedicated banks and explicit mappings intact.
 
 In XG mode the four default alternate groups are hi-hats, triangles, surdos and scratches. Recognized regular XG kits and GS substitutes let non-looping hits on keys 13–84 decay after key-up. Brushes 26 and 28, roll 29, whistles 71 and 72 and long guiro 74 respond to Note Off. Looped samples also take Note Off by default. The original key's `3n rr 09` switch overrides this behavior. Direct preset selections, user mappings and XGlite keep their own Note Off behavior. A snapshot with explicit Note Off reception on a one-shot key requires 0.12 or later.
 
@@ -326,7 +358,7 @@ Call `let saved = try synth.snapshot()` and `try synth.restore(saved)` on a seri
 
 Restoring stops sounding voices and clears effect tails. The target keeps its SoundFont, mapping rules, preferred reset mode, device number, sample rate, polyphony and output gain. MIDI addresses resolve again against this configuration. An unavailable direct preset becomes silent. If restoration fails, playback continues unchanged.
 
-In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles, VL selections or edits, non-default GS insertion settings, equalizer edits, additional XG effects, voice reservations or controller settings and incomplete SysEx payloads longer than 1,024 bytes require version 2. Recheck the required buffer size before saving. Versions before 0.9 reject version 2. Version 0.9 rejects snapshots with new optional XG sections. The 16-byte GS return section (bit 13) needs 0.14 or later. Saved kits keep their per-key groups when restored. Resetting the synth loads the current factory groups. The APIs may allocate temporary memory.
+In C, allocate the byte count returned by `neiro_synth_snapshot_size(synth)`. Store exactly the number of bytes returned by `neiro_synth_snapshot(synth, buffer, capacity)`. Pass that size to `neiro_synth_restore(synth, buffer, size)`, which returns 1 on success. All three return 0 on failure. Version 1 is a fixed length, little-endian format with a payload CRC. The engine continues to read and write version 1 for earlier settings. XGlite profiles, VL selections or edits, non-default GS insertion settings, equalizer edits, additional XG effects, voice reservations or controller settings and incomplete SysEx payloads longer than 1,024 bytes require version 2. Recheck the required buffer size before saving. Versions before 0.9 reject version 2. Version 0.9 rejects snapshots with new optional XG sections. The 16-byte GS return section (bit 13) needs 0.14 or later. Use 0.18 or later to restore GS Limited Multi and the optional XG master tuning reference (bit 14, one byte). Saved kits keep their per-key groups when restored. Resetting the synth loads the current factory groups. The APIs may allocate temporary memory.
 
 ## C host integration
 
