@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Measure the live callback that receives Note On, separately from sustain.
+// Measure the live callback that receives Note On or Note Off, separately from sustain.
 // No device, clock waits, audio files or memory allocation in a timed block.
 import Darwin
 import Foundation
@@ -14,9 +14,18 @@ private func check(_ ok: Bool, _ message: StaticString) {
 
 private enum Load: String {
     case single, chord, cluster, held, releasing, spread, protected
+    case lift, liftChord, liftAll, liftPedal, liftMissing
+    static let releases: [Load] = [.lift, .liftChord, .liftAll, .liftPedal, .liftMissing]
     static let standard: [Load] = [.single, .chord, .cluster, .held, .releasing]
     static let saturation: [Load] = [.held, .releasing, .spread, .protected]
-    var keys: Int { self == .single ? 1 : self == .cluster ? 32 : 8 }
+    var keys: Int {
+        switch self {
+        case .single, .lift: 1
+        case .cluster: 32
+        case .liftAll, .liftPedal, .liftMissing: 64
+        default: 8
+        }
+    }
     var multi: Bool { self == .spread || self == .protected }
     var prior: Bool { self == .held || self == .releasing || multi }
 
@@ -32,7 +41,7 @@ private enum Load: String {
 }
 
 private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int, trials: Int,
-                     micros: Double, prefix: String, reset: [UInt8]?) {
+                     micros: Double, prefix: String, reset: [UInt8]?, parts: Int) {
     let left = UnsafeMutablePointer<Float>.allocate(capacity: frames)
     let right = UnsafeMutablePointer<Float>.allocate(capacity: frames)
     defer { left.deallocate(); right.deallocate() }
@@ -55,7 +64,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
     var hash: UInt64 = 14695981039346656037
     var onset = -1
     neiro_live_panic(live)
-    let lastChannel: UInt8 = load.multi ? 15 : 0
+    let lastChannel: UInt8 = load.multi ? 15 : UInt8(max(1, parts) - 1)
     for part in 0...lastChannel where part != 9 {
         send(0xb0 | part, 91, 0)
         send(0xb0 | part, 93, 0)
@@ -64,7 +73,14 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         // Clear earlier notes outside the measured callback. Fill the
         // 64-voice instrument before timing the replacement workloads.
         for part in 0...lastChannel where part != 9 { send(0xb0 | part, 120, 0) }
-        if reset != nil {
+        if parts > 0 {
+            // Each part uses the same 64 keys. Each layer can occupy a
+            // different slot. Silence and pedal setup stay outside timing.
+            for part in 0...lastChannel {
+                send(0xb0 | part, 64, load == .liftPedal ? 127 : 0)
+                for key: UInt8 in 36...99 { send(0x90 | part, key, 94) }
+            }
+        } else if reset != nil {
             // Give each reset playing voices and both system sends. Any
             // leaked audio from this chord would also corrupt the onset.
             if edited {
@@ -105,7 +121,17 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
                 check(ok != 0, "Reset rejected")
             }
         }
-        for i in 0..<count { send(0x90, UInt8(first + i), 115) }
+        if parts > 0 {
+            // Use another channel to measure a release with no matching
+            // voice, even though the keys are sounding on adjacent parts.
+            let part = load == .liftMissing ? lastChannel + 1 : lastChannel
+            let start: UInt8 = count == 64 ? 36 : count == 8 ? 65 : 69
+            for key in start..<(start + UInt8(count)) {
+                send(0x80 | part, key, 0)
+            }
+        } else {
+            for i in 0..<count { send(0x90, UInt8(first + i), 115) }
+        }
         let queued = mach_absolute_time()
         render()
         let end = mach_absolute_time()
@@ -122,7 +148,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
             hash = (hash ^ UInt64(l.bitPattern)) &* 1099511628211
             hash = (hash ^ UInt64(r.bitPattern)) &* 1099511628211
         }
-        if trial == trials - 1 && !load.prior {
+        if trial == trials - 1 && !load.prior && parts == 0 {
             var base = 0
             while base < rate {
                 for i in 0..<frames where max(abs(left[i]), abs(right[i])) >= 1e-6 {
@@ -151,8 +177,9 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
     static func main() {
         let args = CommandLine.arguments
         let saturation = args.count == 5 && args[4] == "--saturation"
+        let lifting = args.count == 5 && args[4] == "--note-off"
         let resetting = args.count == 5 && args[4] == "--reset"
-        guard args.count == 4 || saturation || resetting, let frames = Int(args[2]), (1...4096).contains(frames),
+        guard args.count == 4 || saturation || resetting || lifting, let frames = Int(args[2]), (1...4096).contains(frames),
               let trials = Int(args[3]), (1...10000).contains(trials) else { exit(2) }
         var base = mach_timebase_info_data_t()
         check(mach_timebase_info(&base) == KERN_SUCCESS && base.denom != 0, "Clock unavailable")
@@ -167,7 +194,10 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         print("rate,frames,case,trials,keys,onset_frame,p50_us,p95_us,p99_us,max_us,send_render_p99_us,late,pcm_hash")
         let profiles: [(NeiroProfile, String, [UInt8]?)]
         let loads: [Load]
-        if resetting {
+        if lifting {
+            profiles = [(NEIRO_AUTO, "off64-", nil), (NEIRO_AUTO, "off256-", nil)]
+            loads = Load.releases
+        } else if resetting {
             let gm: [UInt8] = [0xf0, 0x7e, 0x7f, 9, 1, 0xf7]
             let gs: [UInt8] = [0xf0, 0x41, 0x10, 0x42, 0x12, 0x40, 0, 0x7f, 0, 0x41, 0xf7]
             let xg: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, 0, 0, 0x7e, 0, 0xf7]
@@ -185,7 +215,8 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         }
         for rate in [48000, 96000] {
             for (profile, prefix, reset) in profiles {
-                let synth = neiro_synth_create(bank, Double(rate), 64)
+                let parts = lifting ? (prefix == "off64-" ? 1 : 4) : 0
+                let synth = neiro_synth_create(bank, Double(rate), UInt32(64 * max(1, parts)))
                 check(synth != nil, "Cannot initialize synthesizer")
                 let trim = NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue
                 let live: OpaquePointer?
@@ -203,7 +234,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
                 defer { neiro_live_free(live) }
                 for load in loads {
                     measure(live, load, rate: rate, frames: frames, trials: trials,
-                            micros: micros, prefix: prefix, reset: reset)
+                            micros: micros, prefix: prefix, reset: reset, parts: parts)
                 }
             }
         }

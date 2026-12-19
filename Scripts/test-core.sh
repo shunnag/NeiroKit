@@ -35,7 +35,22 @@ grep -E '^rate=44100 quantum=97 blocks=228 budgetUs=[0-9.]+ cpuUs=[0-9.]+ corePe
     grep -F 'rate=384000 quantum=4096 blocks=47 '
 "$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64 --trace-cpu |
     grep -E '^rate=48000 quantum=64 blocks=375 .* worstCpuUs=[0-9.]+ lateBoth=[0-9]+ maxLateCpuUs=[0-9.]+$'
-for bad in '--trace-cpu' '--measure 64 --trace-cpu --trace-cpu' '--rate 7999' '--rate 384001' '--rate off' '--measure 0' '--measure 4097' '--measure 0.5'; do
+# Repeat the same validated performance. Keep interleaved timings in sync
+# without preloading a second copy of the bank for each trial.
+"$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 97 --trials 3 > "$work/runs.txt"
+test "$(wc -l < "$work/runs.txt")" -eq 4
+head -n 1 "$work/runs.txt" | grep -q '^frames='
+test "$(grep -c '^rate=48000 quantum=97 blocks=248 ' "$work/runs.txt")" = 3
+printf '\n\n' | "$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64 --trials stdin --trace-cpu > "$work/runs.txt"
+test "$(wc -l < "$work/runs.txt")" -eq 3
+head -n 1 "$work/runs.txt" | grep -q '^frames='
+test "$(grep -c '^rate=48000 quantum=64 blocks=375 .* lateBoth=' "$work/runs.txt")" = 2
+if printf 'x' | "$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64 --trials stdin > /dev/null 2>&1; then
+    echo "Unexpected request on standard input" >&2
+    exit 1
+fi
+for bad in '--trials 2' '--measure 64 --trials 0' '--measure 1 --trials 1001' '--measure 64 --trials invalid' \
+           '--measure 2 --trials 2 --trials 1' '--trace-cpu' '--measure 64 --trace-cpu --trace-cpu' '--rate 7999' '--rate 384001' '--rate off' '--measure 0' '--measure 4097' '--measure 0.5'; do
     if "$cli" verify-live "$work/sine.sf2" "$work/one.mid" $bad > /dev/null 2>&1; then
         echo "Unexpected timing argument $bad" >&2
         exit 1
@@ -84,6 +99,33 @@ Scripts/compile-engine.sh "$work/Engine.o"
 # Keep the optional external comparator buildable without installing FluidSynth.
 xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -ISources/NeiroCore/include \
     "$work/Engine.o" Sources/NeiroTestSupport/TestSoundFont.swift Benchmarks/GMReference.swift -o "$work/compare"
+xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" Benchmarks/AppleSampler.swift -o "$work/apple"
+mkdir "$work/peer"
+"$work/compare" --peer "$work/apple" --sine "$work/peer" --notes > "$work/peer.csv"
+awk -F, 'NR == 1 { if ($1 != "bank" || $11 != "envelope") exit 1; next }
+           { if ($5 != "paired" || $11 + 0 < 0.99) exit 1 }
+           END { if (NR != 4) exit 1 }' "$work/peer.csv"
+# Sending CC10 before the sampler has processed its first block can leave
+# every patch centered. Exercise the two endpoints on the generated tone.
+mkdir "$work/pan-peer"
+"$work/compare" --peer "$work/apple" --sine "$work/pan-peer" --pan > "$work/peer-pan.csv"
+awk -F, 'NR > 1 && $2 == 0 {
+             if ($12 == 0 && $14 != "" && $14 + 0 < 0.01) left++
+             if ($12 == 127 && $14 + 0 > 0.99) right++
+         }
+         END { if (NR != 19 || left != 1 || right != 1) exit 1 }' "$work/peer-pan.csv"
+# A peer that exits successfully but returns a partial frame is still invalid.
+cat > "$work/short-peer" <<'SH'
+#!/bin/sh
+printf 'short' > "$3"
+SH
+chmod +x "$work/short-peer"
+mkdir "$work/short"
+if "$work/compare" --peer "$work/short-peer" --sine "$work/short" --notes 2> "$work/short.log"; then
+    echo "Accepted truncated peer output" >&2
+    exit 1
+fi
+grep -q 'Expected 76800 stereo Float32 frames' "$work/short.log"
 flags=(-std=c++17 -O2 -mmacosx-version-min=15.0 -Wall -Wextra -Wpedantic -ISources/NeiroCore/include)
 xcrun clang++ "${flags[@]}" -c Tests/NeiroCoreChecks/LiveChecks.cpp -o "$work/LiveChecks.o"
 xcrun swiftc -target "$target" "$work/Engine.o" "$work/LiveChecks.o" -lc++ -o "$work/LiveChecks"

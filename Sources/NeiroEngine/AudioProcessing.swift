@@ -53,7 +53,11 @@ public func limitPlanar(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMuta
                         _ count: UInt32, _ gain: Double, _ recovery: Double) -> Double {
     var i = 0, gain = gain
     let frames = Int(count)
-    if gain == 1 {
+    // At the end of exponential recovery, the next step can be smaller
+    // than half an ulp. Once the state is fixed and rounds to unity in
+    // Float, quiet samples need no work. Keep the exact Double for peaks.
+    let stable = gain == 1 || (gain < 1 && Float(gain) == 1 && gain.plusProduct(1 - gain, recovery) == gain)
+    if stable {
         let threshold = SIMD4<Float>(repeating: 0.999)
         while i + 16 <= frames {
             var safe = SIMDMask<SIMD4<Int32>>(repeating: true)

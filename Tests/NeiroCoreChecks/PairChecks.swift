@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+#if arch(arm64)
+enum PairChecks {
+    static func run() {
+        let handle = openBank(CommandLine.arguments[1], nil, 0)!
+        defer { freeBank(handle) }
+        let bank = UnsafePointer<Bank>(handle).pointee
+        for depth in [0, 16, 24] { check(bank, depth) }
+    }
+
+    private static func check(_ original: Bank, _ depth: Int) {
+        var bank = original
+        let tone = bank.presets.baseAddress!
+        let first = tone.pointee.regions[0]
+        let tables = Tables.shared!
+        let storage = Storage()
+        defer { withExtendedLifetime(storage) {} }
+        let la = try! storage.make(2) { first }
+        let lb = la + 1
+        let block = try! storage.allocate(Float.self, count: 134)
+        block.initialize(repeating: -1, count: 134)
+        let left = block + 1, right = block + 68
+        let decoded = try! storage.allocate(Float.self, count: 700)
+        for i in 0..<700 { decoded[i] = Float((i * 2671 % 811) - 405) / 405 }
+        // Both SF2 chunks may be unaligned. Give each lane different
+        // content and keep guards on either side of the two workspaces.
+        let high = try! storage.allocate(UInt8.self, count: 1_401) + 1
+        let low = try! storage.allocate(UInt8.self, count: 701) + 1
+        if depth != 0 {
+            for i in 0..<1_400 { high[i] = UInt8(truncatingIfNeeded: i * 79 + i / 11) }
+            for i in 0..<700 { low[i] = UInt8(truncatingIfNeeded: i * 47 + 1) }
+            bank.high = UnsafeRawPointer(high)
+            bank.low = depth == 16 ? nil : UnsafePointer(low)
+        }
+        let capacity = 2 * Resampler.scratchCount
+        let scratch = try! storage.allocate(Float.self, count: capacity + 2) + 1
+        scratch[-1] = 29
+        scratch[capacity] = -29
+        var passed = 0, rejected = 0, tooWide = 0
+        for k in 0..<8_192 {
+            let frames = 1 + k % 64, rate = [8_000.0, 44_100, 48_000, 96_000][(k >> 6) & 3]
+            let edge = depth != 0 && (k >> 8) & 15 == 15 && frames == 64
+            let wider = edge && k & 64 != 0
+            func make(_ lane: Int, _ layer: UnsafeMutablePointer<Region>) -> Voice {
+                let n = k + lane * 907
+                var r = first
+                r.begin = depth == 0 ? (n & 512 == 0 ? 220 : 0x7fff0000) : 12 + 331 * lane
+                r.end = r.begin + 320
+                r.loopBegin = r.begin + 12
+                r.loopEnd = r.begin + 270
+                r.pcm = depth == 0 ? UnsafePointer(decoded + 331 * lane) : nil
+                r.gen[.modes] = 1
+                r.gen[.filterCutoff] = Float(5400 + n % 6300)
+                r.gen[.filterQ] = Float(n % 301 + 5)
+                r.gen[.volDelay] = -32768
+                r.gen[.volAttack] = -32768
+                r.gen[.volHold] = -32768
+                r.gen[.volDecay] = -32768
+                r.gen[.volSustain] = Float((n % 11) * 16)
+                r.gen[.volRelease] = -2400
+                r.gen[.modDelay] = -32768
+                r.gen[.modAttack] = -32768
+                r.gen[.modHold] = -32768
+                r.gen[.modDecay] = -32768
+                layer.pointee = r
+                var v = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
+                let key = 38 + n % 40
+                v.start(Channel(), tone: tone, layer: layer, part: lane, key: key,
+                        sampleKey: key, velocity: 51 + n % 74, serial: UInt64(lane + 1), rate: rate)
+                for _ in 0..<(4 + n % 17) { _ = v.tick(bank, rate) }
+                if n & 2 == 0 { v.off(Channel().xgPitch, rate) }
+                if v.dirtied { _ = v.tick(bank, rate) }
+                let origin = Double(r.begin + 49)
+                v.position = origin + Double(n & 1023) / 1024
+                v.stride = [0.026, 0.5, 1, 1.71875, 1.3, 3, 0.383333, 1.00012][(n >> 3) & 7]
+                if edge {
+                    let points = Resampler.scratchCount - 34 + ((wider && lane == (k >> 7) & 1) ? 1 : 0)
+                    v.stride = (Double(points) + 0.25) / 63
+                }
+                v.resampler.setStride(v.stride)
+                if lane == 1 {
+                    switch (k >> 8) & 15 {
+                    case 1: v.dirtied = true
+                    case 2: v.position = Double(r.loopEnd) - 1
+                    case 3: v.position = Double(r.begin) + 10
+                    case 4: v.steady = false
+                    case 5: v.fadeLength = 12
+                    case 6: v.volume.stage = .release; v.volume.remaining = frames - 1
+                    case 7: v.filter.bypass = true
+                    default: break
+                    }
+                }
+                return v
+            }
+            var a = make(0, la), b = make(1, lb)
+            var x = a, y = b
+            left[-1] = 2; right[-1] = 3
+            left[frames] = 4; right[frames] = 5
+            left[0] = 6; right[0] = 7
+            let success = depth == 0
+                ? Voice.pair(&a, &b, left, right, frames)
+                : Voice.pairMapped(&a, &b, left, right, frames, bank, scratch)
+            precondition(scratch[-1] == 29 && scratch[capacity] == -29)
+            if wider {
+                precondition(!success)
+                tooWide += 1
+            }
+            if success {
+                precondition((k >> 8) & 15 == 0 || (k >> 8) & 15 >= 8)
+                for i in 0..<frames {
+                    let l = x.tick(bank, rate), r = y.tick(bank, rate)
+                    precondition(l.bitPattern == left[i].bitPattern && r.bitPattern == right[i].bitPattern,
+                                 "Pair at \(k), depth \(depth), frame \(i)")
+                    passed += 2
+                }
+            } else {
+                precondition(left[0] == 6 && right[0] == 7)
+                rejected += 1
+            }
+            precondition(left[-1] == 2 && right[-1] == 3 && left[frames] == 4 && right[frames] == 5)
+            func compare(_ v: Voice, _ reference: Voice) {
+                precondition(v.position == reference.position && v.age == reference.age)
+                precondition(v.volume.level == reference.volume.level && v.volume.remaining == reference.volume.remaining)
+                precondition(v.modulation.level == reference.modulation.level && v.modulation.remaining == reference.modulation.remaining)
+                precondition(v.filter.x1 == reference.filter.x1 && v.filter.x2 == reference.filter.x2)
+                precondition(v.filter.y1 == reference.filter.y1 && v.filter.y2 == reference.filter.y2)
+            }
+            compare(a, x)
+            compare(b, y)
+        }
+        let input = depth == 0 ? "prepared" : "\(depth)-bit"
+        print("Verified \(passed) paired voice samples and \(rejected) fallbacks (\(input))")
+        precondition(passed > 190_000 && rejected >= 3_584)
+        precondition(depth == 0 || tooWide == 4)
+    }
+}
+#endif

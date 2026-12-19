@@ -74,8 +74,13 @@ struct Synth: BitwiseCopyable {
         voices = try VoicePool(polyphony, storage: storage)
         let corners = modules[0].effects.eq.corners
         voiceFilters = try storage.make(1) { try XGVoiceFilters(corners, polyphony, storage) }
-        samples = try storage.allocate(Float.self, count: Mix.blockSize)
-        scratch = try storage.allocate(Float.self, count: Resampler.scratchCount)
+        samples = try storage.allocate(Float.self, count: Mix.blockSize * 2)
+        #if arch(arm64)
+        let lanes = bank.high == nil ? 1 : 2
+        #else
+        let lanes = 1
+        #endif
+        scratch = try storage.allocate(Float.self, count: Resampler.scratchCount * lanes)
         integerMix = try storage.allocate(Float.self, count: Mix.blockSize * 2)
         reset()
     }
@@ -145,6 +150,9 @@ struct Synth: BitwiseCopyable {
         let filterLayers = voiceFilters.pointee.enabled
         let eqParts = modules[0].effects.eq.parts
         let eqActive = modules[0].effects.eq.active
+        #if arch(arm64)
+        let mapped = bank.high != nil
+        #endif
         var offset = 0
         while offset < frames {
             let outL = left + offset * stride, outR = right + offset * stride
@@ -161,13 +169,40 @@ struct Synth: BitwiseCopyable {
             if dual { modules[1].mix.clear() }
             if split { modules[0].mix.attack.update(repeating: .zero, count: count) }
             if xg != 0 { modules[0].effects.xg.clearMix() }
+            #if arch(arm64)
+            var second = -1
+            #endif
             for i in 0..<voices.limit where voices.slots[i].region != nil {
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
+                #if arch(arm64)
+                // Process adjacent voices together, then send each to the
+                // mixer in its original position and at its original age.
+                let paired = i == second
+                let age = paired ? v.pointee.age &- UInt64(count) : v.pointee.age
+                let samples = paired ? self.samples + Mix.blockSize : self.samples
+                var ready = paired
+                if !paired && count >= 16 && !v.pointee.filter.bypass && i + 1 < voices.limit {
+                    if v.pointee.steady {
+                        ready = mapped
+                            ? Voice.pairMapped(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize,
+                                               count, bank, scratch)
+                            : Voice.pair(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize, count)
+                    } else if count >= 24 && v.pointee.filterEnvelopeOnly {
+                        ready = mapped
+                            ? Voice.pairMapped(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize,
+                                               count, bank, scratch, movingAt: rate)
+                            : Voice.movingPair(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize, count, rate)
+                    }
+                    if ready { second = i + 1 }
+                }
+                #else
                 let age = v.pointee.age
-                let active = v.pointee.roll.active
+                let ready = false
+                #endif
+                let active = ready ? count : (v.pointee.roll.active
                     ? v.pointee.playRoll(bank, rate, count, samples, scratch)
-                    : v.pointee.render(bank, rate, samples, count, scratch: scratch)
+                    : v.pointee.render(bank, rate, samples, count, scratch: scratch))
                 if filterLayers {
                     voiceFilters.pointee.apply(i, Int(v.pointee.eqIndex), age == 0, samples, active)
                 }

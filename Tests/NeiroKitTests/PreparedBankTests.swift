@@ -236,3 +236,78 @@ private let second = SoundFontAddress(bank: 0, program: 1)
         #expect(marks == [1, 1, 1])
     }
 }
+
+// Compare a decoded block with an independent, unprepared synth using
+// short reads. Every pair crosses part and port boundaries. The channels
+// have different levels, pans, filters and effect sends.
+@Test func preparedFilteredVoicesKeepSlotOrderAcrossControllerAndEnvelopeChanges() throws {
+    let zone = Fixture.Zone(generators: [
+        (8, 8_400), (9, 84), (25, -32768), (26, -6400), (27, -32768), (28, -4800),
+        (29, 660), (30, -6700), (33, -32768), (34, -6900), (35, -32768),
+        (36, -4800), (37, 140), (38, -6811), (54, 1), (53, 0)
+    ])
+    for rate in [44_100, 96_000] {
+        let bank = try Fixture.bank(Fixture.sf2(depth: 24, zones: [zone]))
+        let prepared = try bank.preparing([first, second, .init(bank: 128, program: 0)])
+        let ref = try Synthesizer(soundFont: bank, sampleRate: rate, polyphony: 9)
+        let fast = try Synthesizer(soundFont: prepared, sampleRate: rate, polyphony: 9)
+        func send(_ bytes: [UInt8], _ port: MIDIPort = .a) {
+            for s in [ref, fast] { s.send(bytes, port: port) }
+        }
+        func compare(_ frames: Int) {
+            var expected = [Float]()
+            while expected.count < 2 * frames {
+                expected += ref.render(frames: min(11, frames - expected.count / 2))
+            }
+            let block = fast.render(frames: frames)
+            #expect(block.elementsEqual(expected, by: { $0.bitPattern == $1.bitPattern }))
+            #expect(fast.activeVoices == ref.activeVoices)
+        }
+
+        send(Wire.xgOn)
+        send([0xb0, 10, 21, 91, 53, 93, 5, 74, 74])
+        send([0xb1, 10, 94, 91, 13, 93, 51, 74, 56], .b)
+        for key: UInt8 in [36, 38, 46, 51] {
+            send([0x90, key, 102])
+            send([0x91, key + 7, 93], .b)
+        }
+        compare(957)
+        send([0x80, 38, 0, 0xe0, 39, 78])
+        send([0xb1, 11, 107, 64, 127, 0x81, 53, 0], .b)
+        compare(191)
+        send([0x90, 56, 65, 57, 78])
+        send([0xb1, 64, 0], .b)
+        compare(2_065)
+        #expect(fast.activeVoices > 0)
+        send([0xb0, 123, 0])
+        send([0xb1, 123, 0], .b)
+        compare(2_048)
+        #expect(fast.activeVoices == 0)
+    }
+}
+
+@Test func preparedKeyReleasesStayOnTheirOwnPortAcrossMaskWordsAndReuse() throws {
+    let bank = try Fixture.bank().preparing([first])
+    let s = try Synthesizer(soundFont: bank, sampleRate: 44_000, polyphony: 131)
+    for _ in 0..<65 {
+        s.send([0x90, 127, 101])
+        s.send([0x90, 127, 119], port: .b)
+    }
+    s.send([0x90, 0, 91])
+    _ = s.render(frames: 27)
+    #expect(s.activeVoices == 131)
+    s.send([0xb0, 120, 0])
+    #expect(s.activeVoices == 65)
+    for _ in 0..<66 { s.send([0x90, 0, 97]) }
+    _ = s.render(frames: 27)
+    #expect(s.activeVoices == 131)
+    for _ in 0..<65 {
+        s.send([0x80, 127, 0], port: .b)
+        s.send([0x90, 0, 0])
+    }
+    _ = s.render(frames: 1_024)
+    #expect(s.activeVoices == 1)
+    s.send([0x80, 0, 0])
+    _ = s.render(frames: 1_024)
+    #expect(s.activeVoices == 0)
+}

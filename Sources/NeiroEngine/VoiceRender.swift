@@ -6,15 +6,22 @@ private extension Envelope {
     func limit(_ n: Int) -> Int { stage == .sustain || stage == .done ? n : min(n, remaining) }
 }
 
+// Advance both envelopes in the recursive filter loop. Their levels
+// have independent slopes and the caller stops at either stage boundary.
 private struct Filtered: SampleProcessor {
     var filter: Filter
-    var amplitude: Float
-    let multiplier, delta, gain, modGain: Float
+    var amplitude: SIMD2<Float>
+    let multiplier, delta: SIMD2<Float>
+    let gain, modGain: Float
 
     @inline(__always)
     mutating func process(_ x: Float) -> Float {
-        let output = filter.processActive(x) * gain * amplitude * modGain
-        amplitude = delta.plusProduct(amplitude, multiplier)
+        let output = filter.processActive(x) * gain * amplitude.x * modGain
+        #if arch(arm64)
+        amplitude = delta.addingProduct(amplitude, multiplier)
+        #else
+        amplitude = delta + amplitude * multiplier
+        #endif
         return output
     }
 }
@@ -101,8 +108,9 @@ extension Voice {
                 var amp = volume.level
                 let multiplier = volume.multiplier, delta = volume.delta
                 let gain = gain, modGain = modGain
-                var filtered = Filtered(filter: filter, amplitude: amp, multiplier: multiplier,
-                                        delta: delta, gain: gain, modGain: modGain)
+                var filtered = Filtered(filter: filter, amplitude: SIMD2(amp, modulation.level),
+                                        multiplier: SIMD2(multiplier, modulation.multiplier),
+                                        delta: SIMD2(delta, modulation.delta), gain: gain, modGain: modGain)
                 var unfiltered = Unfiltered()
                 // A steady voice can cross the next control tick but not an
                 // envelope boundary. Otherwise stop at the first of the two.
@@ -149,18 +157,24 @@ extension Voice {
                 }
                 if success {
                     count = length
-                    modulation.move(count)
                     if !filter.bypass {
-                        filter = filtered.filter
-                        volume.level = filtered.amplitude
-                    } else if volume.remaining == 0 || (multiplier == 1 && delta == 0) {
-                        for i in n..<(n + count) { samples[i] = samples[i] * gain * amp * modGain }
-                    } else {
-                        for i in n..<(n + count) {
-                            samples[i] = samples[i] * gain * amp * modGain
-                            amp = delta.plusProduct(amp, multiplier)
+                        if modulation.remaining != 0 {
+                            modulation.level = filtered.amplitude.y
+                            modulation.remaining -= count
                         }
-                        volume.level = amp
+                        filter = filtered.filter
+                        volume.level = filtered.amplitude.x
+                    } else {
+                        modulation.move(count)
+                        if volume.remaining == 0 || (multiplier == 1 && delta == 0) {
+                            for i in n..<(n + count) { samples[i] = samples[i] * gain * amp * modGain }
+                        } else {
+                            for i in n..<(n + count) {
+                                samples[i] = samples[i] * gain * amp * modGain
+                                amp = delta.plusProduct(amp, multiplier)
+                            }
+                            volume.level = amp
+                        }
                     }
                     if volume.remaining != 0 { volume.remaining -= count }
                     age &+= UInt64(count)

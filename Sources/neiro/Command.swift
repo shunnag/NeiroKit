@@ -10,7 +10,7 @@ struct Command {
     neiro inspect <bank.sf2>
     neiro check-gm <bank.sf2>
     neiro probe   <bank.sf2>
-    neiro verify-live <bank.sf2> <song.mid> [--rate HZ] [--measure FRAMES [--trace-cpu]]
+    neiro verify-live <bank.sf2> <song.mid> [--rate HZ] [--measure FRAMES [--trace-cpu] [--trials N|stdin]]
     neiro play    <bank.sf2> <song.mid>
     neiro render  <bank.sf2> <song.mid> <new.wav>
     neiro resolve <bank.sf2> <msb> <lsb> <program> [--channel 1...16]
@@ -28,6 +28,8 @@ struct Command {
     --rate selects 8000...384000 Hz (default 48000). --measure adds a fixed
     1...4096-frame timing run, including MIDI submission and rendering.
     Add --trace-cpu to sample the thread clock around each timed block.
+    --trials repeats the timing passes with the same prepared samples.
+    Use 1...1000 runs (default 1), or stdin for one trial per LF until EOF.
     """
 
     @MainActor static func main() async {
@@ -59,6 +61,10 @@ struct Command {
                 guard let size = Int(value), (1...4096).contains(size) else { throw NeiroError.output(usage) }
                 return size
             }
+            let repeatOption = try option("--trials")
+            guard let trials = TimingTrials(repeatOption ?? "1"), repeatOption == nil || measure != nil else {
+                throw NeiroError.output(usage)
+            }
             let traceCPU = args.contains("--trace-cpu")
             if let i = args.firstIndex(of: "--trace-cpu") { args.remove(at: i) }
             guard let command = args.first, !traceCPU || measure != nil, channel == nil || command == "resolve",
@@ -77,7 +83,9 @@ struct Command {
                 config.profile = mode
             }
             let bank = try SoundFont(url: URL(fileURLWithPath: args[1]))
-            print("\(bank.name) · \(bank.bitDepth)-bit · \(bank.presets.count) presets")
+            if repeatOption == nil {
+                print("\(bank.name) · \(bank.bitDepth)-bit · \(bank.presets.count) presets")
+            }
             switch command {
             case "inspect":
                 for p in bank.presets { print("\(p.bank)\t\(p.program)\t\(p.name)") }
@@ -106,10 +114,12 @@ struct Command {
                 print("\(pick.map.rawValue) · \(pick.kind.rawValue) · ch \(number) · \(pick.msb)/\(pick.lsb)/\(pick.program) → \(target) · \(pick.resolution.rawValue)\(reason)")
             default:
                 let file = try MIDIFile(contentsOf: URL(fileURLWithPath: args[2]))
-                print(String(format: "%d MIDI events · %.3f seconds", file.events.count, file.duration))
+                if repeatOption == nil {
+                    print(String(format: "%d MIDI events · %.3f seconds", file.events.count, file.duration))
+                }
                 if command == "verify-live" {
                     try LiveCheck(file: file, bank: bank, configuration: config, polyphony: polyphony,
-                                  rate: rate).run(measuring: measure, traceCPU: traceCPU)
+                                  rate: rate).run(measuring: measure, traceCPU: traceCPU, trials: trials)
                 } else if command == "play" {
                     let player = MIDIPlayer()
                     try await player.play(file, soundFont: bank, polyphony: polyphony, configuration: config)

@@ -137,13 +137,18 @@ struct Filter {
     var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
     var b0 = 1.0, a1 = 0.0, a2 = 0.0
     var previousCutoff: Float = -1, previousQ: Float = -1
+    // A filter envelope moves cutoff without changing resonance.
+    private var resonance = 1.0
     var bypass = true
 
     mutating func configure(_ rate: Double, _ cutoff: Float, _ quality: Float) {
         let cents = cutoff.clamped(1500, 13_500), q = quality.clamped(0, 960)
         if cents == previousCutoff && q == previousQ { return }
         previousCutoff = cents
-        previousQ = q
+        if previousQ != q {
+            previousQ = q
+            resonance = q == 0 ? 1 : pow(10.0, Double(min(q, 400)) / 200)
+        }
         let frequency = 8.1757989156 * exp2(Double(cents) / 1200)
         let off = (cents >= 13_500 || frequency >= rate * 0.49) && q == 0
         if off != bypass {
@@ -155,7 +160,6 @@ struct Filter {
         bypass = off
         if off { return }
         let angle = 2 * Double.pi * min(0.48, frequency / rate)
-        let resonance = pow(10.0, Double(min(q, 400)) / 200)
         let alpha = sin(angle) / (1.41421356237 * resonance)
         let cosine = cos(angle), a0 = 1 + alpha
         b0 = (1 - cosine) / (2 * a0 * sqrt(resonance))

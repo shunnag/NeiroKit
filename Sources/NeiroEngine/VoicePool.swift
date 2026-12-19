@@ -9,10 +9,45 @@ struct VoicePool {
     var reserve = VoiceReserve()
     private var population = VoicePopulation()
 
+    // Keep one bit per physical slot for each original MIDI key. The
+    // part and gate are checked against the live voice. A voice may
+    // end or be reset anywhere in the renderer. Its bit is harmless
+    // while region is nil and moves when the slot is reused.
+    let keyWords: Int
+    let keys: UnsafeMutablePointer<UInt64>
+
+    @inline(__always)
+    private func index(_ slot: Int, _ previous: Int, _ key: Int) {
+        let chunk = slot >> 6
+        let bit = UInt64(1) &<< slot
+        keys[previous &* keyWords &+ chunk] &= ~bit
+        keys[key &* keyWords &+ chunk] |= bit
+    }
+
+    @inline(__always)
+    func matching(_ part: Int, _ key: Int, _ action: (UnsafeMutablePointer<Voice>) -> Void) {
+        let words = keys + key &* keyWords
+        var base = 0
+        while base < limit {
+            var bits = words[base >> 6]
+            while bits != 0 {
+                let i = base &+ bits.trailingZeroBitCount
+                bits &= bits &- 1
+                let voice = slots.baseAddress! + i
+                if voice.pointee.region != nil && voice.pointee.channel == part {
+                    action(voice)
+                }
+            }
+            base &+= 64
+        }
+    }
+
     init(_ count: Int, storage: Storage) throws {
         guard let tables = Tables.shared else { throw Failure.noMemory }
         let empty = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
         slots = try storage.buffer(repeating: empty, count: count)
+        keyWords = (count + 63) >> 6
+        keys = try storage.buffer(repeating: UInt64(0), count: 128 * keyWords).baseAddress!
     }
 
     mutating func trackAdditions() {
@@ -97,6 +132,7 @@ struct VoicePool {
         tone.pointee.play(key: sampleKey, velocity: velocity) { layer in
             let i = allocate(part, tone, layer, serial, rate)
             if i < 0 || (slots[i].region != nil && slots[i].note == serial) { return false }
+            index(i, slots[i].key, key)
             slots[i].start(ch, tone: tone, layer: layer, part: part, key: key,
                            sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate)
             include(i)
@@ -154,7 +190,13 @@ extension Synth {
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0
         let slots = voices.slots
-        if mono || single || group != 0 {
+        if single && !mono && group == 0 {
+            voices.matching(part, key) { v in
+                v.pointee.pressed = false
+                v.pointee.sostenuto = false
+                v.pointee.volume.finish(Int(rate * 0.005))
+            }
+        } else if mono || group != 0 {
             for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
                 if mono || (single && slots[i].key == key) || (group != 0 && slots[i].drumKey.group == group) {
                     slots[i].pressed = false
@@ -173,15 +215,18 @@ extension Synth {
         // Release the gated layers of the oldest still-depressed Note On.
         // On a mixed XG drum hit an unlooped layer may decay on its own.
         var first = UInt64.max
-        let slots = voices.slots
-        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part &&
-            slots[i].key == key && slots[i].pressed && slots[i].drumKey.noteOff {
-            first = min(first, slots[i].note)
+        voices.matching(part, key) { v in
+            if v.pointee.pressed && v.pointee.drumKey.noteOff {
+                first = min(first, v.pointee.note)
+            }
         }
-        for i in 0..<voices.limit where slots[i].region != nil && slots[i].note == first &&
-            slots[i].channel == part && slots[i].key == key && slots[i].drumKey.noteOff {
-            slots[i].pressed = false
-            if !slots[i].sostenuto && channels[part].cc[64] < 64 { slots[i].off(channels[part].xgPitch, rate) }
+        voices.matching(part, key) { v in
+            if v.pointee.note == first && v.pointee.drumKey.noteOff {
+                v.pointee.pressed = false
+                if !v.pointee.sostenuto && channels[part].cc[64] < 64 {
+                    v.pointee.off(channels[part].xgPitch, rate)
+                }
+            }
         }
     }
 

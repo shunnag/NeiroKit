@@ -216,6 +216,51 @@ enum VoiceChecks {
         print("Verified \(checked) combinations of controller updates and custom routes")
     }
 
+    // Compare the key index with the old full scan. Voice reuse can
+    // follow a natural end, a partial reset or stealing on another port.
+    // The original key can differ from the SF2 key after drum routing.
+    private static func keyIndex(_ tone: Tone, _ storage: Storage) {
+        let channel = Channel()
+        var seed: UInt64 = 193
+        func draw(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 32) % UInt64(bound))
+        }
+        var checked = 0
+        for n in [1, 2, 7, 63, 64, 65, 127, 128, 129, 256, 1023, 1024] {
+            var pool = try! VoicePool(n, storage: storage)
+            let slots = pool.slots
+            for serial in 1...(4 * n + 500) {
+                if serial > n && serial % 5 == 0 {
+                    slots[draw(n)].region = nil
+                    pool.trim()
+                }
+                if serial > n && serial % 461 == 0 {
+                    let port = draw(2)
+                    for i in 0..<pool.limit where slots[i].channel / 16 == port {
+                        slots[i].region = nil
+                    }
+                    pool.trim()
+                }
+                let part = serial % 3 == 0 ? 31 : draw(32)
+                let key = serial % 7 == 0 ? 0 : serial % 3 == 0 ? 127 : draw(128)
+                pool.trigger(channel, tone, part, key, 69, 102, UInt64(serial), 48_000)
+                for (p, k) in [(part, key), (draw(32), draw(128)), (31, 127), (part ^ 16, key)] {
+                    let expected = (0..<pool.limit).filter { i in
+                        slots[i].region != nil && slots[i].key == k && slots[i].channel == p
+                    }
+                    var actual: [Int] = []
+                    pool.matching(p, k) { voice in
+                        actual.append(slots.baseAddress!.distance(to: voice))
+                    }
+                    precondition(actual == expected, "Key index capacity \(n), trial \(serial)")
+                    checked += 1
+                }
+            }
+        }
+        print("Verified \(checked) indexed key searches against full scans")
+    }
+
     static func run() {
         let handle = openBank(CommandLine.arguments[1], nil, 0)!
         defer { freeBank(handle) }
@@ -228,7 +273,12 @@ enum VoiceChecks {
         allocation(tone, storage)
         reservedAllocation(tone, storage)
         repeatedAllocation(tone, storage)
+        keyIndex(tone, storage)
         controllerRoutes(bank, tone, storage)
+        FilterEnvelopeChecks.run(bank, tone, storage)
+        #if arch(arm64)
+        MovingPairChecks.run(bank, tone, storage)
+        #endif
         // Rate edits on a held key must preserve the oscillator phase.
         var oscillator = LFO()
         oscillator.setup(48_000, -32_768, 0, 0, 0)

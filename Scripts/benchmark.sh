@@ -8,7 +8,8 @@ usage() {
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing] [--all-presets]
        Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
-       Scripts/benchmark.sh (--note-on | --reset) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
+       Scripts/benchmark.sh --controllers [--bank FILE] [--trace-cpu] [--compare | --compare-timing]
+       Scripts/benchmark.sh (--note-on | --note-off | --reset) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh (--gs-cpu | --mixer-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
@@ -24,7 +25,7 @@ Add --swiftpm to an offline run to build the engine using Swift Package Manager
 as in NeiroPlayer. By default the script uses the XCFramework compiler settings.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
-Add --trace-cpu to --live-cpu, --xg-cpu, --xg-motion, --gs-cpu or --mixer-cpu
+Add --trace-cpu to --live-cpu, --xg-cpu, --xg-motion, --gs-cpu, --mixer-cpu or --controllers
 to sample the thread clock around each block and show the worst frame.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
@@ -33,13 +34,15 @@ GS Reset (SC-55 and SC-88Pro) or XG On (XG and XGlite) in the same callback.
 The xg-edited cases also change all four drum setups before each reset.
 --saturation times eight new notes after sending 64 held or released notes
 to one or more XG and SC-55 parts.
+--controllers sends up to 256 messages per 64-frame callback at 96 kHz.
+--note-off releases 1, 8 or 64 keys with 64- and 256-voice budgets.
 --mixer-cpu moves CC10 and the GS effect sends on 8 and 32 held keys.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.15.0, including effects.
---compare-timing checks the workload and available onset frames against 0.15.0
+--compare requires identical PCM with the local Git tag 0.16.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.16.0
 and counts changed PCM hashes. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -54,16 +57,18 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no reset=no saturation=no trialCount=no duration=no suite=no
+controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
+        --controllers) controls=yes; offline=yes ;;
         --trace-cpu) trace=--trace-cpu; offline=yes ;;
         --swiftpm) swiftpm=yes; offline=yes ;;
         --suite) offline=yes; suite=yes ;;
         --bank) bank=${2:?Missing bank}; shift ;;
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --note-on) offline=yes; attack=yes ;;
+        --note-off) offline=yes; release=yes ;;
         --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
@@ -92,9 +97,16 @@ while (($#)); do
     esac
     shift
 done
+if [[ $release == yes ]]; then
+    if [[ $attack == yes ]]; then usage >&2; exit 2; fi
+    attack=yes
+fi
 if [[ $mixer == yes && $gs == yes ]]; then usage >&2; exit 2; fi
 if [[ $mixer == yes ]]; then gs=yes; fi
-if [[ -n $trace && $live == no && $gs == no ||
+if [[ -n $trace && $live == no && $gs == no && $controls == no ||
+      $controls == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ||
+                            $saturation == yes || $suite == yes || $sweep == yes ||
+                            $duration == yes || $frames != 64 ) ||
       $device == no && $hardware == yes || $device == yes && $offline == yes ||
       $trialCount == yes && $device == no && $attack == no && $reset == no && $saturation == no && $suite == no ||
       $suite == yes && ( $live == yes || $gs == yes || $attack == yes || $reset == yes ) ||
@@ -126,7 +138,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.15.0
+    tag=0.16.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -200,13 +212,15 @@ run_swift() {
        ! grep -q 'neiro_live_send_sysex' "$work/Sources/NeiroCore/include/NeiroCore.h"; then
         set -- -DNEIRO_NO_LIVE_SYSEX "$@"
     fi
+    if [[ $benchmark == Instrument ]]; then set -- "$@" Benchmarks/ThreadTiming.swift; fi
     xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
         "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
     echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
     : > "$work/$name.csv"
     local -a modes=()
     if [[ $benchmark == Attacks ]]; then
-        if [[ $reset == no && $saturation == no ]]; then modes+=(""); fi
+        if [[ $reset == no && $saturation == no && $release == no ]]; then modes+=(""); fi
+        if [[ $release == yes || $suite == yes ]]; then modes+=(--note-off); fi
         if [[ $reset == yes || $suite == yes ]]; then modes+=(--reset); fi
         if [[ $saturation == yes || $suite == yes ]]; then modes+=(--saturation); fi
     else
@@ -229,20 +243,6 @@ swift_case() {
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
 if [[ $live == yes || $gs == yes || $suite == yes ]]; then swift_case Instrument "$seconds"; fi
 if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes || $live == yes ]]; then exit 0; fi
-# Compile C++ drivers with Clang and link the Swift runtime with swiftc.
-link_client() {
-    local output=$1 client=$2
-    shift 2
-    local -a includes=() objects=()
-    for arg in "$@"; do
-        case "$arg" in
-            -I*|-D*) includes+=("$arg");;
-            *) objects+=("$arg");;
-        esac
-    done
-    "$cxx" "${flags[@]}" "${includes[@]}" -c "$client" -o "$output.o"
-    xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$output.o" "${objects[@]}" -lc++ -o "$output"
-}
 if [[ $device == yes ]]; then
     audio=(-fobjc-arc -ISources/NeiroCore/include -ISources/NeiroAudio/include)
     xcrun clang -O3 -mmacosx-version-min=15.0 "${audio[@]}" -c Sources/NeiroAudio/Audio.m -o "$work/Audio.o"
@@ -257,37 +257,41 @@ if [[ $device == yes ]]; then
     exit
 fi
 
-run_render() {
-    local name=$1
+# Each library version uses the same offline Swift driver. Only the
+# current one also measures a separate, prepared bank.
+build_offline() {
+    local out=$1
     shift
-    link_client "$work/$name" Benchmarks/Render.cpp "$@"
+    xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
+        "$@" Benchmarks/ThreadTiming.swift Benchmarks/Offline.swift -o "$work/$out"
+}
+run_render() {
+    local name=$1 driver=$2 mode=$3 presets=presets
+    if [[ $mode == prepared ]]; then presets=prepared-presets; fi
     echo "# $name, 48000 Hz"
-    "$work/$name" "$bank" "$frames" "$seconds" | tee "$work/$name.csv"
+    "$work/$driver" "$bank" "$mode" "$frames" "$seconds" | tee "$work/$name.csv"
     cut -d, -f1-4,13 "$work/$name.csv" > "$work/$name.hashes"
     if [[ $sweep == yes ]]; then
-        link_client "$work/sweep" Benchmarks/Presets.cpp "$@"
-        "$work/sweep" "$bank" | tee -a "$work/$name.hashes"
+        "$work/$driver" "$bank" "$presets" | tee -a "$work/$name.hashes"
     fi
 }
 if [[ $compare == yes ]]; then
-    run_render "v$tag" "${baseline[@]}"
+    build_offline previous-offline "${baseline[@]}"
 fi
-run_render mapped "${current[@]}"
-run_render prepared -DNEIRO_BENCH_PREPARE "${current[@]}"
-diff -u "$work/mapped.hashes" "$work/prepared.hashes"
-if [[ $compare == yes ]]; then compare_versions "v$tag" mapped; fi
+build_offline offline "${current[@]}"
+if [[ $controls == no ]]; then
+    if [[ $compare == yes ]]; then run_render "v$tag" previous-offline mapped; fi
+    run_render mapped offline mapped
+    run_render prepared offline prepared
+    diff -u "$work/mapped.hashes" "$work/prepared.hashes"
+    if [[ $compare == yes ]]; then compare_versions "v$tag" mapped; fi
+fi
 run_controllers() {
-    local name=$1
-    shift
-    link_client "$work/$name" Benchmarks/Controllers.cpp "$@"
+    local name=$1 driver=$2
     echo "# $name, 96000 Hz, 64 frames"
-    "$work/$name" "$bank" | tee "$work/$name.csv"
+    "$work/$driver" "$bank" controllers ${trace:+"$trace"} | tee "$work/$name.csv"
     cut -d, -f1,2,8,9 "$work/$name.csv" > "$work/$name.hashes"
 }
-if [[ $compare == yes ]]; then
-    run_controllers "controllers-v$tag" "${baseline[@]}"
-fi
-run_controllers controllers "${current[@]}"
-if [[ $compare == yes ]]; then
-    compare_versions "controllers-v$tag" controllers
-fi
+if [[ $compare == yes ]]; then run_controllers "controllers-v$tag" previous-offline; fi
+run_controllers controllers offline
+if [[ $compare == yes ]]; then compare_versions "controllers-v$tag" controllers; fi

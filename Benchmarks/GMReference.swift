@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Local diagnostic. FluidSynth runs as a separate command-line program.
+// Local diagnostic. FluidSynth or another reference renderer runs out of process.
 // All temporary MIDI and raw PCM files stay in the caller's scratch directory.
 import Darwin
 import Foundation
@@ -149,15 +149,47 @@ private struct Comparison {
     let executable: URL
     let directory: URL
     let sweep: Sweep
+    let peer: Bool
     private var balances = [Double]()
     private var correction = 0.0
     private var differences = [Double]()
     private var silentPairs = 0, oneSided = 0, otherPresets = 0
 
-    init(_ executable: URL, _ directory: URL, _ sweep: Sweep) {
+    init(_ executable: URL, _ directory: URL, _ sweep: Sweep, peer: Bool) {
         self.sweep = sweep
         self.executable = executable
         self.directory = directory
+        self.peer = peer
+    }
+
+    // One external process per batch. The timeline exposes the same sample
+    // offsets as the live GM input and needs no SMF parser on the peer side.
+    private func renderPeer(_ bank: URL, _ notes: [Note], _ output: URL) throws {
+        var events = ""
+        for (index, note) in notes.enumerated() {
+            note.events { ms, bytes in
+                let frame = index * slot + ms * framesPerMS
+                let b = bytes.count == 3 ? bytes[2] : 0
+                events += "\(frame) \(bytes[0]) \(bytes[1]) \(b)\n"
+            }
+        }
+        let end = slot * notes.count
+        events += "\(end) 0 0 0\n"
+        let timeline = directory.appendingPathComponent("timeline.txt")
+        try Data(events.utf8).write(to: timeline, options: .atomic)
+        let task = Process()
+        task.executableURL = executable
+        task.arguments = [bank.path, timeline.path, output.path]
+        task.standardOutput = FileHandle.standardError
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationReason == .exit, task.terminationStatus == 0 else {
+            throw Failure("External renderer stopped with status \(task.terminationStatus)")
+        }
+        let size = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard size == end * 2 * MemoryLayout<Float>.size else {
+            throw Failure("Expected \(end) stereo Float32 frames from the external renderer")
+        }
     }
 
     func render(_ bank: URL, _ notes: [Note], _ file: URL) throws {
@@ -195,8 +227,12 @@ private struct Comparison {
             }
         }
         let pcmURL = directory.appendingPathComponent("notes.raw")
-        try render(bankURL, notes, pcmURL)
         defer { try? FileManager.default.removeItem(at: pcmURL) }
+        if peer {
+            try renderPeer(bankURL, notes, pcmURL)
+        } else {
+            try render(bankURL, notes, pcmURL)
+        }
         let reference = try FileHandle(forReadingFrom: pcmURL)
         defer { try? reference.close() }
         var local = [Float](repeating: 0, count: slot * 2)
@@ -312,7 +348,9 @@ private struct Comparison {
     }
 
     private static func run() throws {
-        let args = CommandLine.arguments
+        var args = CommandLine.arguments
+        let peer = args.count > 1 && args[1] == "--peer"
+        if peer { args.remove(at: 1) }
         guard (4...6).contains(args.count),
               let sweep = Sweep(rawValue: args.count >= 5 ? args[4] : "--notes"),
               (sweep == .selected) == (args.count == 6) else {
@@ -323,7 +361,7 @@ private struct Comparison {
         let sine = directory.appendingPathComponent("sine.sf2")
         try TestSoundFont.data().write(to: sine, options: .withoutOverwriting)
         let test = Note(program: 0, key: 69, velocity: 127)
-        var comparison = Comparison(URL(fileURLWithPath: args[1]), directory, sweep)
+        var comparison = Comparison(URL(fileURLWithPath: args[1]), directory, sweep, peer: peer)
         try comparison.run(sine, [test], calibrate: true)
         let header = "bank,program,key,velocity,result,neiro_db,reference_db,delta_db,neiro_frame,reference_frame,envelope"
         print(header + (sweep.panning ? ",cc10,neiro_right,reference_right,delta_right" : ""))

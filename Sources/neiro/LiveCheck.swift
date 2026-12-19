@@ -3,6 +3,37 @@ import Darwin
 import Foundation
 import NeiroKit
 
+enum TimingTrials {
+    case count(Int)
+    case input
+
+    init?(_ value: String) {
+        if value == "stdin" { self = .input }
+        else if let n = Int(value), (1...1000).contains(n) { self = .count(n) }
+        else { return nil }
+    }
+
+    // Keep synchronization outside both passes. The parent can alternate
+    // two builds on the same prepared song with one blank line per trial.
+    func run(_ trial: () throws -> Void) throws {
+        switch self {
+        case .count(let n):
+            for _ in 0..<n { try trial() }
+        case .input:
+            while true {
+                guard fflush(nil) == 0 else { throw NeiroError.output("Cannot write timing results.") }
+                var next: UInt8 = 0
+                let received = Darwin.read(STDIN_FILENO, &next, 1)
+                if received == 0 { return }
+                if received < 0 && errno == EINTR { continue }
+                guard received > 0 else { throw NeiroError.output("Cannot read trial request.") }
+                guard next == 10 else { throw NeiroError.output("Send one newline per trial.") }
+                try trial()
+            }
+        }
+    }
+}
+
 // A timestamped input stream shared by the correctness and timing passes.
 // Use rounded audio frames first, then convert to host ticks just once.
 struct LiveSequence {
@@ -75,7 +106,7 @@ struct LiveCheck {
         return try bank.preparing(for: file, configuration: configuration, maximumSampleBytes: 512 * 1024 * 1024)
     }
 
-    func run(measuring size: Int?, traceCPU: Bool) throws {
+    func run(measuring size: Int?, traceCPU: Bool, trials: TimingTrials) throws {
         let ref = try MIDIRenderer(file: file, soundFont: bank, sampleRate: rate,
                                    polyphony: polyphony, tail: 0, configuration: configuration)
         let ready = try prepare()
@@ -121,8 +152,10 @@ struct LiveCheck {
               "polyphony=\(polyphony)")
         guard differences == 0 && live.overruns == 0 else { throw NeiroError.output("Live playback mismatch.") }
         if let size {
-            try measure(input, ready: ready, frames: size, expected: hash, messages: stream.event,
-                        traceCPU: traceCPU)
+            try trials.run {
+                try measure(input, ready: ready, frames: size, expected: hash, messages: stream.event,
+                            traceCPU: traceCPU)
+            }
         }
     }
 }

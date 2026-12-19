@@ -110,6 +110,15 @@ struct Resampler {
         return sum
     }
 
+    // Index in 1/1024 sample units. The last phase has its own kernel.
+    // Do not carry phase 512 into the next source sample.
+    @inline(__always)
+    func interiorProducts(_ samples: UnsafePointer<Float>, _ index: Int, _ origin: Int) -> SIMD4<Float> {
+        let phase = ((index & 1023) + 1) >> 1
+        let start = (index >> 10) &- origin
+        return products(samples + start, band + phase * 32)
+    }
+
     // Preserve the exact order of the 4-lane reduction on arm64.
     @inline(__always)
     private func reduce(_ a: SIMD4<Float>, _ b: SIMD4<Float>,
@@ -151,11 +160,9 @@ struct Resampler {
         var p = position
         @inline(__always)
         func next() -> SIMD4<Float> {
-            // Do not carry phase 512 into the next source sample.
             let index = simd_long(SIMD2(p * 1024, 0)).x
-            let center = index >> 10, phase = ((index & 1023) + 1) >> 1
             p += step
-            return products(samples + (center &- initial), band + phase * 32)
+            return interiorProducts(samples, index, initial)
         }
         var i = 0
         #if arch(arm64)

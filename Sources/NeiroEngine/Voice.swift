@@ -18,6 +18,9 @@ struct Voice {
     // Set at a control tick. Merely entering sustain between two ticks
     // does not mean the final value has reached the filter yet.
     var envelopeHeld = false
+    // A full control tick has established the pitch, gain and filter.
+    // Any change to their sources invalidates this via dirtied.
+    private(set) var filterEnvelopeOnly = false
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
     var vl = false
@@ -49,7 +52,7 @@ struct Voice {
     // cents/centibels. Interpolate the complement of the precomputed
     // attenuation curve. The amplitude envelope stays linear in gain.
     @inline(__always)
-    private func modulationValue(_ linear: Float) -> Float {
+    func modulationValue(_ linear: Float) -> Float {
         if modulation.stage != .attack || (pitchEnv == 0 && filterEnv == 0) { return linear }
         let x = linear.clamped(0, 1) * 127
         let i = min(Int(x), 126)
@@ -354,6 +357,16 @@ struct Voice {
             if audible && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
             return
         }
+        if filterEnvelopeOnly && !dirtied {
+            controlCutoff = cutoff.plusProduct(filterEnv, modulationValue(level))
+            envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
+            steady = envelopeHeld
+            if audible {
+                if fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
+                else { filter.configure(rate, controlCutoff, q) }
+            }
+            return
+        }
         let env = modulationValue(level)
         let usesLFO = pitchLFO != 0 || filterLFO != 0 || volumeLFO != 0 || gsWave.level2 != 0
         let mod = usesLFO ? lfo.value(age) : 0
@@ -374,8 +387,10 @@ struct Voice {
         // event changes its routes or releases the voice.
         envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
         let fixedEnvelope = (pitchEnv == 0 && filterEnv == 0) || envelopeHeld
-        steady = !usesLFO && pitchVibrato == 0 && !gsWave.active && fixedEnvelope &&
+        let fixedControls = !usesLFO && pitchVibrato == 0 && !gsWave.active &&
             age >= glideFrames && age >= pitchSweep.end
+        steady = fixedControls && fixedEnvelope
+        filterEnvelopeOnly = fixedControls && pitchEnv == 0 && filterEnv != 0
         if audible { prepareOutput(rate) }
         dirtied = false
     }
