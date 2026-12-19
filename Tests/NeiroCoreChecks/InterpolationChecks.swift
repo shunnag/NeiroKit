@@ -14,11 +14,11 @@ enum InterpolationChecks {
         defer { freeBank(handle) }
         let bank = UnsafePointer<Bank>(handle).pointee
         let first = bank.presets[0].regions[0]
-        precondition(first.end - first.begin >= 320)
+        precondition(first.length >= 320)
         let storage = Storage()
         defer { withExtendedLifetime(storage) {} }
         let decoded = try! storage.allocate(Float.self, count: 320)
-        for i in 0..<320 { decoded[i] = bank.sample(first, first.begin + i) }
+        for i in 0..<320 { decoded[i] = bank.sample(first, i) }
         // Offset by a float to exercise unaligned vector stores. Keep a
         // guard sample on both sides of variable-length output blocks.
         let buffer = try! storage.allocate(Float.self, count: 66)
@@ -33,12 +33,12 @@ enum InterpolationChecks {
         var verified = 0, scalar = 0
         for mode in 0...2 {
             let r = try! storage.make(1) { Region() }
-            r.pointee.begin = mode == 2 ? 0x7fff0000 : first.begin
-            r.pointee.end = r.pointee.begin + 128
+            r.pointee.poolOffset = mode == 2 ? 0x7fff0000 : first.poolOffset
+            r.pointee.length = 128
             r.pointee.pcm = mode == 0 ? nil : UnsafePointer(decoded)
             // Straddle every rounding boundary, including phase 512.
             for half in stride(from: 1, to: 1024, by: 2) {
-                let at = Double(r.pointee.begin + 32) + Double(half) / 1024
+                let at = Double(32) + Double(half) / 1024
                 for position in [at.nextDown, at, at.nextUp] {
                     for step in [0.5, 1.0, 1.71875] {
                         filter.setStride(step)
@@ -56,7 +56,7 @@ enum InterpolationChecks {
             }
             // Exercise the padded edge kernel with 64-frame requests,
             // including ties one ulp above or below a phase boundary.
-            for base in [r.pointee.begin, r.pointee.begin + 1, r.pointee.end - 17] {
+            for base in [0, 1, r.pointee.length - 17] {
                 for half in stride(from: 1, to: 1024, by: 2) {
                     let at = Double(base) + Double(half) / 1024
                     for position in [at.nextDown, at, at.nextUp] {
@@ -78,12 +78,12 @@ enum InterpolationChecks {
             }
             for start in [0, 1, 15, 16, 36] {
                 for length in [1, 2, 3, 8, 13, 15, 16, 17, 31, 32, 33, 47, 65, 92] {
-                    r.pointee.loopBegin = r.pointee.begin + start
+                    r.pointee.loopBegin = start
                     r.pointee.loopEnd = r.pointee.loopBegin + length
                     for wrapped in [false, true] {
                         for loop in [false, true] {
-                            let begin = Double(wrapped ? r.pointee.loopBegin : r.pointee.begin)
-                            let end = Double(loop ? r.pointee.loopEnd : r.pointee.end)
+                            let begin = Double(wrapped ? r.pointee.loopBegin : 0)
+                            let end = Double(loop ? r.pointee.loopEnd : r.pointee.length)
                             for step in [0.001, 0.089, 0.31, 0.5, 0.999, 1.0, 1.3, 3.87, 7.1] {
                                 filter.setStride(step)
                                 let positions = [begin, begin + 0.9999, begin + 14.9, end - 29.1, end - 15.25, end - 0.04]
@@ -118,12 +118,12 @@ enum InterpolationChecks {
             // Force wide interior, attack and loop windows at the largest
             // step that fits a full block, then straddle the workspace limit.
             // A failure must leave both the cursor and processor untouched.
-            r.pointee.end = r.pointee.begin + 320
-            r.pointee.loopBegin = r.pointee.begin + 16
-            r.pointee.loopEnd = r.pointee.begin + 300
+            r.pointee.length = 320
+            r.pointee.loopBegin = 16
+            r.pointee.loopEnd = 300
             let capacity = Resampler.scratchCount
             let edge = Double(capacity - 34) / 63
-            let front = Double(r.pointee.begin)
+            let front = 0.0
             let back = Double(r.pointee.loopEnd)
             for (p, loop, wrapped) in [(front, false, false), (front + 24.75, false, false),
                                        (front + 16.5, true, true), (back - 189.25, true, false)] {
@@ -143,7 +143,7 @@ enum InterpolationChecks {
                     }
                     var exact = p
                     for i in 0..<64 {
-                        precondition(exact < Double(loop ? r.pointee.loopEnd : r.pointee.end))
+                        precondition(exact < Double(loop ? r.pointee.loopEnd : r.pointee.length))
                         let one = filter.sample(bank, r, exact, loop, wrapped)
                         precondition((one * Float(i + 1)).bitPattern == block[i].bitPattern)
                         exact += step

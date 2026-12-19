@@ -154,8 +154,8 @@ enum VoiceChecks {
     private static func controllerRoutes(_ bank: Bank, _ tone: Tone, _ storage: Storage) {
         let layer = try! storage.make(1) { tone.pointee.regions[0] }
         layer.pointee.gen[.modes] = 1
-        layer.pointee.loopBegin = layer.pointee.begin
-        layer.pointee.loopEnd = layer.pointee.end
+        layer.pointee.loopBegin = 0
+        layer.pointee.loopEnd = layer.pointee.length
         let tables = Tables.shared!
         let rate = 48_000.0
         var checked = 0
@@ -291,8 +291,8 @@ enum VoiceChecks {
         let output = try! storage.allocate(Float.self, count: 64)
         let scratch = try! storage.allocate(Float.self, count: Resampler.scratchCount)
         let layer = try! storage.make(1) { first }
-        let decoded = try! storage.allocate(Float.self, count: first.end - first.begin)
-        bank.decode(start: first.begin, count: first.end - first.begin, into: decoded)
+        let decoded = try! storage.allocate(Float.self, count: first.length)
+        bank.decode(start: first.poolOffset, count: first.length, into: decoded)
         let route = Modulator(source: 0x81, destination: UInt16(Generator.filterCutoff.rawValue),
                               amount: -700, amountSource: 0, transform: 0)
         let custom = try! storage.copy([route])
@@ -302,7 +302,7 @@ enum VoiceChecks {
                 var r = first
                 r.pcm = variant & 1 == 0 ? nil : UnsafePointer(decoded)
                 r.gen[.modes] = variant & 2 == 0 ? 1 : 3
-                r.loopBegin = r.begin + 29
+                r.loopBegin = 29
                 r.loopEnd = r.loopBegin + [1, 7, 32, 85][(variant >> 2) & 3]
                 r.gen[.filterCutoff] = variant & 4 == 0 ? 13_500 : 8_400
                 r.gen[.filterQ] = variant & 4 == 0 ? 0 : 40

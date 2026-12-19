@@ -50,7 +50,7 @@ extension Voice {
             let length = Double(layer.pointee.loopEnd - layer.pointee.loopBegin)
             position = begin + fmod(position - begin, length)
         }
-        if position >= Double(layer.pointee.end) { region = nil; return 0 }
+        if position >= Double(layer.pointee.length) { region = nil; return 0 }
         guard let bank else { position += stride; return 0 }
         let sample = resampler.sample(bank, layer, position, loop, wrapped)
         position += stride
@@ -199,7 +199,7 @@ extension Voice {
             var n = dirtied || age & 15 == 0 ? 0 : min(frames, 16 - Int(age & 15))
             n = modulation.limit(volume.limit(n))
             if n != 0 && volume.stage != .delay {
-                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.end)
+                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.length)
                 var moved = 0
                 while moved < n && position < end {
                     position += stride

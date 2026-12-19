@@ -52,7 +52,7 @@ extension Voice {
                 // Finish the last fade and stop instead of latching the roll.
                 guard pressed && drumKey.noteOff else { region = nil; return i }
                 roll.next(rate)
-                position = Double(layer.pointee.begin)
+                position = 0
                 wrapped = false
                 volume.strike(after: 0)
                 modulation.strike(after: Int(roll.modulationDelay))

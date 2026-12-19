@@ -311,7 +311,7 @@ struct Voice {
         region = layer
         preset = tone
         sampleMode = UInt8(truncatingIfNeeded: Int(layer.pointee.gen[.modes])) & 3
-        position = Double(layer.pointee.begin)
+        position = 0
         channel = part
         note = serial
         self.key = key

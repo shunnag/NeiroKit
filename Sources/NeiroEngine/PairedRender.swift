@@ -12,8 +12,8 @@ extension Voice {
             (volume.stage != .sustain && volume.remaining < frames) { return false }
         if modulation.stage != .sustain && modulation.stage != .done && modulation.remaining < frames { return false }
         let loop = sampleMode == 1 || (sampleMode == 3 && !releasing)
-        let begin = wrapped ? layer.pointee.loopBegin : layer.pointee.begin
-        let end = loop ? layer.pointee.loopEnd : layer.pointee.end
+        let begin = wrapped ? layer.pointee.loopBegin : 0
+        let end = loop ? layer.pointee.loopEnd : layer.pointee.length
         let first = position - 15
         return first >= Double(begin) && first.plusProduct(Double(frames - 1), stride) + 33 <= Double(end)
     }
@@ -83,7 +83,7 @@ extension Voice {
                      _ outB: UnsafeMutablePointer<Float>, _ frames: Int) -> Bool {
         guard let la = a.region, let lb = b.region, let pcmA = la.pointee.pcm, let pcmB = lb.pointee.pcm,
               a.interior(la, frames), b.interior(lb, frames) else { return false }
-        processPair(&a, &b, outA, outB, frames, pcmA, pcmB, la.pointee.begin &+ 15, lb.pointee.begin &+ 15)
+        processPair(&a, &b, outA, outB, frames, pcmA, pcmB, 15, 15)
         return true
     }
 
@@ -103,8 +103,10 @@ extension Voice {
         let base = simd_long(SIMD2(a.position, b.position))
         let first = base &- 15
         let right = scratch + Resampler.scratchCount
-        bank.decode(start: first.x, count: min(sizes.x, la.pointee.end - first.x), into: scratch)
-        bank.decode(start: first.y, count: min(sizes.y, lb.pointee.end - first.y), into: right)
+        bank.decode(start: la.pointee.poolOffset + first.x,
+                    count: min(sizes.x, la.pointee.length - first.x), into: scratch)
+        bank.decode(start: lb.pointee.poolOffset + first.y,
+                    count: min(sizes.y, lb.pointee.length - first.y), into: right)
         if let rate {
             return processMoving(&a, &b, outA, outB, frames, rate, UnsafePointer(scratch), UnsafePointer(right),
                                  base.x, base.y)
@@ -122,7 +124,7 @@ extension Voice {
         guard movingReady(a, b, frames), let la = a.region, let lb = b.region,
               let pcmA = la.pointee.pcm, let pcmB = lb.pointee.pcm,
               a.interior(la, frames, moving: true), b.interior(lb, frames, moving: true) else { return false }
-        return processMoving(&a, &b, outA, outB, frames, rate, pcmA, pcmB, la.pointee.begin &+ 15, lb.pointee.begin &+ 15)
+        return processMoving(&a, &b, outA, outB, frames, rate, pcmA, pcmB, 15, 15)
     }
 
     @inline(__always)

@@ -2,13 +2,17 @@
 import Darwin
 import NeiroCore
 
+private extension Region {
+    var poolEnd: Int { poolOffset + length }
+}
+
 private extension Bank {
     func decode(_ region: borrowing Region, from start: Int, to output: UnsafeMutablePointer<Float>) {
-        let count = region.end - start
+        let count = region.length - start
         if let pcm = region.pcm {
-            output.initialize(from: pcm + (start - region.begin), count: count)
+            output.initialize(from: pcm + start, count: count)
         } else {
-            decode(start: start, count: count, into: output)
+            decode(start: region.poolOffset + start, count: count, into: output)
         }
     }
 }
@@ -57,11 +61,11 @@ private extension Storage {
 
         // Charge only the union of sample intervals, even for overlapping
         // layers. Compute the whole cost before committing sample memory.
-        ranges.sort { $0.pointee.begin < $1.pointee.begin }
+        ranges.sort { $0.pointee.poolOffset < $1.pointee.poolOffset }
         var end = 0, points = 0
-        for r in ranges where r.pointee.end > end {
-            points += r.pointee.end - max(end, r.pointee.begin)
-            end = r.pointee.end
+        for r in ranges where r.pointee.poolEnd > end {
+            points += r.pointee.poolEnd - max(end, r.pointee.poolOffset)
+            end = r.pointee.poolEnd
         }
         let bytes = points * MemoryLayout<Float>.stride
         guard UInt(bytes) <= limit else {
@@ -71,12 +75,13 @@ private extension Storage {
         var filled = 0
         end = 0
         for r in ranges {
-            end = max(end, r.pointee.begin)
-            let offset = filled - (end - r.pointee.begin)
-            if end < r.pointee.end {
-                source.decode(r.pointee, from: end, to: samples + filled)
-                filled += r.pointee.end - end
-                end = r.pointee.end
+            end = max(end, r.pointee.poolOffset)
+            let shared = end - r.pointee.poolOffset
+            let offset = filled - shared
+            if end < r.pointee.poolEnd {
+                source.decode(r.pointee, from: shared, to: samples + filled)
+                filled += r.pointee.poolEnd - end
+                end = r.pointee.poolEnd
             }
             r.pointee.pcm = UnsafePointer(samples + offset)
         }

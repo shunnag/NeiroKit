@@ -77,10 +77,10 @@ enum PairChecks {
             func make(_ lane: Int, _ layer: UnsafeMutablePointer<Region>) -> Voice {
                 let n = k + lane * 907
                 var r = first
-                r.begin = depth == 0 ? (n & 512 == 0 ? 220 : 0x7fff0000) : 12 + 331 * lane
-                r.end = r.begin + 320
-                r.loopBegin = r.begin + 12
-                r.loopEnd = r.begin + 270
+                r.poolOffset = depth == 0 ? (n & 512 == 0 ? 220 : 0x7fff0000) : 12 + 331 * lane
+                r.length = 320
+                r.loopBegin = 12
+                r.loopEnd = 270
                 r.pcm = depth == 0 ? UnsafePointer(decoded + 331 * lane) : nil
                 r.gen[.modes] = 1
                 r.gen[.filterCutoff] = Float(5400 + n % 6300)
@@ -103,7 +103,7 @@ enum PairChecks {
                 for _ in 0..<(4 + n % 17) { _ = v.tick(bank, rate) }
                 if n & 2 == 0 { v.off(Channel().xgPitch, rate) }
                 if v.dirtied { _ = v.tick(bank, rate) }
-                let origin = Double(r.begin + 49)
+                let origin = 49.0
                 v.position = origin + Double(n & 1023) / 1024
                 v.stride = [0.026, 0.5, 1, 1.71875, 1.3, 3, 0.383333, 1.00012][(n >> 3) & 7]
                 if edge {
@@ -115,7 +115,7 @@ enum PairChecks {
                     switch (k >> 8) & 15 {
                     case 1: v.dirtied = true
                     case 2: v.position = Double(r.loopEnd) - 1
-                    case 3: v.position = Double(r.begin) + 10
+                    case 3: v.position = Double(0) + 10
                     case 4: v.steady = false
                     case 5: v.fadeLength = 12
                     case 6: v.volume.stage = .release; v.volume.remaining = frames - 1

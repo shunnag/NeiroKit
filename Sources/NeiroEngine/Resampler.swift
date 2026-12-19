@@ -135,8 +135,8 @@ struct Resampler {
     func span<P: SampleProcessor>(_ bank: borrowing Bank, _ r: Layer, _ position: inout Double, _ step: Double,
               _ loop: Bool, _ wrapped: Bool, _ output: UnsafeMutablePointer<Float>, _ count: Int,
               scratch: UnsafeMutablePointer<Float>, processor: inout P) -> Bool {
-        let begin = wrapped ? r.pointee.loopBegin : r.pointee.begin
-        let end = loop ? r.pointee.loopEnd : r.pointee.end
+        let begin = wrapped ? r.pointee.loopBegin : 0
+        let end = loop ? r.pointee.loopEnd : r.pointee.length
         let first = position - 15
         if first < Double(begin) || first.plusProduct(Double(count &- 1), step) + 33 > Double(end) {
             guard boundarySpan(bank, r, &position, step, loop, wrapped, output, count, scratch) else { return false }
@@ -149,12 +149,12 @@ struct Resampler {
         let initial = simd_long(SIMD2(position, 0)).x, start = initial &- 15
         let samples: UnsafePointer<Float>
         if let pcm = r.pointee.pcm {
-            samples = pcm + (start &- r.pointee.begin)
+            samples = pcm + start
         } else {
             // Adjacent windows share almost all samples. Decode each point once.
             let points = simd_long(SIMD2(Double(count &- 1) * step, 0)).x &+ 34
             if points > Self.scratchCount { return false }
-            bank.decode(start: start, count: min(points, end - start), into: scratch)
+            bank.decode(start: r.pointee.poolOffset + start, count: min(points, end - start), into: scratch)
             samples = UnsafePointer(scratch)
         }
         var p = position
@@ -192,8 +192,8 @@ struct Resampler {
                               _ step: Double, _ loop: Bool, _ wrapped: Bool,
                               _ output: UnsafeMutablePointer<Float>, _ count: Int,
                               _ scratch: UnsafeMutablePointer<Float>) -> Bool {
-        let begin = wrapped ? r.pointee.loopBegin : r.pointee.begin
-        let end = loop ? r.pointee.loopEnd : r.pointee.end
+        let begin = wrapped ? r.pointee.loopBegin : 0
+        let end = loop ? r.pointee.loopEnd : r.pointee.length
         guard count > 0, position >= Double(begin), position < Double(end) else { return false }
         let first = Int(position), start = first &- 15
         let estimate = position.plusProduct(Double(count &- 1), step)
@@ -216,9 +216,9 @@ struct Resampler {
         let lower = max(start, begin), upper = min(limit, end)
         let target = scratch + (lower &- start)
         if let pcm = r.pointee.pcm {
-            target.update(from: pcm + (lower &- r.pointee.begin), count: upper &- lower)
+            target.update(from: pcm + lower, count: upper &- lower)
         } else {
-            bank.decode(start: lower, count: upper &- lower, into: target)
+            bank.decode(start: r.pointee.poolOffset + lower, count: upper &- lower, into: target)
         }
         if lower > start {
             if wrapped {
@@ -312,16 +312,17 @@ struct Resampler {
         let center = Int(position), first = center - 15
         let phase = Int((position - Double(center)) * 512 + 0.5)
         let weights = band + phase * 32
-        let end = loop ? r.pointee.loopEnd : r.pointee.end
-        if first >= (wrapped ? r.pointee.loopBegin : r.pointee.begin) && first + 32 <= end {
-            if let pcm = r.pointee.pcm { return simd_reduce_add(products(pcm + (first - r.pointee.begin), weights)) }
+        let end = loop ? r.pointee.loopEnd : r.pointee.length
+        if first >= (wrapped ? r.pointee.loopBegin : 0) && first + 32 <= end {
+            if let pcm = r.pointee.pcm { return simd_reduce_add(products(pcm + first, weights)) }
+            let offset = r.pointee.poolOffset + first
             var sum = SIMD4<Float>.zero
             var k = 0
             while k < 32 {
-                let high = bank.high!.loadUnaligned(fromByteOffset: 2 * (first + k), as: SIMD4<Int16>.self)
+                let high = bank.high!.loadUnaligned(fromByteOffset: 2 * (offset + k), as: SIMD4<Int16>.self)
                 var samples = SIMD4<Float>(high)
                 if let low = bank.low {
-                    let lo = UnsafeRawPointer(low + first + k).loadUnaligned(as: SIMD4<UInt8>.self)
+                    let lo = UnsafeRawPointer(low + offset + k).loadUnaligned(as: SIMD4<UInt8>.self)
                     samples += SIMD4<Float>(lo) * (1 / 256)
                 }
                 sum = sum.plusProduct(.read(weights + k), samples)
@@ -343,9 +344,9 @@ struct Resampler {
                 index += 1
                 if index == r.pointee.loopEnd { index = r.pointee.loopBegin }
             }
-        } else if index < r.pointee.begin {
-            k = r.pointee.begin - index
-            index = r.pointee.begin
+        } else if index < 0 {
+            k = -index
+            index = 0
         }
         while k < 32 {
             let n = min(32 - k, end - index)
