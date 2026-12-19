@@ -22,9 +22,8 @@ enum MovingPairChecks {
         }
         let layers = try! storage.make(2) { tone.pointee.regions[0] }
         let pcm = try! storage.allocate(Float.self, count: 4096)
-        let block = try! storage.allocate(Float.self, count: 132)
-        block.initialize(repeating: .nan, count: 132)
-        let left = block + 1, right = block + 67
+        let output = try! GuardedPair(storage, width: 66)
+        let left = output.left, right = output.right
         for i in 0..<4096 { pcm[i] = Float((i * 541 % 1013) - 500) / 540 }
         var accepted = 0, rejected = 0, shared = 0
         for k in 0..<4096 {
@@ -77,8 +76,7 @@ enum MovingPairChecks {
             }
             var a = make(0), b = make(1)
             var x = a, y = b
-            left[-1] = 2; right[-1] = 3
-            left[n] = 4; right[n] = 5
+            output.reset()
             let ok = depth == 0
                 ? Voice.movingPair(&a, &b, left, right, n, rate)
                 : Voice.pairMapped(&a, &b, left, right, n, bank, scratch, movingAt: rate)
@@ -96,7 +94,7 @@ enum MovingPairChecks {
             } else {
                 rejected += 1
             }
-            precondition(left[-1] == 2 && right[-1] == 3 && left[n] == 4 && right[n] == 5)
+            output.check(n, trial: k, depth: depth)
             func equal(_ x: Voice, _ y: Voice) {
                 precondition(x.age == y.age && x.position == y.position && x.stride == y.stride)
                 precondition(x.volume.level == y.volume.level && x.volume.remaining == y.volume.remaining)

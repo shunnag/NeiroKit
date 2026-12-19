@@ -1,5 +1,39 @@
 // SPDX-License-Identifier: MIT
 #if arch(arm64)
+// Keep writes to the sentinels separate from the optimized render loop.
+// Check every unused slot in both lanes, including each leading guard.
+struct GuardedPair {
+    private let base: UnsafeMutablePointer<Float>
+    private let width: Int
+    var left: UnsafeMutablePointer<Float> { base + 1 }
+    var right: UnsafeMutablePointer<Float> { base + (width + 1) }
+
+    init(_ storage: Storage, width: Int) throws {
+        precondition(width >= 66)
+        self.width = width
+        base = try storage.allocate(Float.self, count: 2 * width)
+        base.initialize(repeating: .nan, count: 2 * width)
+    }
+
+    @inline(never)
+    func reset() {
+        for i in 0..<(2 * width) { base[i] = Float(512 + i) }
+    }
+
+    @inline(never)
+    func check(_ frames: Int, trial: Int, depth: Int) {
+        precondition((0...64).contains(frames))
+        for lane in [0, width] {
+            for i in 0..<width where i == 0 || i > frames {
+                let offset = lane + i
+                if base[offset] != Float(512 + offset) {
+                    fatalError("Output guard \(offset) changed in trial \(trial), depth \(depth), frames \(frames)")
+                }
+            }
+        }
+    }
+}
+
 enum PairChecks {
     static func run() {
         let handle = openBank(CommandLine.arguments[1], nil, 0)!
@@ -17,9 +51,8 @@ enum PairChecks {
         defer { withExtendedLifetime(storage) {} }
         let la = try! storage.make(2) { first }
         let lb = la + 1
-        let block = try! storage.allocate(Float.self, count: 134)
-        block.initialize(repeating: -1, count: 134)
-        let left = block + 1, right = block + 68
+        let output = try! GuardedPair(storage, width: 67)
+        let left = output.left, right = output.right
         let decoded = try! storage.allocate(Float.self, count: 700)
         for i in 0..<700 { decoded[i] = Float((i * 2671 % 811) - 405) / 405 }
         // Both SF2 chunks may be unaligned. Give each lane different
@@ -94,9 +127,7 @@ enum PairChecks {
             }
             var a = make(0, la), b = make(1, lb)
             var x = a, y = b
-            left[-1] = 2; right[-1] = 3
-            left[frames] = 4; right[frames] = 5
-            left[0] = 6; right[0] = 7
+            output.reset()
             let success = depth == 0
                 ? Voice.pair(&a, &b, left, right, frames)
                 : Voice.pairMapped(&a, &b, left, right, frames, bank, scratch)
@@ -114,10 +145,9 @@ enum PairChecks {
                     passed += 2
                 }
             } else {
-                precondition(left[0] == 6 && right[0] == 7)
                 rejected += 1
             }
-            precondition(left[-1] == 2 && right[-1] == 3 && left[frames] == 4 && right[frames] == 5)
+            output.check(success ? frames : 0, trial: k, depth: depth)
             func compare(_ v: Voice, _ reference: Voice) {
                 precondition(v.position == reference.position && v.age == reference.age)
                 precondition(v.volume.level == reference.volume.level && v.volume.remaining == reference.volume.remaining)
