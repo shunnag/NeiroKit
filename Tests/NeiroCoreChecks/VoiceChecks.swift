@@ -275,6 +275,7 @@ enum VoiceChecks {
         repeatedAllocation(tone, storage)
         keyIndex(tone, storage)
         controllerRoutes(bank, tone, storage)
+        ControlScaleChecks.run(tone, storage)
         FilterEnvelopeChecks.run(bank, tone, storage)
         #if arch(arm64)
         MovingPairChecks.run(bank, tone, storage)

@@ -107,6 +107,13 @@ struct Voice {
             default: return 0
             }
         }
+        // SF2 §§8.4.3–4, 8.4.8–9 and 9.5.3: a linear unipolar
+        // controller or pressure source has 128 steps. Mirror the MIDI
+        // value before scaling, including in the amount-source slot.
+        let index = op & 255
+        if op < 0x200 && (index >= 128 || index == 10 || index == 13) {
+            return (op & 256 == 0 ? n : 127 - n) * (1 / 128)
+        }
         let reverse = op & 256 != 0, bipolar = op & 512 != 0
         var x = bipolar ? (n - center) / (n < center ? center : top - center) : n / top
         if reverse { x = bipolar ? -x : 1 - x }
@@ -130,11 +137,13 @@ struct Voice {
         let m = route.modulator
         let value: Float
         switch route {
+        case .wheel where ch.usesGS || ch.xgPart:
+            // The hardware profiles retain their full-scale wheel depth.
+            return input.plusProduct(Float(ch.cc[1]) / 127, ch.usesGS ? 10 : 50)
         case .velocity: value = attenuation[velocity]
         case .volume, .expression: value = attenuation[ch.cc[Int(m.source & 127)]]
         default: value = source(m.source, ch) * source(m.amountSource, ch)
         }
-        if route == .wheel && ch.usesGS { return input.plusProduct(value, 10) }
         return input.plusProduct(value, Float(m.amount))
     }
 

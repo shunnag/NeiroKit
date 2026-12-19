@@ -49,7 +49,7 @@ private func level(_ synth: Synthesizer) -> Double {
     start(synth, velocity: 64)
     #expect(abs(full - level(synth) - drop) < 0.01)
 
-    // CC16 adds 100 true centibels. The preset can compensate for the
+    // CC16 adds up to 100 × 127/128 centibels. The preset covers the
     // first 5 dB of that loss, but cannot raise the unmodulated level.
     let mod = [[0x0090, 48, 100, 0, 0]]
     let offset = try Fixture.synth(attenuationBank(instrument: 0, preset: -125, modulators: mod))
@@ -57,7 +57,8 @@ private func level(_ synth: Synthesizer) -> Double {
     let zero = level(offset)
     #expect(abs(zero - full - 4) < 0.001)
     offset.send([0xb0, 16, 127])
-    #expect(abs(zero - level(offset) - 5) < 0.001)
+    let residual = 10.0 * 127 / 128 - 5
+    #expect(abs(zero - level(offset) - residual) < 0.001)
     offset.send([0xb0, 16, 0])
     #expect(abs(zero - level(offset)) < 0.001)
 }

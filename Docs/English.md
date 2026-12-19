@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**SF2 controller range.** Linear unipolar CC and pressure sources now use `n / 128` or `(127 - n) / 128`, including when they scale another source. At 127 the default CC91 and CC93 routes contribute 19.84375% to the respective effect sends, as specified in [SF2 2.04 §§8.4.8–9](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=44). The built-in pan, volume, pitch bend and profile-specific GS and XG wheel depths are unchanged. See the [held-note test](../Tests/NeiroKitTests/LinearSourceTests.swift).
+
 **SoundFont tremolo.** [Generator 13](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=32) sets a depth in centibels. Following the Sound Blaster behavior in [test 5](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-5-modulation-lfo), a 6 dB tremolo can recover up to 6 dB of attenuation. At full level only the downward excursion remains. This limit applies separately to each SF2 layer. A mix can still exceed full scale. The [tests](../Tests/NeiroKitTests/VolumeLFOTests.swift) exercise attack, expression edits, seek fades and the separate XG AMOD control.
 
 **SF2 sample placement.** Each layer now advances from its own first sample. This prevents a large file offset from reducing the precision of the playback cursor during sustained notes. Moving identical samples within the file preserves the waveform. Hashes from earlier versions can change. The [placement test](../Tests/NeiroKitTests/SamplePositionTests.swift) compares mapped and prepared samples at both bit depths.
@@ -37,7 +39,7 @@ Supply your own **uncompressed .sf2** file. The project includes no instrument b
 
 **Upgrading.** Set deployment targets to macOS 15 or iOS 18 or later, as in 0.8.0. Existing snapshots are readable. Some new settings need version 2 snapshots that older libraries cannot read. When upgrading from 0.8 or earlier, update exhaustive switches over MIDI profiles and tone kinds. C hosts can link the `NeiroCore` product through SwiftPM or embed the XCFramework. Use an optimized Release build for live playback.
 
-**Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). Velocity, CC7, CC11 and custom modulators retain their original curves. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
+**Level change in 0.7.0.** SoundFont generator 48 now attenuates by 2 dB per 50 stored units across playback, live input and offline rendering. Earlier releases applied 5 dB. This brings preset balance closer to [Sound Blaster recordings](https://github.com/mrbumpy409/SoundFont-Spec-Test#test-11-attenuation-amount). This scaling applies only to the stored generator value. It leaves attenuation from velocity, CC7, CC11 and custom modulators in centibels. Some instruments can sound louder, so check peak levels after mixing. See the [measurements](Host.md#sf2-の初期減衰).
 
 ## Try the iOS example
 
