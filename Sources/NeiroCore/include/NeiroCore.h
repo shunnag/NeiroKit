@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 23
+#define NEIRO_VERSION_MINOR 24
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -191,7 +191,10 @@ int neiro_synth_configure_ex(NeiroSynth *synth, unsigned profile, unsigned devic
 enum NeiroMIDIOption {
     NEIRO_VL_GM_FALLBACK = 1u << 0,
     /* Use outer layers beyond a pitched preset's key range. */
-    NEIRO_EXTEND_MELODIC_RANGE = 1u << 1
+    NEIRO_EXTEND_MELODIC_RANGE = 1u << 1,
+    /* Start each full XG VL part with pressure assigned to the breath
+     * source at +63. Subsequent part edits and system settings apply. */
+    NEIRO_VL_BREATH_PRESSURE = 1u << 2
 };
 /* Like configure_ex. Unknown option bits fail without changing the synth. */
 int neiro_synth_configure_options(NeiroSynth *synth, unsigned profile, unsigned device,

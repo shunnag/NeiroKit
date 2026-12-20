@@ -95,6 +95,16 @@ extension Synth {
             channels[i] = ch
             if ch.rhythm == 0 && profile != Profile.mt32 { choose(i, 0) }
         }
+        // Seed the two PLG100-VL pressure parameters only after the
+        // channel copies. Parts on port B must keep their own defaults.
+        // Regular XG edits and snapshots then use the same state as if
+        // the host sent 09 pp 03 02 and 09 pp 04 7F after XG System On.
+        if profile == Profile.xg && mapping.useBreathForVLPressure {
+            for part in 0..<16 {
+                _ = channels[part].vlControls.set(3, 2)
+                _ = channels[part].vlControls.set(4, 127)
+            }
+        }
         // A kit change may update all parts attached to the old kit.
         // Detach every part in the reset range before choosing a kit.
         if profile == Profile.mt32 {

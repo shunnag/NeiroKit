@@ -140,13 +140,18 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
     /// Off by default. Preserves internal gaps and velocity limits.
     public var extendMelodicRange = false
 
+    /// Start VL pressure at source 2 (breath) and depth +63 in full XG.
+    /// This affects VL tones on parts A1...A16 only. Later MIDI edits
+    /// take precedence, including alternate breath modes. Off by default.
+    public var useBreathForVLPressure = false
+
     public init(profile: MIDIProfile = .automatic, deviceNumber: UInt8 = 0, mappings: [MIDIMapping] = []) {
         self.profile = profile
         self.deviceNumber = deviceNumber
         self.mappings = mappings
     }
 
-    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings, useGMForMissingVL, extendMelodicRange }
+    private enum CodingKeys: String, CodingKey { case profile, deviceNumber, mappings, useGMForMissingVL, extendMelodicRange, useBreathForVLPressure }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -155,6 +160,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         try c.encode(mappings, forKey: .mappings)
         if useGMForMissingVL { try c.encode(true, forKey: .useGMForMissingVL) }
         if extendMelodicRange { try c.encode(true, forKey: .extendMelodicRange) }
+        if useBreathForVLPressure { try c.encode(true, forKey: .useBreathForVLPressure) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -164,6 +170,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         mappings = try c.decodeIfPresent([MIDIMapping].self, forKey: .mappings) ?? []
         useGMForMissingVL = try c.decodeIfPresent(Bool.self, forKey: .useGMForMissingVL) ?? false
         extendMelodicRange = try c.decodeIfPresent(Bool.self, forKey: .extendMelodicRange) ?? false
+        useBreathForVLPressure = try c.decodeIfPresent(Bool.self, forKey: .useBreathForVLPressure) ?? false
     }
 
     public init(contentsOf url: URL) throws {
@@ -211,6 +218,7 @@ public struct MIDIConfiguration: Equatable, Codable, Sendable {
         var options: UInt32 = 0
         if useGMForMissingVL { options |= UInt32(NEIRO_VL_GM_FALLBACK.rawValue) }
         if extendMelodicRange { options |= UInt32(NEIRO_EXTEND_MELODIC_RANGE.rawValue) }
+        if useBreathForVLPressure { options |= UInt32(NEIRO_VL_BREATH_PRESSURE.rawValue) }
         let result = rules.withUnsafeBufferPointer {
             neiro_synth_configure_options(handle, UInt32(profile.code), UInt32(deviceNumber),
                                           $0.baseAddress, $0.count, options, nil)

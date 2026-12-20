@@ -206,7 +206,7 @@ private func vlFallbackConfig(_ profile: MIDIProfile = .xg) -> MIDIConfiguration
         #expect(error.code == NEIRO_OK)
         neiro_synth_send(s, pick, pick.count)
         #expect(chosen())
-        #expect(neiro_synth_configure_options(s, profile, 0, nil, 0, gm | 4, &error) == 0)
+        #expect(neiro_synth_configure_options(s, profile, 0, nil, 0, gm | 8, &error) == 0)
         #expect(error.code == NEIRO_ERROR_ARGUMENT)
         #expect(chosen())
         #expect(neiro_synth_configure_options(s, profile, 0, nil, 1, 0, &error) == 0)

@@ -137,6 +137,7 @@ struct ToneMap {
     private var firstMelodic: Tone?
     var useGMForMissingVL = false
     var extendMelodicRange = false
+    var useBreathForVLPressure = false
     var vlSlots = VLSlots()
     var users: GSUserTones
     var userKits: GSUserKits

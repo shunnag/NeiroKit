@@ -57,10 +57,12 @@ public func configureSynthOptions(_ handle: OpaquePointer?, _ profile: UInt32, _
         guard let handle else { throw Failure(NEIRO_ERROR_ARGUMENT, "Missing synthesizer") }
         let vl = UInt32(NEIRO_VL_GM_FALLBACK.rawValue)
         let edges = UInt32(NEIRO_EXTEND_MELODIC_RANGE.rawValue)
-        guard options & ~(vl | edges) == 0 else { throw Failure(NEIRO_ERROR_ARGUMENT, "Unknown MIDI configuration option") }
+        let breath = UInt32(NEIRO_VL_BREATH_PRESSURE.rawValue)
+        guard options & ~(vl | edges | breath) == 0 else { throw Failure(NEIRO_ERROR_ARGUMENT, "Unknown MIDI configuration option") }
         try Instrument(handle).pointee.configure(profile, device, rules, count,
                                                  useGMForMissingVL: options & vl != 0,
-                                                 extendMelodicRange: options & edges != 0)
+                                                 extendMelodicRange: options & edges != 0,
+                                                 useBreathForVLPressure: options & breath != 0)
         return 1
     }
 }

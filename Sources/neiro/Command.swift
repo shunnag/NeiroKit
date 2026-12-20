@@ -17,6 +17,7 @@ struct Command {
 
     Playback, probe, verify-live and resolve accept --map <config.json> and --profile <name>.
     Add --vl-gm to approximate missing factory VL voices with GM presets.
+    Add --vl-breath to assign breath to VL pressure at full XG initialization.
     Add --extend-range to transpose the outer samples of pitched melodic presets.
     Add --import <other.sf2> BANK:PROGRAM[,BANK:PROGRAM...] to copy specific presets
     into memory for this invocation. Later imports replace earlier presets.
@@ -74,6 +75,8 @@ struct Command {
             }
             let vlGM = args.contains("--vl-gm")
             if let i = args.firstIndex(of: "--vl-gm") { args.remove(at: i) }
+            let vlBreath = args.contains("--vl-breath")
+            if let i = args.firstIndex(of: "--vl-breath") { args.remove(at: i) }
             let extendRange = args.contains("--extend-range")
             if let i = args.firstIndex(of: "--extend-range") { args.remove(at: i) }
             let repeatOption = try option("--trials")
@@ -87,13 +90,14 @@ struct Command {
                   let rate = Int(frequency ?? "48000"), (8000...384_000).contains(rate),
                   voices == nil || ["play", "render", "verify-live"].contains(command),
                   let polyphony = Int(voices ?? "256"), (1...1024).contains(polyphony),
-                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil && !vlGM && !extendRange),
+                  (command != "inspect" && command != "check-gm") || (profile == nil && map == nil && !vlGM && !vlBreath && !extendRange),
                   ["inspect": 2, "check-gm": 2, "probe": 2, "play": 3,
                    "verify-live": 3, "render": 4, "resolve": 5][command] == args.count else {
                 throw NeiroError.output(usage)
             }
             var config = try map.map { try MIDIConfiguration(contentsOf: URL(fileURLWithPath: $0)) } ?? MIDIConfiguration()
             if vlGM { config.useGMForMissingVL = true }
+            if vlBreath { config.useBreathForVLPressure = true }
             if extendRange { config.extendMelodicRange = true }
             if let profile {
                 guard let mode = MIDIProfile(rawValue: profile) else { throw NeiroError.output(usage) }
