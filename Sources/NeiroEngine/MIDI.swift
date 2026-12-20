@@ -73,7 +73,7 @@ extension Synth {
         switch cc {
         case 0, 32: return // Latched by the next Program Change.
         case 64, 66:
-            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
                 if cc == 66 && old < 64 && value >= 64 && slots[i].pressed { slots[i].sostenuto = true }
                 if cc == 66 && value < 64 { slots[i].sostenuto = false }
                 if !slots[i].pressed && !slots[i].sostenuto && ch.pointee.cc[64] < 64 { slots[i].off(ch.pointee.xgPitch, rate) }
@@ -134,19 +134,19 @@ extension Synth {
             // part's reverb tail or the phase of a shared effect. Keep
             // explicit All Sound Off available even between notes.
             var clear = cc == 120
-            for i in 0..<voices.limit where slots[i].channel == part && slots[i].region != nil {
+            for i in voices.indices where slots[i].channel == part && slots[i].region != nil {
                 slots[i].region = nil
                 clear = true
             }
             if !clear { return }
             voices.trim()
             let b = bus(part)
-            for i in 0..<voices.limit where slots[i].region != nil && bus(slots[i].channel) == b { return }
+            for i in voices.indices where slots[i].region != nil && bus(slots[i].channel) == b { return }
             modules[b].effects.clear()
             return
         case 121:
             resetControllers(part)
-            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
                 slots[i].sostenuto = false
                 if !slots[i].pressed { slots[i].off(ch.pointee.xgPitch, rate) }
             }

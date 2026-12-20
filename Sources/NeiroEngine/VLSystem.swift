@@ -75,7 +75,7 @@ extension Synth {
         // Include held VL voices after a program change. Never disturb
         // the modulation ticks of ordinary voices sharing the part.
         let slots = voices.slots
-        for i in 0..<voices.limit where slots[i].region != nil && slots[i].vl && slots[i].channel < 16 {
+        for i in voices.indices where slots[i].region != nil && slots[i].vl && slots[i].channel < 16 {
             let channel = channels[slots[i].channel]
             if address == 0x0f || channel.vlControls.uses(2) {
                 slots[i].update(channel, rate, initial: false)

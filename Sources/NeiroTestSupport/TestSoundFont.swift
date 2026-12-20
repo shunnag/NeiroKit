@@ -15,6 +15,13 @@ public enum TestSoundFont {
     /// Sets the INFO/INAM bank title. Use short, distinct printable ASCII names
     /// for exact round trips. The presets and samples are independent of the name.
     public static func data(name: String) -> Data {
+        data(name: name, exclusiveHats: false)
+    }
+
+    // The percussion benchmark needs a kit in which an open hi-hat can
+    // be stopped by a closed or pedal hi-hat. Keep the general fixture
+    // unchanged for comparisons with older versions.
+    static func data(name: String, exclusiveHats: Bool) -> Data {
         var info = Data("INFO".utf8)
         info.chunk("ifil", Data([2, 0, 4, 0]))
         info.chunk("isng", Data("EMU8000\0".utf8))
@@ -36,7 +43,7 @@ public enum TestSoundFont {
             presets.append(Data(count: 12))
             bags.words(generators.count / 4, 0)
             if octaves != 0 { generators.words(51, octaves * 12) } // coarseTune
-            generators.words(41, 0) // instrument
+            generators.words(41, bank == 128 && exclusiveHats ? 1 : 0) // instrument
         }
         presets.nameField("EOP")
         presets.words(0, 0, bags.count / 4)
@@ -47,11 +54,28 @@ public enum TestSoundFont {
         var instruments = Data(), zones = Data(), settings = Data()
         instruments.nameField("Oscillator")
         instruments.word(0)
+        func addZone(_ key: Int? = nil, choke: Bool = false) {
+            zones.words(settings.count / 4, 0)
+            if let key { settings.words(43, key | (key << 8)) }
+            // Use the SF2 default delay on the pedal to exercise live
+            // trimming. Other keys retain an instant volume onset.
+            let delay = key == 44 ? -12000 : -32768
+            settings.words(33, delay, 34, -32768, 35, -32768, 38, -7200, 54, 1)
+            if choke { settings.words(57, 1) }
+            settings.words(53, 0)
+        }
+        addZone()
+        if exclusiveHats {
+            instruments.nameField("Hat group")
+            instruments.word(1)
+            addZone(38)
+            // The pedal also triggers a layer outside the exclusive group.
+            addZone(44)
+            for key in [42, 44, 46] { addZone(key, choke: true) }
+        }
         instruments.nameField("EOI")
-        instruments.word(1)
-        // Instant volume onset, a 15.625 ms release, continuous loop, sample 0.
-        settings.words(33, -32768, 34, -32768, 35, -32768, 38, -7200, 54, 1, 53, 0)
-        zones.words(0, 0, settings.count / 4, 0)
+        instruments.word(zones.count / 4)
+        zones.words(settings.count / 4, 0)
         settings.words(0, 0)
 
         var samples = Data()

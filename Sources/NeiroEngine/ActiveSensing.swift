@@ -53,7 +53,7 @@ extension Synth {
         if targets == 0 { return }
         var buses = 0
         let slots = voices.slots
-        for i in 0..<voices.limit where slots[i].region != nil {
+        for i in voices.indices where slots[i].region != nil {
             let part = slots[i].channel
             if targets & (1 << part) != 0 { slots[i].region = nil }
             else { buses |= 1 << bus(part) }

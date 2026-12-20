@@ -308,7 +308,7 @@ private struct Snapshot {
     }
 
     func commit(_ s: inout Synth) {
-        for i in 0..<s.voices.limit { s.voices.slots[i].region = nil }
+        for i in s.voices.indices { s.voices.slots[i].region = nil }
         s.voices.trim()
         for i in 0..<32 { s.voices.vlKeys[i].clear() }
         s.dual = dual

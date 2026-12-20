@@ -13,14 +13,14 @@ private extension Live {
     func trimLeadIn(_ previous: UInt64) {
         let voices = synth.pointee.voices
         let slots = voices.slots
-        if voices.addedBegin >= voices.addedEnd { return }
+        let added = voices.additions
         var earliest = trimFrames + 1
-        for i in voices.addedBegin..<voices.addedEnd
+        for i in added
             where slots[i].region != nil && slots[i].note > previous && slots[i].age == 0 {
             earliest = min(earliest, slots[i].volume.remaining)
         }
         if earliest != trimFrames { return }
-        for i in voices.addedBegin..<voices.addedEnd
+        for i in added
             where slots[i].region != nil && slots[i].note > previous && slots[i].age == 0 {
             slots[i].volume.move(trimFrames)
             if slots[i].roll.active { slots[i].roll.remaining -= Int32(trimFrames) }

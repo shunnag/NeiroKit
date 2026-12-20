@@ -22,7 +22,7 @@ enum VoiceChecks {
                     }
                     if phase == 4 && i % 3 == 0 { slots[i].region = nil }
                 }
-                pool.limit = capacity
+                for slot in slots.indices { pool.include(slot) }
                 pool.trim()
                 for j in 0..<min(48, 2 * capacity + 1) {
                     let next = slots.indices.first { slots[$0].region == nil } ?? slots.indices.min {
@@ -118,7 +118,7 @@ enum VoiceChecks {
                 slots[i].note = UInt64(i)
                 slots[i].volume.stage = .sustain
             }
-            pool.limit = capacity
+            for slot in slots.indices { pool.include(slot) }
             for step in 0..<512 {
                 let incoming = step < 64 ? 0 : (step &* 17 &+ step / 5) & 31
                 let serial = UInt64(step + capacity)
@@ -274,6 +274,7 @@ enum VoiceChecks {
         reservedAllocation(tone, storage)
         repeatedAllocation(tone, storage)
         keyIndex(tone, storage)
+        SparseSlotChecks.run(tone, storage)
         controllerRoutes(bank, tone, storage)
         ControlScaleChecks.run(tone, storage)
         FilterEnvelopeChecks.run(bank, tone, storage)

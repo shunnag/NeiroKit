@@ -112,7 +112,7 @@ public func activeVoices(_ handle: OpaquePointer?) -> Int {
     guard let handle else { return 0 }
     let voices = Instrument(handle).pointee.voices
     var count = 0
-    for i in 0..<voices.limit where voices.slots[i].region != nil { count += 1 }
+    for i in voices.indices where voices.slots[i].region != nil { count += 1 }
     return count
 }
 

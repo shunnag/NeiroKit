@@ -439,3 +439,32 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
         #expect(live.overruns == 0)
     }
 }
+
+@Test func liveDelayTrimIncludesBothEndsOfASparseVoicePool() throws {
+    // Two layers with one exclusive group and one shared delay on the same
+    // MIDI key. Trimming must preserve their sample alignment and order.
+    func font(_ delay: Int) throws -> SoundFont {
+        let zone: [Fixture.Generator] = [(34, -32768), (35, -32768), (38, -7200), (54, 1)]
+        return try Fixture.bank(Fixture.sf2(zones: [
+            .init(generators: [(33, delay)] + zone + [(53, 0)]),
+            .init(generators: [(33, delay)] + zone + [(57, 1), (53, 1)])
+        ]))
+    }
+    let lead = try font(-12000), instant = try font(-32768)
+    for capacity in [4, 65, 256, 1024] {
+        let live = try LiveInstrument(soundFont: lead, preset: piano, sampleRate: 48_000,
+                                      polyphony: capacity, trimDefaultDelay: true)
+        let ref = try Synthesizer(soundFont: instant, sampleRate: 48_000, polyphony: capacity)
+        for key: UInt8 in [45, 55, 69, 72, 77, 68, 46] {
+            #expect(live.send(0x90, key, 115))
+            ref.send([0x90, key, 115])
+            let expected = ref.render(frames: 193)
+            #expect(peak(expected) > 0)
+            #expect(block(live, frames: 193).elementsEqual(expected))
+            #expect(live.send(0x80, key, 0))
+            ref.send([0x80, key, 0])
+            #expect(block(live, frames: 97).elementsEqual(ref.render(frames: 97)))
+        }
+        #expect(live.overruns == 0)
+    }
+}

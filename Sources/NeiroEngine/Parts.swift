@@ -38,7 +38,7 @@ extension Synth {
         voices.reserve.reset(profile, start, end)
         if start == 0 { voiceFilters.pointee.reset() }
         modules[dual ? port : 0].reset(profile, dual)
-        for i in 0..<voices.limit where (start..<end).contains(voices.slots[i].channel) {
+        for i in voices.indices where (start..<end).contains(voices.slots[i].channel) {
             voices.slots[i].region = nil
         }
         voices.trim()

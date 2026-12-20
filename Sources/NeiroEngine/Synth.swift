@@ -135,7 +135,7 @@ struct Synth: BitwiseCopyable {
             skipping = true
         }
         modules[0].effects.insertion.advance(frames)
-        for i in 0..<voices.limit where voices.slots[i].region != nil {
+        for i in voices.indices where voices.slots[i].region != nil {
             if voices.slots[i].roll.active {
                 _ = voices.slots[i].playRoll(nil, rate, frames, samples, scratch)
             } else {
@@ -207,7 +207,7 @@ struct Synth: BitwiseCopyable {
             #if arch(arm64)
             var second = -1
             #endif
-            for i in 0..<voices.limit where voices.slots[i].region != nil {
+            for i in voices.indices where voices.slots[i].region != nil {
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
                 #if arch(arm64)

@@ -9,7 +9,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
        Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh --controllers [--bank FILE] [--trace-cpu] [--compare | --compare-timing]
-       Scripts/benchmark.sh (--note-on | --note-off | --reset | --vl-keys) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
+       Scripts/benchmark.sh (--note-on | --note-off | --reset | --vl-keys | --drums) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh (--gs-cpu | --mixer-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
@@ -20,7 +20,8 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 Add --against COMMIT to either comparison to build a trusted local revision
 instead of the default tag. Use a hexadecimal commit ID (7 to 40 digits).
---suite runs the offline audio cases with one engine build per version.
+--suite includes the VL key test. With the generated bank at 16 to 256
+frames, it also runs the separate drum fixture. Each engine is built once.
 Add --swiftpm to an offline run to build the engine using Swift Package Manager
 as in NeiroPlayer. By default the script uses the XCFramework compiler settings.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
@@ -38,13 +39,18 @@ to one or more XG and SC-55 parts.
 --note-off releases 1, 8 or 64 keys with 64- and 256-voice budgets.
 --vl-keys measures XG VL chords and mono key returns with the same piano.
 Use --compare-timing to include a revision without Part Assign or key return.
+--drums compares the piano, snare and hi-hats at 64, 256 and 1024 voices.
+        Use 16 to 256 frames. Without --bank the kit uses a generated SF2
+        with an exclusive class for notes 42, 44 and 46. An external SF2
+        must have bank 0 and 128 program 0, including keys 38, 42, 44, 46
+        in the kit. Results depend on its SF2 exclusive class settings.
 --mixer-cpu moves CC10 and the GS effect sends on 8 and 32 held keys.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.21.0, including effects.
---compare-timing checks the workload and available onset frames against 0.21.0
+--compare requires identical PCM with the local Git tag 0.22.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.22.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -59,7 +65,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no reset=no saturation=no trialCount=no duration=no suite=no
+controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no drums=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -72,6 +78,7 @@ while (($#)); do
         --note-on) offline=yes; attack=yes ;;
         --note-off) offline=yes; release=yes ;;
         --vl-keys) offline=yes; vl=yes ;;
+        --drums) offline=yes; drums=yes ;;
         --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
@@ -104,6 +111,10 @@ if [[ $release == yes || $vl == yes ]]; then
     if [[ $attack == yes || ( $vl == yes && $release == yes ) ]]; then usage >&2; exit 2; fi
     attack=yes
 fi
+if [[ $drums == yes ]]; then
+    if [[ $attack == yes ]]; then usage >&2; exit 2; fi
+    attack=yes
+fi
 if [[ $mixer == yes && $gs == yes ]]; then usage >&2; exit 2; fi
 if [[ $mixer == yes ]]; then gs=yes; fi
 if [[ -n $trace && $live == no && $gs == no && $controls == no ||
@@ -128,6 +139,7 @@ fi
 for value in "$frames" "$seconds" "$notes"; do
     [[ $value =~ ^[1-9][0-9]{0,4}$ ]] || { usage >&2; exit 2; }
 done
+if [[ $drums == yes ]] && ((frames < 16 || frames > 256)); then usage >&2; exit 2; fi
 if ((frames > 4096 || seconds > 60 || notes > 10000)); then usage >&2; exit 2; fi
 if [[ -n $bank && $bank != /* ]]; then bank="$PWD/$bank"; fi
 cd "$(dirname "$0")/.."
@@ -141,7 +153,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.21.0
+    tag=0.22.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -155,12 +167,14 @@ if [[ $compare == yes ]]; then
     git archive --format=tar --output="$work/reference.tar" "$revision" "${sources[@]}"
     tar -xf "$work/reference.tar" -C "$work"
 fi
-if [[ -z $bank ]]; then
+addKit=no
+if [[ -z $bank && $drums == no ]]; then
+    if [[ $suite == yes ]] && ((frames >= 16 && frames <= 256)); then addKit=yes; fi
     swift build -c release --product neiro >&2
     bank="$work/generated.sf2"
     "$(swift build -c release --show-bin-path)/neiro" make-test-bank "$bank" >&2
 fi
-[[ -r $bank ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
+[[ -r $bank || ( $drums == yes && -z $bank ) ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
 # Build the same target as a Swift package client. Xcode can produce
@@ -220,15 +234,18 @@ run_swift() {
        ! grep -q 'neiro_live_send_sysex' "$work/Sources/NeiroCore/include/NeiroCore.h"; then
         set -- -DNEIRO_NO_LIVE_SYSEX "$@"
     fi
-    if [[ $benchmark == Instrument ]]; then set -- "$@" Benchmarks/ThreadTiming.swift; fi
+    if [[ $benchmark == Instrument || $benchmark == Slots ]]; then set -- "$@" Benchmarks/ThreadTiming.swift; fi
+    if [[ $benchmark == Slots ]]; then set -- "$@" Sources/NeiroTestSupport/TestSoundFont.swift; fi
     xcrun swiftc -O -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macos15.0" \
         "$@" "Benchmarks/$benchmark.swift" -o "$work/$name"
     echo "# $name, $benchmark (SF2 default delay trimmed when eligible)"
     : > "$work/$name.csv"
     local -a modes=()
-    if [[ $benchmark == Attacks ]]; then
+    if [[ $benchmark == Slots ]]; then
+        modes+=("")
+    elif [[ $benchmark == Attacks ]]; then
         if [[ $reset == no && $saturation == no && $release == no && $vl == no ]]; then modes+=(""); fi
-        if [[ $vl == yes ]]; then modes+=(--vl-keys); fi
+        if [[ $vl == yes || $suite == yes ]]; then modes+=(--vl-keys); fi
         if [[ $release == yes || $suite == yes ]]; then modes+=(--note-off); fi
         if [[ $reset == yes || $suite == yes ]]; then modes+=(--reset); fi
         if [[ $saturation == yes || $suite == yes ]]; then modes+=(--saturation); fi
@@ -249,6 +266,10 @@ swift_case() {
     run_swift current "$@" "${current[@]}"
     if [[ $compare == yes ]]; then compare_versions "v$tag" current "$1"; fi
 }
+if [[ $drums == yes ]]; then swift_case Slots "$notes"; exit 0; fi
+# Test the synthetic kit with both builds. A user's melodic-only SF2
+# remains sufficient for --suite.
+if [[ $addKit == yes ]]; then (bank=''; swift_case Slots "$notes"); fi
 if [[ $attack == yes || $reset == yes || $saturation == yes || $suite == yes ]]; then swift_case Attacks "$notes"; fi
 if [[ $live == yes || $gs == yes || $suite == yes ]]; then swift_case Instrument "$seconds"; fi
 if [[ $attack == yes || $reset == yes || $saturation == yes || $gs == yes || $live == yes ]]; then exit 0; fi

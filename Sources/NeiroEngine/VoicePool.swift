@@ -1,11 +1,42 @@
 // SPDX-License-Identifier: MIT
 
+// Melodic layers take the first free slot. SF2 exclusive classes (e.g.
+// hi-hats) take the last one. Keep the physical order and skip only the
+// contiguous band between the two sets of slots, even during a release.
+struct VoiceSlots: Sequence, IteratorProtocol {
+    let lower: Int, upper: Int, limit: Int
+    private(set) var position = 0
+
+    @inline(__always)
+    mutating func next() -> Int? {
+        if position == lower { position = upper }
+        guard position < limit else { return nil }
+        let i = position
+        position &+= 1
+        return i
+    }
+}
+
 // Keep slot order, including holes, for mixing and voice stealing. A burst
 // can fill empty slots in order without rescanning the same occupied prefix.
 struct VoicePool {
     let slots: UnsafeMutableBufferPointer<Voice>
-    var limit = 0, occupiedPrefix = 0
-    var addedBegin = 0, addedEnd = 0
+    private(set) var limit = 0
+    private var occupiedPrefix = 0
+    private var lower = 0, upper: Int
+
+    // There may still be holes in either range. A layer is active only
+    // while it has a region. Iteration order also determines mixer rounding.
+    var indices: VoiceSlots { VoiceSlots(lower: lower, upper: upper, limit: limit) }
+
+    // A single key may combine an ordinary layer with an exclusive
+    // layer, or be routed to several parts. Ignore the same gap when
+    // finding the earliest attack among the layers just started.
+    private var addedBegin = 0, addedEnd = 0
+    var additions: VoiceSlots {
+        VoiceSlots(lower: max(addedBegin, lower), upper: max(addedBegin, upper),
+                   limit: addedEnd, position: addedBegin)
+    }
     var reserve = VoiceReserve()
     let vlKeys: UnsafeMutablePointer<VLKeys>
     private var population = VoicePopulation()
@@ -49,6 +80,7 @@ struct VoicePool {
     init(_ count: Int, storage: Storage) throws {
         guard let tables = Tables.shared else { throw Failure.noMemory }
         let empty = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
+        upper = count
         slots = try storage.buffer(repeating: empty, count: count)
         expressions = try storage.buffer(repeating: VLVoice(), count: count).baseAddress!
         vlKeys = try storage.make(32) { VLKeys() }
@@ -62,6 +94,9 @@ struct VoicePool {
     }
 
     mutating func include(_ index: Int) {
+        if index >= lower && index < upper {
+            if index == lower { lower = index + 1 } else { upper = index }
+        }
         limit = max(limit, index + 1)
         addedBegin = min(addedBegin, index)
         addedEnd = max(addedEnd, index + 1)
@@ -70,7 +105,16 @@ struct VoicePool {
     mutating func trim() {
         population.parts = 0
         occupiedPrefix = 0
-        while limit > 0 && slots[limit - 1].region == nil { limit -= 1 }
+        if upper < limit {
+            while limit > upper && slots[limit - 1].region == nil { limit -= 1 }
+            if upper == limit {
+                upper = slots.count
+            } else {
+                while slots[upper].region == nil { upper += 1 }
+            }
+        }
+        while lower > 0 && slots[lower - 1].region == nil { lower -= 1 }
+        if upper >= limit { limit = lower }
     }
 
     // A non-exclusive layer with no holes has no group side effects.
@@ -110,10 +154,12 @@ struct VoicePool {
             if occupiedPrefix < slots.count { return occupiedPrefix }
             return fullSlot(part, serial)
         }
-        var candidate = -1
-        for i in slots.indices {
-            guard let r = slots[i].region else { candidate = i; continue }
-            if group != 0 && slots[i].note != serial && slots[i].channel == part &&
+        // The original full scan picks the last vacant slot. Seed that
+        // choice with the last slot outside the ranges that we visit.
+        var candidate = limit < slots.count ? slots.count - 1 : (lower < upper ? upper - 1 : -1)
+        for i in indices {
+            guard let r = slots[i].region else { candidate = max(i, candidate); continue }
+            if slots[i].note != serial && slots[i].channel == part &&
                 slots[i].preset == tone && r.pointee.gen[.exclusiveClass] == group {
                 slots[i].pressed = false
                 slots[i].sostenuto = false
@@ -314,7 +360,7 @@ extension Synth {
                 v.pointee.volume.finish(Int(rate * 0.005))
             }
         } else if mono || group != 0 {
-            for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
                 if slots[i].note == serial { continue }
                 if mono || (single && slots[i].key == key) || (group != 0 && slots[i].drumKey.group == group) {
                     slots[i].pressed = false
@@ -353,7 +399,7 @@ extension Synth {
     func release(_ part: Int, ignorePedals: Bool) {
         voices.vlKeys[part].clear()
         let slots = voices.slots
-        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+        for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
             slots[i].pressed = false
             if ignorePedals { slots[i].sostenuto = false }
             if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off(channels[part].xgPitch, rate) }
@@ -368,7 +414,7 @@ extension Synth {
             return
         }
         let slots = voices.slots, ch = channels[part]
-        for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
+        for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
             slots[i].update(ch, rate, initial: false, fields: fields)
         }
     }
