@@ -81,7 +81,7 @@ struct XGRack {
             let p = dsp[i].program
             let part = i < 2 ? p.part : (v.system ? 127 : v.part)
             let enabled = i == 2 ? p.active || lines[2].enabled : p.dedicated
-            assigned[i] = enabled ? UInt8(part) : 127
+            assigned[i] = enabled && part < 32 ? UInt8(part) : 127
             if assigned[i] < 32 { mask |= 1 << part }
             if dsp[i].hasTail || lines[i].hasTail { hasTail = true }
         }
@@ -104,7 +104,7 @@ struct XGRack {
         if bulk {
             switch address {
             case 0:
-                guard data[12] < 32 || data[12] == 127 else { return }
+                guard XGProgram.validPart(data[12]) else { return }
                 p.selectInsert(data[0], data[1])
                 if !p.delay {
                     for id in 1...10 { p.edit(id, data[id + 1]) }
@@ -121,7 +121,7 @@ struct XGRack {
             switch (address, data.count) {
             case (0, 2): p.selectInsert(data[0], data[1])
             case (2...11, 1) where !p.delay: p.edit(address - 1, data[0])
-            case (12, 1) where data[0] < 32 || data[0] == 127: p.part = data[0]
+            case (12, 1) where XGProgram.validPart(data[0]): p.part = data[0]
             case (13...17, 1): p.controls[address - 13] = UInt8(data[0])
             case (0x20...0x25, 1): p.edit(address - 0x20 + 11, data[0])
             case (0x30...0x42, 2) where p.delay && address & 1 == 0:

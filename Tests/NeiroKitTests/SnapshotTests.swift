@@ -1010,3 +1010,37 @@ private func replaceChecksum(_ data: inout Data) {
     try copy.restore(base)
     #expect(try copy.snapshot() == base)
 }
+
+@Test func snapshotValidatesSeparateVLScaleAndPitch() throws {
+    let a = try makeStateSynth(.xg), b = try makeStateSynth(.gm)
+    let before = try a.snapshot()
+    a.send([0xf0, 0x43, 0x10, 0x57, 8, 0, 0x41, 71, 0xf7])
+    a.send([0xf0, 0x43, 0x10, 0x57, 8, 0, 0x6c, 17, 0xf7])
+    let saved = try a.snapshot()
+    let start = before.count + 38 + 4
+    try #require(saved.count == start + 16 * 16)
+    #expect(saved[start - 2] == 0x80)
+    #expect(saved[start] == 7 && saved[start + 255] == 17)
+    try b.restore(saved)
+    #expect(try b.snapshot() == saved)
+    b.send([0x90, 69, 100])
+    let playing = try b.snapshot()
+    for offset in [0, 11, 12, 15, 255, 256] {
+        var bad = saved
+        if offset == 256 {
+            for part in 0..<16 {
+                bad[start + 16 * part] = 0
+                bad[start + 16 * part + 15] = 64
+            }
+        } else {
+            bad[start + offset] = 128
+        }
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(bad) }
+        #expect(try b.snapshot() == playing)
+        #expect(b.activeVoices > 0)
+    }
+    a.send([0xf0, 0x43, 0x10, 0x57, 8, 0, 0x41, 64, 0xf7])
+    a.send([0xf0, 0x43, 0x10, 0x57, 8, 0, 0x6c, 64, 0xf7])
+    #expect(try a.snapshot() == before)
+}

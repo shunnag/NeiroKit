@@ -20,6 +20,7 @@ extension Synth {
         let data = Payload(bytes: s.bytes + 8, count: count)
         if s[2] == 0x57 {
             if high == 0x40 && mid == 0 { vlInternalVoice(low, data) }
+            if high == 8 && mid < 16 && low == 0x30 && count == 0x3f { vlPartPitch(low, data) }
             return
         }
         if s[2] == 0x49 {
@@ -37,7 +38,7 @@ extension Synth {
             tune(port)
         case (2, 1, 0, 14), (2, 1, 0x10, 6), (2, 1, 0x20, 15), (2, 1, 0x30, 6),
              (2, 1, 0x40, 33), (2, 1, 0x70, 6):
-            if low == 0x40 && (data[0x1a] > 1 || (data[0x1b] >= 32 && data[0x1b] != 127)) { return }
+            if low == 0x40 && (data[0x1a] > 1 || !XGProgram.validPart(data[0x1b])) { return }
             var i = 0
             while i < count {
                 let pair = xgEffectPair(low + i)

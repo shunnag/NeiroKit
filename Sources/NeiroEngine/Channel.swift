@@ -181,6 +181,7 @@ struct Channel {
     var receive = Switches()
     var xgControls = XGControls()
     var xgPitch = XGPitchEG()
+    var vlTuning = VLIntonation()
     var vl = VLEdits()
     var vlControls = VLControls()
     var xgPart = false

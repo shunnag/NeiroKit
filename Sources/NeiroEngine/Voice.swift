@@ -73,6 +73,11 @@ struct Voice {
         return (1 - attenuation[i]).plusProduct(attenuation[i] - attenuation[i+1], x - Float(i))
     }
 
+    @inline(__always)
+    mutating func off(_ ch: borrowing Channel, _ rate: Double) {
+        off(vl ? ch.vlTuning.pitch : ch.xgPitch, rate)
+    }
+
     mutating func off(_ pitch: XGPitchEG, _ rate: Double) {
         if !releasing && !percussion && (age < pitchSweep.end || pitch.data[2] != 64) {
             pitchSweep.release(pitch, rate, age)
@@ -186,8 +191,9 @@ struct Voice {
         let distance = Float(pitchKey) - layer.pointee.gen[.rootKey]
         let base = Float(layer.pointee.correction).plusProduct(distance, scale.clamped(0, 1200))
         let pitch = base.plusProduct(coarse, 100) + fine + Float((ch.coarse - 64) * 100)
+        let notes = vl ? ch.vlTuning.scale : ch.scale
         let tuning = percussion ? Float(Int(drumKey.coarse) * 100 + Int(drumKey.fine)) :
-            ch.masterCents + Float(ch.shift * 100) + Float(ch.scale[pitchKey % 12])
+            ch.masterCents + Float(ch.shift * 100) + Float(notes[pitchKey % 12])
         cents = Double(pitch).plusProduct(Double(ch.fine - 8192), 100 / 8192) + Double(tuning)
         // A full sensitivity setting spans a semitone at maximum
         // velocity. Preserve the same offset on pitch-only updates.
@@ -331,8 +337,9 @@ struct Voice {
             onsetFrame = UInt32(clamping: volume.remaining)
             expression?.pointee.onset = UInt64(onsetFrame)
             modulation.start(rate, g, pitchKey, volume: false)
-            if ch.xgPitch.data[0] != 64 && !percussion {
-                pitchSweep.attack(ch.xgPitch, rate, onsetFrame)
+            let pitch = vl ? ch.vlTuning.pitch : ch.xgPitch
+            if pitch.data[0] != 64 && !percussion {
+                pitchSweep.attack(pitch, rate, onsetFrame)
             }
         } else if !releasing {
             volume.releaseFrames = timeFrames(rate, g[.volRelease])

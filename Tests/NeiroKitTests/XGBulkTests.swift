@@ -267,3 +267,35 @@ private let drum: [UInt8] = [69, 70, 94, 3, 60, 75, 40, 10, 1, 0, 1, 65, 62, 73,
     s.send(dump([9, 15, 0], base + Array(repeating: [UInt8(0), 64], count: 10).flatMap { $0 }))
     #expect(try s.snapshot() == empty)
 }
+
+@Test func xgExternalInputNumbersRoundTripInAllThreeBulkBlocks() throws {
+    let a = try synth(), b = try synth()
+    for slot: UInt8 in 0...2 {
+        let insert = slot < 2
+        let prefix: [UInt8] = insert ? [3, slot, 0] : [2, 1, 0x40]
+        let field: [UInt8] = insert ? [3, slot, 12] : [2, 1, 0x5b]
+        let offset = insert ? 12 : 27
+        var data: [UInt8] = insert
+            ? [0x49, 0, 90, 32, 54, 50, 71, 0, 24, 65, 26, 80, 0, 62, 54, 90, 32, 120]
+            : [7, 0, 1, 4, 0, 96, 2, 3, 0, 98, 0, 7, 3, 32, 3, 0, 0, 65, 0, 0, 0, 63,
+               70, 60, 22, 30, 0, 0, 64, 64, 64, 64, 64]
+        a.reset()
+        b.reset()
+        b.send(dump(prefix, data))
+        let connected = try b.snapshot()
+        for number: UInt8 in [64, 65] {
+            data[offset] = number
+            a.send(dump(prefix, data))
+            b.send(Wire.xg(field + [number]))
+            let external = try a.snapshot()
+            #expect(external != connected)
+            #expect(try b.snapshot() == external)
+            try a.restore(external)
+            a.send(Wire.xg(field + [0]))
+            #expect(try a.snapshot() == connected)
+            data[offset] = 66
+            a.send(dump(prefix, data))
+            #expect(try a.snapshot() == connected)
+        }
+    }
+}

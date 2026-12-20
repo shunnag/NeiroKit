@@ -100,6 +100,7 @@ private struct Snapshot {
         for i in 0..<2 { try codec.stream(&streams[i]) }
         for i in 0..<32 {
             try codec.channel(&channels[i], &drumIDs[i], modules[dual ? i / 16 : 0].profile)
+            if codec.input != nil { channels[i].vlTuning.scale = channels[i].scale }
         }
         for i in 0..<4 { try codec.kit(&shared[i]) }
         for i in 0..<32 { try codec.kit(&local[i]) }
@@ -142,7 +143,10 @@ private struct Snapshot {
             }
             if mask & SnapshotCodec.xgPitch != 0 {
                 try codec.require(!dual && profile == Profile.xg)
-                for i in 0..<32 { try codec.xgPitch(&channels[i].xgPitch) }
+                for i in 0..<32 {
+                    try codec.xgPitch(&channels[i].xgPitch)
+                    if codec.input != nil { channels[i].vlTuning.pitch = channels[i].xgPitch }
+                }
             }
             if mask & SnapshotCodec.partEQ != 0 {
                 try codec.require(!dual && profile == Profile.xg)
@@ -205,6 +209,10 @@ private struct Snapshot {
             if mask & SnapshotCodec.vlAssignments != 0 {
                 try codec.require(!dual && profile == Profile.xg)
                 try codec.vlBoards(&vlBoards)
+            }
+            if mask & SnapshotCodec.vlIntonation != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                for i in 0..<16 { try codec.vlTuning(&channels[i].vlTuning) }
             }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {

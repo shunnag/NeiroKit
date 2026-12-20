@@ -40,9 +40,10 @@ struct SnapshotCodec {
     static let gsUserKits: UInt32 = 1048576
     static let gsUserEffects: UInt32 = 2097152
     static let vlAssignments: UInt32 = 4194304
+    static let vlIntonation: UInt32 = 8388608
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
         gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning |
-        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects | vlAssignments
+        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects | vlAssignments | vlIntonation
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
@@ -61,6 +62,12 @@ struct SnapshotCodec {
         if kitsEdited { mask |= gsUserKits }
         if effectsEdited { mask |= gsUserEffects }
         if assigned { mask |= vlAssignments }
+        for i in 0..<16 where channels[i].xgPart {
+            if channels[i].vlTuning.scale != channels[i].scale || channels[i].vlTuning.pitch != channels[i].xgPitch {
+                mask |= vlIntonation
+                break
+            }
+        }
         if slots != VLSlots() { mask |= vlSources }
         if channels[0].vlControls.system != VLSystem() { mask |= vlNative }
         for i in 0..<16 where channels[i].vlControls.changed || channels[i].vlControls.zeroes != 0 {
@@ -118,6 +125,7 @@ struct SnapshotCodec {
         if mask & gsUserKits != 0 { n += 24 + 256 * 12 }
         if mask & gsUserEffects != 0 { n += 64 * 22 }
         if mask & vlAssignments != 0 { n += VLBoards.count }
+        if mask & vlIntonation != 0 { n += 16 * 16 }
         return n
     }
 
@@ -290,7 +298,7 @@ struct SnapshotCodec {
         try byte(&v.part)
         try byte(&v.inputs, 0, 2)
         try flag(&v.system)
-        try require(v.part < 32 || v.part == 127)
+        try require(XGProgram.validPart(v.part))
         try number(&v.level, 0, 2)
         try number(&v.pan, -1, 1)
         try number(&v.toRoom, 0, 2)
@@ -326,6 +334,11 @@ struct SnapshotCodec {
         try byte(&eq.bass, 4, 40)
         try byte(&eq.treble, 28, 58)
         try byte(&eq.hpf)
+    }
+
+    mutating func vlTuning(_ value: inout VLIntonation) throws {
+        for i in 0..<12 { try byte(&value.scale[i], -64, 63) }
+        try xgPitch(&value.pitch)
     }
 
     mutating func xgPitch(_ pitch: inout XGPitchEG) throws {

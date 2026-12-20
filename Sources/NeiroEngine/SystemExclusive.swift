@@ -103,8 +103,13 @@ extension Synth {
             let data = Payload(bytes: s.bytes + 7, count: n - 8)
             if s[2] == 0x16 { mt32Message(port, s[4], s[5], s[6], data) }
             else { gsMessage(port, s[4], s[5], s[6], data) }
-        } else if s[0] == 0x43 && s[2] == 0x57 && n == 7 && s[3] == 0 && s[4] == 0 {
-            if !dual && profile == Profile.xg { vlParameter(s[5], s[6]) }
+        } else if s[0] == 0x43 && s[2] == 0x57 && n >= 7 {
+            guard !dual && profile == Profile.xg else { return }
+            if s[3] == 0 && s[4] == 0 && n == 7 {
+                vlParameter(s[5], s[6])
+            } else if s[3] == 8 && s[4] < 16 && n <= 18 {
+                vlPartPitch(s[5], Payload(bytes: s.bytes + 6, count: n - 6))
+            }
         } else if s[0] == 0x43 && s[2] == 0x49 && n == 7 && s[3] == 0 && s[4] == 0 {
             if !dual && profile == Profile.xg { muParameter(s[5], s[6]) }
         } else if s[0] == 0x43 && s[2] == 0x4c && n >= 7 {
@@ -422,10 +427,15 @@ extension Synth {
         case 0x1d...0x22, 0x24...0x28, 0x4d...0x66:
             ch.pointee.xgControls.set(XGControls.index(low), value)
         case 0x30...0x40: return ch.pointee.receiveSwitch(low - 0x30, value)
-        case 0x41...0x4c: ch.pointee.scale[low - 0x41] = Int8(value - 64)
+        case 0x41...0x4c:
+            ch.pointee.scale[low - 0x41] = Int8(value - 64)
+            ch.pointee.vlTuning.scale[low - 0x41] = Int8(value - 64)
         case 0x67: if value <= 1 { ch.pointee.cc[65] = value * 127 }; return
         case 0x68: ch.pointee.cc[5] = value; return
-        case 0x69...0x6c: ch.pointee.xgPitch.data[low - 0x69] = UInt8(value); return
+        case 0x69...0x6c:
+            ch.pointee.xgPitch.data[low - 0x69] = UInt8(value)
+            ch.pointee.vlTuning.pitch.data[low - 0x69] = UInt8(value)
+            return
         case 0x6d: ch.pointee.lowVelocity = value; return
         case 0x6e: ch.pointee.highVelocity = value; return
         case 0x70:

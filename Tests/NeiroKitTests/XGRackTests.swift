@@ -403,3 +403,55 @@ private func early(_ samples: [Float], from frame: Int = 0) -> Float {
         #expect(peak(s.render(frames: 110)) == 0)
     }
 }
+
+@Test func xgExternalInputSelectionReleasesThePreviousMIDIPart() throws {
+    let s = try Fixture.synth()
+    func target(_ slot: Int, _ part: UInt8) -> [UInt8] {
+        slot == 2 ? Wire.xg([2, 1, 0x5b, part]) : Wire.xg([3, UInt8(slot), 12, part])
+    }
+    func render(_ route: [UInt8]) -> [Float] {
+        s.send(Wire.xgOn + route + left)
+        return s.render(frames: 512)
+    }
+    let dry = render([])
+    for slot in 0...2 {
+        let route = effect(slot, 0x4c)
+        let wet = render(route)
+        #expect(peak(dry, channel: 1) == 0 && peak(wet, channel: 1) > 0.01)
+        var states = Set<Data>()
+        for part: UInt8 in [64, 65, 127] {
+            s.send(Wire.xgOn + route + target(slot, part))
+            let state = try s.snapshot()
+            states.insert(state)
+            s.send(left)
+            #expect(s.render(frames: 512).elementsEqual(dry))
+            try s.restore(state)
+            #expect(try s.snapshot() == state)
+            s.advance(frames: 100)
+            s.send(target(slot, 0) + left)
+            #expect(s.render(frames: 512).elementsEqual(wet))
+        }
+        #expect(states.count == 3)
+        for bad: UInt8 in [32, 63, 66, 126] {
+            #expect(render(route + target(slot, bad)).elementsEqual(wet))
+        }
+    }
+}
+
+@Test func xgExternalInputSelectionLeavesSystemVariationSendsAlone() throws {
+    let s = try Fixture.synth()
+    func render(_ part: UInt8, system: Bool) -> [Float] {
+        s.send(Wire.xgOn + effect(2, 0x49, 0) + Wire.xg([2, 1, 0x5a, 1]))
+        s.send(Wire.xg([2, 1, 0x5b, part]))
+        if !system { s.send(Wire.xg([2, 1, 0x5a, 0])) }
+        s.send([0xb0, 94, 127] + tone)
+        return s.render(frames: 512)
+    }
+    let off = render(127, system: false)
+    let shared = render(127, system: true)
+    #expect(!shared.elementsEqual(off))
+    for external: UInt8 in [64, 65] {
+        #expect(render(external, system: true).elementsEqual(shared))
+        #expect(render(external, system: false).elementsEqual(off))
+    }
+}

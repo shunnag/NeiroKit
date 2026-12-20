@@ -76,7 +76,7 @@ extension Synth {
             for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
                 if cc == 66 && old < 64 && value >= 64 && slots[i].pressed { slots[i].sostenuto = true }
                 if cc == 66 && value < 64 { slots[i].sostenuto = false }
-                if !slots[i].pressed && !slots[i].sostenuto && ch.pointee.cc[64] < 64 { slots[i].off(ch.pointee.xgPitch, rate) }
+                if !slots[i].pressed && !slots[i].sostenuto && ch.pointee.cc[64] < 64 { slots[i].off(ch.pointee, rate) }
             }
         case 5, 65: return
         case 84:
@@ -148,7 +148,7 @@ extension Synth {
             resetControllers(part)
             for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
                 slots[i].sostenuto = false
-                if !slots[i].pressed { slots[i].off(ch.pointee.xgPitch, rate) }
+                if !slots[i].pressed { slots[i].off(ch.pointee, rate) }
             }
         case 123...125:
             release(part, ignorePedals: false)

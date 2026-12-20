@@ -155,7 +155,7 @@ struct Variation {
                 clear()
             }
         case 0x5b:
-            if (value < 32 || value == 127) && settings.part != value {
+            if XGProgram.validPart(value) && settings.part != value {
                 settings.part = value
                 if !settings.system { clear() }
             }

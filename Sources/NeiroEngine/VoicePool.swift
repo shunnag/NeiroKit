@@ -390,7 +390,7 @@ extension Synth {
             if v.pointee.note == first && v.pointee.drumKey.noteOff {
                 v.pointee.pressed = false
                 if !v.pointee.sostenuto && channels[part].cc[64] < 64 {
-                    v.pointee.off(channels[part].xgPitch, rate)
+                    v.pointee.off(channels[part], rate)
                 }
             }
         }
@@ -402,7 +402,7 @@ extension Synth {
         for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
             slots[i].pressed = false
             if ignorePedals { slots[i].sostenuto = false }
-            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off(channels[part].xgPitch, rate) }
+            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off(channels[part], rate) }
         }
     }
 

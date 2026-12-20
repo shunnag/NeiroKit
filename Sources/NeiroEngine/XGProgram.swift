@@ -241,8 +241,14 @@ struct XGProgram: Equatable {
         if accepts(id, value) { values[id - 1] = UInt16(value) }
     }
 
+    // MU100 Sound List, pp. 41–43. AD1 and AD2 are valid effect
+    // destinations. They have no MIDI samples or input signal here.
+    static func validPart(_ value: Int) -> Bool {
+        value < 32 || value == 64 || value == 65 || value == 127
+    }
+
     var valid: Bool {
-        if part >= 32 && part != 127 { return false }
+        if !Self.validPart(part) { return false }
         var defaults = Self()
         defaults.select(msb, lsb)
         for i in 1...16 where self[i] != defaults[i] && !accepts(i, self[i]) { return false }
