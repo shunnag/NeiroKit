@@ -34,7 +34,7 @@ public extension LiveInstrument {
         return result
     }
 
-    /// Forward an existing Core MIDI MIDI 1.0 list, preserving packet timestamps.
+    /// Forward an existing MIDI 1.0 event list, preserving packet timestamps.
     /// Counts accepted channel voice messages, Active Sensing and SysEx7
     /// packets. Transport clocks can renew a monitored port. A fragmented
     /// SysEx can account for several packets. The
@@ -42,5 +42,17 @@ public extension LiveInstrument {
     @discardableResult
     func receive(_ events: UnsafePointer<MIDIEventList>, port: MIDIPort = .a, group: UInt8? = nil) -> Int {
         Int(neiro_midi_receive(handle, UInt32(port.rawValue), group.map(Int32.init) ?? -1, events))
+    }
+
+    /// Forward an existing Core MIDI event list in either protocol.
+    /// MIDI 1.0 lists use the same path as receive(_:port:group:). For MIDI
+    /// 2.0, translate supported channel voice messages to MIDI 1.0 precision.
+    /// A banked Program Change or absolute RPN/NRPN counts as one input.
+    /// Note attributes, per-note controllers and bend, relative controls and SysEx8
+    /// are not translated. The list is borrowed only during this call.
+    @discardableResult
+    func receiveTranslatingMIDI2(_ events: UnsafePointer<MIDIEventList>,
+                                 port: MIDIPort = .a, group: UInt8? = nil) -> Int {
+        Int(neiro_midi_receive_translating(handle, UInt32(port.rawValue), group.map(Int32.init) ?? -1, events))
     }
 }

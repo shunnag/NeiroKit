@@ -6,7 +6,7 @@ import Foundation
 
 private let roots = [
     "__neiro_audio_source_block_invoke", "__neiro_midi_input_block_invoke",
-    "neiro_midi_receive", "nk_limit_planar", "nk_midi_words",
+    "neiro_midi_receive", "neiro_midi_receive_translating", "nk_limit_planar", "nk_midi_words", "nk_midi2_words",
     "neiro_live_send", "neiro_live_send_sysex", "neiro_live_retain", "neiro_live_panic",
     "neiro_live_render", "neiro_live_render_planar", "neiro_live_last_frames", "neiro_live_overruns",
     "neiro_synth_write", "neiro_synth_write_port", "neiro_synth_send", "neiro_synth_send_port",

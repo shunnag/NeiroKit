@@ -101,6 +101,11 @@ private extension Live {
                 // A Note Off can bring a previous mono VL key back.
                 if trimFrames != 0 && status & 0xe0 == 0x80 { synth.pointee.voices.trackAdditions() }
                 synth.pointee.message(port, status, a, b)
+                if next.trailing != 0 {
+                    next.finishSequence(fixed: fixed != nil) { command, first, second in
+                        synth.pointee.message(port, Int(command), Int(first), Int(second))
+                    }
+                }
                 if trimFrames != 0 && synth.pointee.noteSerial != previous { trimLeadIn(previous) }
             }
         }

@@ -37,14 +37,29 @@ AVAudioSourceNode *neiro_audio_source(NeiroLive *live, double rate, BOOL limit) 
     return node;
 }
 
-unsigned neiro_midi_receive(NeiroLive *live, unsigned port, int group, const MIDIEventList *events)
-    NEIRO_REALTIME {
-    if (events->protocol != kMIDIProtocol_1_0 || port > 1 || group < -1 || group > 15) return 0;
+static inline unsigned NKReceive(NeiroLive *live, unsigned port, int group,
+                                 const MIDIEventList *events, BOOL translate) NEIRO_REALTIME {
+    if (port > 1 || group < -1 || group > 15) return 0;
+    const BOOL midi2 = translate && events->protocol == kMIDIProtocol_2_0;
+    if (!midi2 && events->protocol != kMIDIProtocol_1_0) return 0;
     unsigned accepted = 0;
     const MIDIEventPacket *packet = events->packet;
-    for (UInt32 i = 0; i < events->numPackets; ++i, packet = MIDIEventPacketNext(packet))
-        accepted += nk_midi_words(live, port, group, packet->words, packet->wordCount, packet->timeStamp);
+    for (UInt32 i = 0; i < events->numPackets; ++i, packet = MIDIEventPacketNext(packet)) {
+        accepted += midi2
+            ? nk_midi2_words(live, port, group, packet->words, packet->wordCount, packet->timeStamp)
+            : nk_midi_words(live, port, group, packet->words, packet->wordCount, packet->timeStamp);
+    }
     return accepted;
+}
+
+unsigned neiro_midi_receive(NeiroLive *live, unsigned port, int group, const MIDIEventList *events)
+    NEIRO_REALTIME {
+    return NKReceive(live, port, group, events, NO);
+}
+
+unsigned neiro_midi_receive_translating(NeiroLive *live, unsigned port, int group,
+                                        const MIDIEventList *events) NEIRO_REALTIME {
+    return NKReceive(live, port, group, events, YES);
 }
 
 OSStatus neiro_midi_input(NeiroLive *live, unsigned port, int group, MIDIClientRef client,

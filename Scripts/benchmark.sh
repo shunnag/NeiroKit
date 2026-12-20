@@ -13,7 +13,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh (--gs-cpu | --mixer-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
-                             [--built-in [--quantum 64|128]]
+                             [--midi2 | --system-midi2] [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --suite [--bank FILE] [--frames N] [--seconds N] [--notes N] [--compare | --compare-timing] [--all-presets]
        Scripts/benchmark.sh --metal
 
@@ -53,14 +53,16 @@ of the 64 GS insertions and a bypass reference.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
 --breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
 It sends the same VL pressure and noise edits to each build.
---compare requires identical PCM with the local Git tag 0.24.0, including effects.
---compare-timing checks the workload and available onset frames against 0.24.0
+--compare requires identical PCM with the local Git tag 0.25.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.25.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --trim skips eligible SF2 default delays. --compare-trim measures both policies.
+--midi2 sends MIDI 2.0 to a MIDI 2.0 input and translates in NeiroKit.
+--system-midi2 sends the same notes to a MIDI 1.0 input for Core MIDI to translate.
 --built-in targets the built-in output for this process only.
 --quantum temporarily changes the shared built-in buffer until normal exit.
 It can interrupt other audio. Omit this option to leave device settings alone.
@@ -68,7 +70,7 @@ Use a local SF2 with bank 0 / program 0 and a playable note 69.
 HELP
 }
 
-frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
+frames=64 seconds=4 compare=no device=no builtin=no protocol='' quantum='' notes=500 trim=no bank=''
 controls=no trace='' against='' swiftpm=no motion=no breath=no parts=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no drums=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
@@ -102,6 +104,9 @@ while (($#)); do
         --compare-timing) offline=yes; timing=yes ;;
         --all-presets) offline=yes; sweep=yes ;;
         --device) device=yes ;;
+        --midi2|--system-midi2)
+            if [[ -n $protocol ]]; then usage >&2; exit 2; fi
+            hardware=yes; protocol=$1 ;;
         --built-in) hardware=yes; builtin=yes ;;
         --quantum) hardware=yes; quantum=${2:?Missing I/O quantum}; shift ;;
         --notes) trialCount=yes; notes=${2:?Missing note count}; shift ;;
@@ -159,7 +164,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.24.0
+    tag=0.25.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -288,6 +293,7 @@ if [[ $device == yes ]]; then
     xcrun swiftc -target "$(uname -m)-apple-macos15.0" "$work/current-engine/Engine.o" "$work/Audio.o" "$work/Latency.o" -lc++ \
         -framework CoreMIDI -framework AVFAudio -framework CoreAudio -framework Foundation -o "$work/device"
     args=(--notes "$notes")
+    if [[ -n $protocol ]]; then args+=("$protocol"); fi
     if [[ $builtin == yes ]]; then args+=(--built-in); fi
     if [[ $trim != no ]]; then args+=("$trim"); fi
     if [[ -n $quantum ]]; then args+=(--quantum "$quantum"); fi

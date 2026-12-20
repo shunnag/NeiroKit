@@ -6,7 +6,7 @@ struct Event {
     // The low bit selects the MIDI port. UMP sources also carry a group
     // and SysEx7 fragments carry their status in the upper two bits.
     var route: UInt8 = 0, status: UInt8 = 0, a: UInt8 = 0, b: UInt8 = 0
-    var trailing: UInt32 = 0 // Second SysEx7 word, using the slot's padding.
+    var trailing: UInt32 = 0 // SysEx7 bytes or a packed controller sequence.
 
     var port: Int { Int(route & 1) }
     var stream: Int { Int(route & 63) }

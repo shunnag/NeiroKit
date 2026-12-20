@@ -30,6 +30,7 @@ jobs:
       - run: swift build -c release
       - run: Scripts/test-core.sh
       - run: swift run --package-path Benchmarks/Response -c release response --self-test
+      - run: swift run --package-path Benchmarks/UMP -c release ump --self-test
       - run: Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh

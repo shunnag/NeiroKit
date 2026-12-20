@@ -11,6 +11,7 @@ extern "C" {
 #endif
 double nk_limit_planar(float *, float *, UInt32, double, double) NEIRO_REALTIME;
 UInt32 nk_midi_words(NeiroLive *, unsigned, int, const void *, UInt32, UInt64) NEIRO_REALTIME;
+UInt32 nk_midi2_words(NeiroLive *, unsigned, int, const void *, UInt32, UInt64) NEIRO_REALTIME;
 #ifdef __cplusplus
 }
 #endif

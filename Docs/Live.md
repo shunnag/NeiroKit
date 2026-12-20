@@ -73,10 +73,57 @@ func connect(_ live: LiveInstrument, client: MIDIClientRef,
 ```
 
 - ポートと音声ノードはそれぞれ楽器を保持します。接続解除時は `MIDIPortDisconnectSource`、`MIDIPortDispose`、`live.panic()` の順で処理します。演奏を終えたら `graph.stop()` を呼び、アプリが作ったクライアントは利用者がいなくなった時点で `MIDIClientDispose` します。
-- MIDI 1.0 のチャンネルボイス、Active Sensing、SysEx7 を受け取れます。`.a` と `.b` は各 16 チャンネルです。`group:` は UMP の 0〜15 を指定し、省略時は全グループをそのポートに送ります。MIDI 2.0 のチャンネルボイスと SysEx8 は未対応です。
+- MIDI 1.0 のチャンネルボイス、Active Sensing、SysEx7 を受け取れます。`.a` と `.b` は各 16 チャンネルです。`group:` は UMP の 0〜15 を指定し、省略時は全グループをそのポートに送ります。MIDI 2.0 のリストを受け取っている場合は[入力の変換](#midi-20-の入力を変換する)が使えます。
 - すでに MIDI 1.0 の入力を受けている場合は、コールバック中に `live.receive(events)` を呼べます。引数のリストは呼び出し中だけ参照し、受理したチャンネルボイス、Active Sensing、SysEx7 パケットの合計件数を返します。接続を二重にすると音も重複します。
 
 [Performance.swift](../Examples/Live/Performance.swift) に入力機器の列挙、抜き差し、割り込み、音声グラフの破棄を含む実装があります。
+
+### MIDI 2.0 の入力を変換する
+
+すでにアプリが Core MIDI の入力を受けている場合は、コールバックで `live.receiveTranslatingMIDI2(events)` を呼びます。MIDI 1.0 と MIDI 2.0 のどちらの `MIDIEventList` も渡せます。パケットの時刻はそのまま使います。リストを後から参照することはありません。
+
+新しく MIDI 2.0 の入力を作る場合は、次のように接続できます。この例はグループ 0 の演奏だけをポート A に送ります。全グループをまとめる場合は `group:` を省きます。
+
+```swift
+import CoreMIDI
+import Foundation
+import NeiroKit
+
+func connectMIDI2(_ live: LiveInstrument, client: MIDIClientRef,
+                  source: MIDIEndpointRef) throws -> MIDIPortRef {
+    var input = MIDIPortRef()
+    let created = MIDIInputPortCreateWithProtocol(
+        client, "Keyboard" as CFString, ._2_0, &input
+    ) { @Sendable events, _ in
+        live.receiveTranslatingMIDI2(events, port: .a, group: 0)
+    }
+    guard created == noErr else {
+        throw NeiroError.invalidMIDI("Core MIDI \(created)")
+    }
+    let status = MIDIPortConnectSource(input, source, nil)
+    guard status == noErr else {
+        MIDIPortDispose(input)
+        throw NeiroError.invalidMIDI("Core MIDI \(status)")
+    }
+    return input
+}
+```
+
+上の `connect` と `connectMIDI2` はどちらか一方を使います。終了時は同じ順で入力元を切り離し、ポートを破棄してから `live.panic()` を呼びます。既存の `makeMIDIInputPort` は引き続き MIDI 1.0 でポートを作成し、`receive` は MIDI 1.0 のリストだけを受け付けます。
+
+変換は [M2-104-UM v1.1.1 の付録 D.2](https://amei.or.jp/midistandardcommittee/MIDI2.0/MIDI2.0-DOCS/M2-104-UM_v1-1-1_UMP_and_MIDI_2-0_Protocol_Specification.pdf#page=98) に沿って、音源の MIDI 1.0 の分解能に合わせます。
+
+| MIDI 2.0 入力 | 音源に渡す内容 |
+| --- | --- |
+| Note On・Off | ベロシティの上位 7 ビット。Note On で変換後の値が 0 になる場合は 1 |
+| キー別／チャンネルのプレッシャー、通常の CC | 上位 7 ビット。CC 0・6・32・38・98〜101 の直接指定は無視 |
+| チャンネルのピッチベンド | 上位 14 ビット |
+| Program Change | バンク指定があれば CC0、CC32、プログラムの順。指定がなければプログラムのみ |
+| 絶対値の Registered／Assignable Controller | RPN は CC101・100、NRPN は CC99・98 の後に上位 14 ビットを CC6・38 で送信 |
+
+バンク付きの音色変更や RPN・NRPN も、受理した入力 1 件につきキューを 1 枠だけ使います。レンダー時に同じフレームで順に適用するので、別の入力が途中に割り込みません。固定音色の場合は音色を変更しません。戻り値は受理したチャンネルメッセージ、Active Sensing、SysEx7 パケットの合計件数です。
+
+ノートの属性は無視します。ノート単位のピッチベンドやコントローラー、相対値の RPN・NRPN、SysEx8 は変換しません。SysEx7 は従来通り扱い、グループを持たない UMP Stream でも受信途中のデータを保ちます。
 
 ### 入力の切断と Active Sensing
 
@@ -250,12 +297,12 @@ Scripts/benchmark.sh --metal
 
 - `--suite` は通常の合成、連続制御、ライブ演奏、XG、GS、パンとエフェクトの送り、打鍵時と離鍵時の測定をまとめて実行します。各版のエンジンは一度だけコンパイルします。`--notes` は打鍵時の試行数、`--seconds` は再生時間、`--all-presets` は全プリセットの照合を指定します。CI では短い条件で実行します。
 - CI では、上の正弦波を使う `--suite` の条件で、入力件数、発音開始フレームと波形を比較します。現行版と比較対象の波形ハッシュが 1 件でも違えば失敗します。[VL の和音と離鍵](#vl-の和音とモノ演奏での離鍵)、[ブレス操作](#ブレス操作の負荷を比べる)、[パートごとの操作](#パート数と連続操作の負荷を比べる)も検査します。音源を省略し、16〜256 フレームに設定した場合は、[専用のテストキット](#ハイハットとピアノの負荷を比べる)の波形も照合します。
-- 0.25.0 の `--compare` は、既定で Git タグ `0.24.0` を使います。同じ Xcode のツールチェーンで旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
+- 0.26.0 の `--compare` は、既定で Git タグ `0.25.0` を使います。同じ Xcode のツールチェーンで旧版、現行版、事前展開版を比較します。48 kHz で最初の和音の処理時間と、その後のブロックの p50・p95・p99・最大値を µs で表示します。`load_pct` は 1 コア分の時間枠に占める処理時間の比率です。`keys` は最初に押した鍵数、`voices` は最初のブロック直後のボイス数です。減衰や波形終端で途中から発音数が減ることがあります。
 - 発音開始も含めた PCM ハッシュが一致しないと終了コードが失敗になります。`--all-presets` は全音色に同一の演奏を与え、32・64・128・49 フレームを交互に使って比較します。展開する PCM の上限はこのテストでは 1 音色あたり 256 MiB です。ハッシュは同一アーキテクチャ・コンパイラ・音源・試験条件で比較してください。
 - `--compare-timing` は版をまたぐ波形ハッシュの違いを数え、該当する条件を出力します。イベント数や発音開始フレームなどの違いはエラーになります。現行版での通常読み込みと事前展開の波形は引き続き一致が必要です。
 - 0.15.0 の [SF2 の変調の修正](Host.md#sf2-のベロシティとパン)により、2.01 の音源や独自のパン設定を持つ音色では、0.14.0 から波形が変わる場合があります。検出しきい値に達するフレームが変わると `--compare-timing` も失敗します。
 - 高速化だけを比較する場合は、補正を適用して高速化を加える前のコミットを指定できます。`--compare` または `--compare-timing` に `--against コミットID` を加えます。7〜40 桁の 16 進表記で、手元の Git 履歴にある信頼できる版を指定してください。その版のビルドスクリプトとコードを実行します。0.15.0 なら、`Scripts/benchmark.sh --mixer-cpu --compare-timing --against dee3ea802f80 --bank /path/to/bank.sf2` で[補正済みの版](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219)と波形まで比較できます。
-- `controllers` は 96 kHz・64 フレームでピッチベンド、アフタータッチ、モジュレーション、エクスプレッションを読み込んだ後のレンダーを測ります。`events` が正なら同時刻、負なら 1 ブロック内に等間隔で配置します。別途ペダル操作も加えます。`events=256` は同じ時刻に大量の制御メッセージが届いた場合の負荷試験です。`--compare` は同じメッセージ列を 0.24.0 と現行版に送り、出力ハッシュとキュー超過数も照合します。
+- `controllers` は 96 kHz・64 フレームでピッチベンド、アフタータッチ、モジュレーション、エクスプレッションを読み込んだ後のレンダーを測ります。`events` が正なら同時刻、負なら 1 ブロック内に等間隔で配置します。別途ペダル操作も加えます。`events=256` は同じ時刻に大量の制御メッセージが届いた場合の負荷試験です。`--compare` は同じメッセージ列を 0.25.0 と現行版に送り、出力ハッシュとキュー超過数も照合します。
 - `--metal` は Apple Silicon で 32 タップの補間計算を切り出し、CPU SIMD、GPU 実行時間、コマンド作成から GPU 完了を待つまでの時間を個別に測ります。合成器全体を GPU 化した比較ではありません。短いブロックを出力直前に作るライブ経路では、GPU への送信や完了待ちを挟まずに CPU で合成します。
 
 連続制御だけを測るには `Scripts/benchmark.sh --controllers --compare-timing --bank "/path/to/bank.sf2"` を使います。`--trace-cpu` を追加すると各ブロックの実時間の外側でスレッドの CPU 時間を読みます。最も遅いブロックの先頭フレーム `worst_frame` は、最初の準備用 64 フレームを含みます。1 条件につき 3,000 ブロックです。通常合成、プリセット巡回、連続制御の[測定コード](../Benchmarks/Offline.swift)は Swift です。
@@ -282,13 +329,13 @@ Apple M4 Max で [各版の処理時間](Measurements.md) を比較していま�
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
 ```
 
-この比較には既定で手元の Git タグ `0.24.0` を使います。現行版のみを測る場合は比較オプションを、生成した正弦波で試す場合は `--bank` とパスを省きます。出力機器は開きません。
+この比較には既定で手元の Git タグ `0.25.0` を使います。現行版のみを測る場合は比較オプションを、生成した正弦波で試す場合は `--bank` とパスを省きます。出力機器は開きません。
 
 48・96 kHz で、待機、単音、ペダル付きの8鍵、連続操作、連続操作とエフェクト、64鍵の和音を順に測ります。両版ともバンク0・プログラム0を事前展開し、最大64ボイスで `trimDefaultDelay` を有効にします。実際の発音数は音色のレイヤーや減衰により変わります。
 
 `--compare-timing` は入力データと発音開始位置を照合します。波形ハッシュが異なる条件も出力します。
 
-比較対象は既定でタグ `0.24.0` です。レート、フレーム数、ケース、ブロック数、MIDI 件数、発音開始フレームのいずれかが違うと失敗します。両版の波形ハッシュはそのまま表示します。波形の一致が必要な場合は従来の `--compare` を使ってください。
+比較対象は既定でタグ `0.25.0` です。レート、フレーム数、ケース、ブロック数、MIDI 件数、発音開始フレームのいずれかが違うと失敗します。両版の波形ハッシュはそのまま表示します。波形の一致が必要な場合は従来の `--compare` を使ってください。
 
 ### 打鍵時の処理時間を測る
 
@@ -296,7 +343,7 @@ Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank 
 Scripts/benchmark.sh --note-on --compare-timing --frames 64 --notes 500 --bank "/path/to/bank.sf2"
 ```
 
-[Swift の打鍵試験](../Benchmarks/Attacks.swift)は 48・96 kHz、最大 64 ボイスで、バンク 0 のプログラム 0 を事前展開し、`trimDefaultDelay` を有効にします。`--notes` は各条件の反復回数です。初めの 16 回は集計から除きます。`--compare` を付けると既定でタグ `0.24.0` と発音開始フレーム、最初のブロックの PCM ハッシュを照合します。
+[Swift の打鍵試験](../Benchmarks/Attacks.swift)は 48・96 kHz、最大 64 ボイスで、バンク 0 のプログラム 0 を事前展開し、`trimDefaultDelay` を有効にします。`--notes` は各条件の反復回数です。初めの 16 回は集計から除きます。`--compare` を付けると既定でタグ `0.25.0` と発音開始フレーム、最初のブロックの PCM ハッシュを照合します。
 
 | 条件 | 測定する打鍵 | 直前の操作 |
 | --- | ---: | --- |
@@ -389,7 +436,7 @@ Scripts/benchmark.sh --vl-keys --compare-timing --frames 64 --notes 500 --bank "
 | `vl-slide` | ポルタメントをオンにして 61 を離す |
 | `vl-run` | 60〜68 を押した後、68 から 61 までの 8 鍵を降順で離す |
 
-[パートの割り当て](MIDI.md#vl-のパート割り当て) と先に押した鍵の処理は計測前に行います。無音から始める `vl-single` だけが発音開始位置を報告します。[前の鍵への戻り](MIDI.md#vl-のモノ演奏で前の鍵に戻るとき)を含めて 0.24.0 と比較する場合は、`--compare` で波形ハッシュも照合できます。
+[パートの割り当て](MIDI.md#vl-のパート割り当て) と先に押した鍵の処理は計測前に行います。無音から始める `vl-single` だけが発音開始位置を報告します。[前の鍵への戻り](MIDI.md#vl-のモノ演奏で前の鍵に戻るとき)を含めて 0.25.0 と比較する場合は、`--compare` で波形ハッシュも照合できます。
 
 #### リセットと同時に打鍵したとき
 
@@ -409,7 +456,7 @@ Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --ban
 
 XG と初代 SC-55 の各モードで、64 ボイスの楽器に 64 鍵を送った後、パート 1 に 8 鍵を追加したブロックを測ります。音源のレイヤー数や鍵域によって実際の発音数は変わります。`held`、`releasing` はパート 1 で保持中、離鍵後の条件です。`spread` は打楽器を除く 15 パートに順番に振り分け、`protected` はパート 1 以外の 14 パートで 1 鍵ずつ鳴らしてからパート 1 に 50 鍵を送ります。[予約による消音順](MIDI.md#同時発音数と予約)を変えた前後で負荷を比べられます。
 
-前の音と重なるため全条件で `onset_frame` は `-1` です。`--compare-timing` は 0.24.0 とレート、フレーム数、条件、試行数、追加の鍵数、発音位置の欄を照合します。残る音が違う場合に備え、波形ハッシュを表示して比較の判定から外します。`--saturation --compare` では 0.24.0 と波形ハッシュまで照合します。`--suite --compare` も同じ検査を行います。
+前の音と重なるため全条件で `onset_frame` は `-1` です。`--compare-timing` は 0.25.0 とレート、フレーム数、条件、試行数、追加の鍵数、発音位置の欄を照合します。残る音が違う場合に備え、波形ハッシュを表示して比較の判定から外します。`--saturation --compare` では 0.25.0 と波形ハッシュまで照合します。`--suite --compare` も同じ検査を行います。
 
 #### リセット後の最初の音（0.13.0 → 0.14.0）
 
@@ -593,7 +640,7 @@ Apple M4 Max で 48・96 kHz、64 フレームのまま、パンか送りを変�
 Scripts/benchmark.sh --gs-cpu --compare-timing --seconds 4 --frames 64 --bank "/path/to/bank.sf2"
 ```
 
-[Swift の測定プログラム](../Benchmarks/Instrument.swift) は、SC-88Pro のパート 1 でバイパスと [64種類の挿入](MIDI.md#gs-の挿入エフェクト) を測ります。パンと送りの試験と同様に、連打の設定は Full Multi にそろえます。`gs-0000` がバイパス、残りの4桁が各タイプの16進表記です。音源を省くとテスト用の正弦波を生成します。`--compare` は全 65 条件で、発音位置と左右の波形ハッシュを 0.24.0 と照合します。各タイプとコーラス・ディレイの設定は計測前に両版に同じ GS DT1 を送ってそろえます。8鍵の和音を毎秒3回弾き、ペダルに加えて毎秒200回のベンド、ブレスコントローラーとエクスプレッションを送ります。挿入の制御元 1 は CC2 に設定します。これはモジュレーションホイールの初期ビブラート量の違いがエフェクト比較に入るのを防ぐためです。
+[Swift の測定プログラム](../Benchmarks/Instrument.swift) は、SC-88Pro のパート 1 でバイパスと [64種類の挿入](MIDI.md#gs-の挿入エフェクト) を測ります。パンと送りの試験と同様に、連打の設定は Full Multi にそろえます。`gs-0000` がバイパス、残りの4桁が各タイプの16進表記です。音源を省くとテスト用の正弦波を生成します。`--compare` は全 65 条件で、発音位置と左右の波形ハッシュを 0.25.0 と照合します。各タイプとコーラス・ディレイの設定は計測前に両版に同じ GS DT1 を送ってそろえます。8鍵の和音を毎秒3回弾き、ペダルに加えて毎秒200回のベンド、ブレスコントローラーとエクスプレッションを送ります。挿入の制御元 1 は CC2 に設定します。これはモジュレーションホイールの初期ビブラート量の違いがエフェクト比較に入るのを防ぐためです。
 
 `onset_frame` は出力の絶対値が初めて `0.000001` 以上になったフレームです。たとえば Lo-Fi は音量を粗い段階に丸めるため、弱い立ち上がりは数値が 0 のままになることがあります。音源のアタックやエフェクトの設定によっても値が変わります。デバイスの伝送時間は含みません。
 
@@ -603,7 +650,7 @@ Scripts/benchmark.sh --gs-cpu --compare-timing --seconds 4 --frames 64 --bank "/
 Scripts/benchmark.sh --xg-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
 ```
 
-同じ時刻付き MIDI を XG モードで再生します。`--xg-cpu` の比較対象は、生成音源でも手元の SF2 でも `0.24.0` です。音源によっては、CC91 や CC93 を 0 にしても SF2 側にエフェクトへの送りが残ります。直接音の比較では SysEx でリバーブとコーラス自体をオフにします。
+同じ時刻付き MIDI を XG モードで再生します。`--xg-cpu` の比較対象は、生成音源でも手元の SF2 でも `0.25.0` です。音源によっては、CC91 や CC93 を 0 にしても SF2 側にエフェクトへの送りが残ります。直接音の比較では SysEx でリバーブとコーラス自体をオフにします。
 
 - `xg-dry` と `xg-pedal` は直接音です。ペダル付きの演奏にはホイール、ベンド、エクスプレッションも含みます。
 - `xg-pressure` はペダル演奏にチャンネルプレッシャーを加えます。XG モードでは初期状態で圧力によるビブラートがかからなくなり、0.9.0 と波形が変わります。
@@ -812,6 +859,28 @@ swift run --package-path Benchmarks/Response -c release response --effects \
 
 [SoundFont 仕様書の 8.4.8、8.4.9](https://www.suonoelettronico.com/downloads/soundfont_specifications_2_1.pdf#page=56) では、既定の CC91 と CC93 が加える送り量の上限は約 20% です。A と B では最大の送り量が違います。公開録音はエフェクトを調整しているため、減衰時間や音量をメーカーの初期値とみなすことはできません。
 
+### MIDI 入力から最初の 64 フレームまで
+
+アプリが `MIDIEventList` を受け取った後の処理時間を[Swift で測ります](../Benchmarks/UMP/Sources/ump/Benchmark.swift)。MIDI 機器や音声出力は使いません。Mac で次のコマンドを実行します。
+
+```sh
+swift run -c release --package-path Benchmarks/UMP ump --self-test
+swift run -c release --package-path Benchmarks/UMP ump --trials 4096 --rounds 6
+swift run -c release --package-path Benchmarks/UMP ump --bank "/path/to/bank.sf2" --trials 4096 --rounds 6
+```
+
+`--self-test` は正弦波で各条件を 8 回ずつ試します。通常は各 4,096 回を 3 周します。手元の SF2 を指定する場合は、バンク 0・プログラム 0 のノート 69 が標準無音の短縮後 64 フレーム以内に鳴る音源を使います。ノート 69 を中心にした 8 鍵と 32 鍵の和音でも、少なくとも 1 音がこの範囲で鳴る必要があります。
+
+| `mode` | 入力リスト | 呼び出すメソッド |
+| --- | --- | --- |
+| 0 | MIDI 1.0 | `receive` |
+| 1 | MIDI 1.0 | `receiveTranslatingMIDI2` |
+| 2 | MIDI 2.0 | `receiveTranslatingMIDI2` |
+
+`note`、`chord`、`cluster` は 1・8・32 鍵を同時に押します。残る 4 条件では同じパケットに制御と打鍵を入れます。`edits` は CC11 を 96 回、`patch` はバンクとプログラムを送ります。`controls` と `many` はさらに RPN を 1 回または 48 回、NRPN とピッチベンドを各 1 回送ります。`many` の入力は MIDI 1.0 で 201 件、MIDI 2.0 で 52 件です。
+
+48・96 kHz、64 ボイス、`trimDefaultDelay: true` で実行し、各条件の最初の 64 試行は計測値から除きます。前の音を止める処理とイベントリストの組み立ては計測に含めません。CSV の `send99` はリストを渡す処理だけ、`total99` は渡し始めてから 64 フレームの合成が終わるまでの p99 で、単位は µs です。`late` はこの合計が 64 フレームの時間を超えた試行数です。条件ごとに 3 経路の波形ハッシュと最初の非ゼロフレームの範囲を照合します。
+
 ### 出力機器での測定
 
 `--device` は非公開の仮想 Core MIDI 音源からノート 69 を送り、実際の音声コールバックで左右いずれかの振幅が 0.000001 以上になる最初の位置を調べます。リミッターを含む通常のソースノードと同じレンダー処理を通した後、デバイスに渡す前にバッファをゼロにします。マイクは使いません。
@@ -820,6 +889,16 @@ swift run --package-path Benchmarks/Response -c release response --effects \
 Scripts/benchmark.sh --device --notes 500
 Scripts/benchmark.sh --bank "/path/to/bank.sf2" --device --built-in --compare-trim
 ```
+
+MIDI 2.0 の受信経路も同じ鍵盤、強さ、出力設定で比べられます。1 行目は送受信とも MIDI 1.0、2 行目は Core MIDI が MIDI 1.0 に変換、3 行目は NeiroKit が MIDI 2.0 のリストを受け取って変換します。
+
+```sh
+Scripts/benchmark.sh --device --bank "/path/to/bank.sf2" --trim
+Scripts/benchmark.sh --device --bank "/path/to/bank.sf2" --trim --system-midi2
+Scripts/benchmark.sh --device --bank "/path/to/bank.sf2" --trim --midi2
+```
+
+出力の `quantum` とサンプルレートがそろった試行を比較します。遅延は MIDI の送信時刻と出力予定時刻から求めた値です。鍵盤の走査やスピーカーから耳までの時間は含みません。
 
 次のコマンドは **内蔵出力の共有バッファを一時変更します**。ほかのアプリの音が途切れる場合があります。`--quantum` を外すとバッファを変更しません。`--built-in` は測定プロセスの出力にだけ内蔵機器を指定します。測定終了時に元の値への復元を試み、結果を表示します。
 

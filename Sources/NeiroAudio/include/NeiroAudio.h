@@ -23,6 +23,12 @@ __attribute__((nonblocking))
 #endif
 unsigned neiro_midi_receive(struct NeiroLive *live, unsigned port, int group,
                             const MIDIEventList *events);
+/* Also translate MIDI 2.0 channel voice packets, counting each input once. */
+#if __has_attribute(nonblocking)
+__attribute__((nonblocking))
+#endif
+unsigned neiro_midi_receive_translating(struct NeiroLive *live, unsigned port, int group,
+                                        const MIDIEventList *events);
 NS_ASSUME_NONNULL_END
 
 #ifdef __cplusplus

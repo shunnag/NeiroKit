@@ -78,7 +78,8 @@ void waitFor(Test test, const char *failure) {
     }
     check(false, failure);
 }
-int measure(const char *path, int count, bool trim, UInt32 quantum) {
+enum class ProbeRoute { midi1, midi2, system };
+int measure(const char *path, int count, bool trim, UInt32 quantum, ProbeRoute mode) {
     @autoreleasepool {
         AVAudioEngine *engine = [[AVAudioEngine alloc] init];
         if (output::device) {
@@ -108,17 +109,22 @@ int measure(const char *path, int count, bool trim, UInt32 quantum) {
         const double ms = 1000. / AudioGetHostClockFrequency();
         p->ticksPerFrame = 1000. / (rate * ms);
 
+        const auto sourceProtocol = mode == ProbeRoute::midi1 ? kMIDIProtocol_1_0 : kMIDIProtocol_2_0;
+        const auto inputProtocol = mode == ProbeRoute::midi2 ? kMIDIProtocol_2_0 : kMIDIProtocol_1_0;
         MIDIClientRef client;
         MIDIEndpointRef source;
         MIDIPortRef input;
         check(!MIDIClientCreateWithBlock(CFSTR("NeiroKit benchmark"), &client, nil), "Core MIDI unavailable");
-        check(!MIDISourceCreateWithProtocol(client, CFSTR("Local timing"), kMIDIProtocol_1_0, &source),
+        check(!MIDISourceCreateWithProtocol(client, CFSTR("Local timing"), sourceProtocol, &source),
               "Failed to create virtual source");
         check(!MIDIObjectSetIntegerProperty(source, kMIDIPropertyPrivate, 1), "Cannot make source private");
-        check(!MIDIInputPortCreateWithProtocol(client, CFSTR("Timing"), kMIDIProtocol_1_0, &input,
+        check(!MIDIInputPortCreateWithProtocol(client, CFSTR("Timing"), inputProtocol, &input,
             ^(const MIDIEventList *events, void *) noexcept NEIRO_REALTIME {
                 p->received.store(AudioGetCurrentHostTime(), std::memory_order_release);
-                neiro_midi_receive(p->live, 0, -1, events);
+                if (mode == ProbeRoute::midi2)
+                    neiro_midi_receive_translating(p->live, 0, -1, events);
+                else
+                    neiro_midi_receive(p->live, 0, -1, events);
             }), "Cannot open input port");
         check(!MIDIPortConnectSource(input, source, nullptr), "Cannot connect private source");
 
@@ -147,11 +153,13 @@ int measure(const char *path, int count, bool trim, UInt32 quantum) {
             // Vary the phase relative to the I/O callback, deterministically.
             usleep(unsigned(i * 7919) % 11003);
             MIDIEventList events{};
-            MIDIEventPacket *packet = MIDIEventListInit(&events, kMIDIProtocol_1_0);
-            const UInt32 word = MIDI1UPNoteOn(0, 0, 69, 115);
+            MIDIEventPacket *packet = MIDIEventListInit(&events, sourceProtocol);
+            const MIDIMessage_64 note = MIDI2NoteOn(0, 0, 69, 0, 0, 115 << 9);
+            const bool two = mode != ProbeRoute::midi1;
+            const UInt32 words[] = {two ? note.word0 : MIDI1UPNoteOn(0, 0, 69, 115), note.word1};
             p->armed.store(true, std::memory_order_release);
             uint64_t sent = AudioGetCurrentHostTime();
-            check(MIDIEventListAdd(&events, sizeof events, packet, sent, 1, &word), "Could not build packet");
+            check(MIDIEventListAdd(&events, sizeof events, packet, sent, two ? 2 : 1, words), "Could not build packet");
             check(!MIDIReceivedEventList(source, &events), "MIDI send failed");
             waitFor([&] { return !p->armed.load(std::memory_order_acquire); },
                     "No onset detected for note 69 on bank 0, program 0");
@@ -195,10 +203,15 @@ int main(int argc, char **argv) {
     int count = 500;
     bool trim = false, both = false, builtIn = false;
     UInt32 quantum = 0;
+    ProbeRoute mode = ProbeRoute::midi1;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--trim")) trim = true;
         else if (!std::strcmp(argv[i], "--compare-trim")) both = true;
         else if (!std::strcmp(argv[i], "--built-in")) builtIn = true;
+        else if (!std::strcmp(argv[i], "--midi2") || !std::strcmp(argv[i], "--system-midi2")) {
+            if (mode != ProbeRoute::midi1) return 2;
+            mode = !std::strcmp(argv[i], "--midi2") ? ProbeRoute::midi2 : ProbeRoute::system;
+        }
         else if (!std::strcmp(argv[i], "--notes") && i + 1 < argc) count = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--quantum") && i + 1 < argc) {
             ++i;
@@ -214,7 +227,10 @@ int main(int argc, char **argv) {
         output::device = output::builtIn();
         check(output::device, "Expected one built-in output");
     }
-    int result = measure(argv[1], count, trim, quantum);
-    if (both && !output::interrupted) result |= measure(argv[1], count, true, quantum);
+    if (mode != ProbeRoute::midi1)
+        std::puts(mode == ProbeRoute::midi2 ? "MIDI 2.0 source, NeiroKit translation" :
+                                           "MIDI 2.0 source, Core MIDI translation");
+    int result = measure(argv[1], count, trim, quantum, mode);
+    if (both && !output::interrupted) result |= measure(argv[1], count, true, quantum, mode);
     return output::restore() ? result : 1;
 }

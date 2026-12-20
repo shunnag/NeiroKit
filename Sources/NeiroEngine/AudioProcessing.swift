@@ -1,11 +1,23 @@
 // SPDX-License-Identifier: MIT
 import simd
 
-// Private entry points for the Objective-C++ block adapter. No Objective-C
+// Private entry points for the Objective-C block adapter. No Objective-C
 // or Core MIDI objects cross into the synthesis engine.
 @_cdecl("nk_midi_words")
 public func receiveWords(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int32,
                          _ words: UnsafeRawPointer, _ count: UInt32, _ time: UInt64) -> UInt32 {
+    receivePacket(handle, port, group, words, count, time, midi2: false)
+}
+
+@_cdecl("nk_midi2_words")
+public func receiveMIDI2Words(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int32,
+                              _ words: UnsafeRawPointer, _ count: UInt32, _ time: UInt64) -> UInt32 {
+    receivePacket(handle, port, group, words, count, time, midi2: true)
+}
+
+@inline(__always)
+private func receivePacket(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int32, _ words: UnsafeRawPointer,
+                           _ count: UInt32, _ time: UInt64, midi2: Bool) -> UInt32 {
     // Universal MIDI Packet widths include reserved types. Continuation
     // words in a SysEx packet must never be interpreted as Note On.
     let widths = SIMD16<UInt8>(1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4)
@@ -18,14 +30,19 @@ public func receiveWords(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int3
         let type = Int(word >> 28), size = Int(widths[type])
         let source = UInt8((word >> 24) & 15)
         let stream = 2 + 2 * source + UInt8(port)
-        let selected = group < 0 || Int32(source) == group
+        // Utility and UMP Stream packets have no group. Neither can
+        // interrupt a partially received SysEx message on a MIDI port.
+        let selected = type != 0 && type != 15 && (group < 0 || Int32(source) == group)
         if i + size > count {
-            if selected && type != 0 { live.pointee.cancelFragment(time, stream) }
+            if selected { live.pointee.cancelFragment(time, stream) }
             break
         }
         if selected {
             let status = UInt8(truncatingIfNeeded: word >> 16)
-            if type == 2 {
+            if type == 4 && midi2 {
+                let second = words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self)
+                if live.pointee.submitMIDI2(time, stream, word, second) { accepted &+= 1 }
+            } else if type == 2 && !midi2 {
                 let a = UInt8(truncatingIfNeeded: word >> 8), b = UInt8(truncatingIfNeeded: word)
                 if (0x80...0xef).contains(status), a < 128, b < 128 {
                     let event = Event(time: time, route: stream, status: status, a: a, b: b)
@@ -48,7 +65,7 @@ public func receiveWords(_ handle: OpaquePointer?, _ port: UInt32, _ group: Int3
                     // timestamped FE. Check that link on the render thread.
                     _ = live.pointee.submit(Event(time: time, route: stream, status: status))
                 }
-            } else if type != 0 {
+            } else {
                 live.pointee.cancelFragment(time, stream)
             }
         }
