@@ -98,6 +98,12 @@ extension Synth {
         case 6, 38, 96, 97:
             dataEntry(part, cc, value)
             return
+        case 2, 4, 13:
+            // No default SF2 route reads breath, foot or CC13. Preserve
+            // the control tick, including an explicit zero on a VL part.
+            // Custom modulators and part controls still rebuild the zone.
+            update(part, changes, ControlChanges.auxiliary)
+            return
         case 10:
             ch.pointee.randomPan = false
             update(part, changes, ControlChanges.pan)

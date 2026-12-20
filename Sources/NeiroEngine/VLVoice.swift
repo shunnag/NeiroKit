@@ -98,6 +98,40 @@ struct VLVoice {
     mutating func apply(_ samples: UnsafeMutablePointer<Float>, _ frames: Int, _ age: UInt64, _ band: MonoSection) {
         let touched = touchLength > 0 && age < onset + touchLength
         if !touched && ramp == 0 && level == .zero { return }
+        if !touched && gainOnly(level) && (ramp == 0 || (gainOnly(target) && gainOnly(step))) {
+            applyGain(samples, frames)
+            return
+        }
+        applyEffects(samples, frames, age, band, touched: touched)
+    }
+
+    @inline(__always)
+    private func gainOnly(_ v: SIMD8<Float>) -> Bool {
+        var rest = v
+        rest[0] = 0
+        return rest == .zero
+    }
+
+    // A pressure-only voice needs the gain ramp, but none of the five
+    // audio effects. Add the same rounded step at each frame, including
+    // across callbacks. Once settled, the compiler can scale a whole run.
+    private mutating func applyGain(_ samples: UnsafeMutablePointer<Float>, _ frames: Int) {
+        formant = .zero
+        var loss = level[0]
+        let moving = min(ramp, frames)
+        for i in 0..<moving {
+            ramp -= 1
+            loss = ramp == 0 ? target[0] : loss + step[0]
+            samples[i] *= 1 - loss.clamped(0, 1)
+        }
+        level[0] = loss
+        let gain = 1 - loss.clamped(0, 1)
+        for i in moving..<frames { samples[i] *= gain }
+    }
+
+    @inline(never)
+    mutating func applyEffects(_ samples: UnsafeMutablePointer<Float>, _ frames: Int, _ age: UInt64,
+                               _ band: MonoSection, touched: Bool) {
         growl.position = age &* growl.increment
         for i in 0..<frames {
             if ramp > 0 {

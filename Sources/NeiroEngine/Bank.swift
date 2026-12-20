@@ -81,6 +81,7 @@ extension Modulator {
             switch op & 255 {
             case 14: ControlChanges.pitch
             case 13, 0x81: ControlChanges.vibrato
+            case 0x82, 0x84, 0x8d: ControlChanges.auxiliary
             case 0x87, 0x8b: ControlChanges.level
             case 0x8a: ControlChanges.pan
             case 0xdb, 0xdd, 0xde: ControlChanges.sends

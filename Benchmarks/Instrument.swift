@@ -21,7 +21,13 @@ private enum Mixer: String, CaseIterable {
     var keys: Int { self == .combined ? 8 : 32 }
 }
 
+private enum Breath: String, CaseIterable {
+    case held, ordinary, unassigned, pressure, texture
+    var vl: Bool { self == .unassigned || self == .pressure || self == .texture }
+}
+
 private enum Mode: String {
+    case breath = "--breath"
     case standard = "", xg = "--xg", motion = "--motion", gs = "--gs", mixer = "--mixer"
 
     var cases: [Performance] {
@@ -48,6 +54,12 @@ private enum Mode: String {
                 .init("xg-chain", 8, controls: .pressure, room: 64, chorus: 40, chain: true),
                 .init("xg-chord", 64, room: 64, chorus: 40)
             ]
+        case .breath:
+            return [1, 8, 32].flatMap { keys in
+                Breath.allCases.map {
+                    Performance("breath-" + $0.rawValue + "-\(keys)", keys, room: 0, chorus: 0, breath: $0)
+                }
+            }
         case .motion:
             // One program per family in the system chorus slot.
             let types: [(String, UInt8)] = [
@@ -85,10 +97,11 @@ private struct Performance {
     let motion: UInt8?
     let mixer: Mixer?
     let insertion: Int?
+    let breath: Breath?
 
     init(_ name: String, _ keys: Int, controls: Controls = .none, room: UInt8? = nil,
          chorus: UInt8? = nil, chain: Bool = false, motion: UInt8? = nil,
-         mixer: Mixer? = nil, insertion: Int? = nil) {
+         mixer: Mixer? = nil, insertion: Int? = nil, breath: Breath? = nil) {
         self.name = name
         self.keys = keys
         self.controls = controls
@@ -98,6 +111,7 @@ private struct Performance {
         self.motion = motion
         self.mixer = mixer
         self.insertion = insertion
+        self.breath = breath
     }
 
     func setup(_ live: OpaquePointer) {
@@ -114,6 +128,23 @@ private struct Performance {
         }
         func parameter(_ body: [UInt8]) { send([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]) }
 
+        if let breath, breath.vl {
+            // Only 0:0 is prepared. Bank 97 falls back to that same
+            // program. Send edits explicitly so older builds can run
+            // the same assignment without a new configuration flag.
+            check(neiro_live_send(live, 0, 0xb0, 0, 97, 0) != 0 &&
+                  neiro_live_send(live, 0, 0xb0, 32, 112, 0) != 0 &&
+                  neiro_live_send(live, 0, 0xc0, 0, 0, 0) != 0, "VL selection failed")
+            if breath != .unassigned {
+                parameter([9, 0, 3, 2])
+                parameter([9, 0, 4, 127])
+            }
+            if breath == .texture {
+                // Breath noise follows the same controller as pressure.
+                parameter([9, 0, 11, 2])
+                parameter([9, 0, 12, 96])
+            }
+        }
         if let program = insertion {
             // Repeat strikes on part 1 in Full Multi on both versions.
             // A long release may otherwise be cut by Limited Multi
@@ -167,7 +198,21 @@ private struct Timeline {
         }
         if let room = part.room { add(0, 0xb0, 91, room) }
         if let chorus = part.chorus { add(0, 0xb0, 93, chorus) }
-        if let mixer = part.mixer {
+        if let breath = part.breath {
+            // A wind controller at 200 Hz, then denser automation on
+            // chords. Keep all other channel controls stationary.
+            for start in stride(from: 0, to: total, by: rate) {
+                for i in 0..<part.keys {
+                    let key = UInt8(part.keys == 1 ? 69 : 48 + i)
+                    add(start, 0x90, key, 115)
+                    add(start + 9 * rate / 10, 0x80, key, 0)
+                }
+            }
+            let step = rate / (part.keys == 1 ? 200 : 1000)
+            for t in stride(from: 0, to: total, by: step) where breath != .held {
+                add(t, 0xb0, 2, UInt8(abs(127 - t / step % 254)))
+            }
+        } else if let mixer = part.mixer {
             // Repeat a playable chord. Compare simultaneous messages and
             // the same controls at different sample offsets. The small
             // chord at 200 Hz represents a lighter automation stream.

@@ -248,9 +248,43 @@ neiro verify-live /path/to/bank.sf2 /path/to/song.mid --vl-gm
 
 選択結果は `selection()` の `msb`、`lsb`、`program` に受信した値、`target` に選んだ SF2 の番号を返します。各鍵の発音先は `noteTarget(key:velocity:)` で調べられます。事前展開と演奏では同じ設定を渡してください。
 
+#### ブレスで VL 音色の強弱を付ける
+
+VL 音色に CC2 が送られているのに強弱が付かない曲では、NeiroPlayer の「MIDI 音色設定」で「VL の息の強さを反映」をオンにして「適用」を押してください。既定はオフです。この設定は MIDI ファイルの再生に使います。音色を固定して弾く「演奏」画面には適用しません。
+
+```swift
+var config = MIDIConfiguration(profile: .xg)
+config.useBreathForVLPressure = true
+let ready = try soundFont.preparing(for: file, configuration: config)
+let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, configuration: config)
+```
+
+```sh
+neiro verify-live /path/to/bank.sf2 /path/to/song.mid --profile xg --vl-breath
+neiro play /path/to/bank.sf2 /path/to/song.mid --profile xg --vl-breath
+```
+
+ウインドコントローラーから直接演奏するときは、SF2 の発音先を事前展開したうえで、`fixedPreset` を省略します。たとえばバンク 0 のプログラム 73 がある場合は次のように設定できます。ホストの実際の出力レートを `rate` に渡してください。
+
+```swift
+let bank = try soundFont.preparing([SoundFontAddress(bank: 0, program: 73)])
+var wind = MIDIConfiguration(profile: .xg)
+wind.useBreathForVLPressure = true
+let flute = try LiveInstrument(prepared: bank, sampleRate: rate,
+                               trimDefaultDelay: true, configuration: wind)
+let selected = flute.send(0xb0, 0, 97) && flute.send(0xb0, 32, 113)
+    && flute.send(0xc0, 73)
+```
+
+`selected` が真なら、音色指定の 3 件をキューに登録できています。[音声グラフと MIDI 入力](Live.md#アプリで音声グラフを作る)を接続し、ポート A のチャンネル 1 に送ります。プログラム変更やリセットも受けるため、`panic()` の後は音色を選び直します。
+
+- XG の初期化時に A1〜A16 の圧力の制御元をブレス（2）、深さを +63（送信値 127）にします。自動判定では XG に切り替わったときから有効です。通常の XG 音色、ポート B、XGlite とその拡張には適用しません。
+- [VL の演奏制御](#vl-音色の演奏制御) を曲中で変更すると、その値を使います。ブレスモードによっては CC2 の代わりに CC11 や打鍵の強さ、アフタータッチが働きます。CC2 が 0 になると、通常のブレス設定では息を止めたように音が消えます。
+- この設定は**発音先を変えません**。VL 専用の音色を持たない SF2 では、必要に応じて音色の割り当てや `--vl-gm` を併用してください。圧力で音量、明るさと音程を変える処理は SF2 向けの近似です。実機の音色ごとの初期設定とは異なります。
+
 #### VL 音色の演奏制御
 
-XG モードでは [PLG100-VL のパート設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=41)のうち、`09 pp 03`〜`09 pp 16` の 10 組を扱います。アドレスは 16 進数、`pp` はパート番号 `00`〜`0F` です。各組の先頭が制御元、次が深さで、64 が中立です。CC1〜95（32 を除く）、96 でチャンネルプレッシャー、97 で打鍵の強さ、98 でピッチベンドを選びます。深さの向きと効果は項目ごとに変わります。初期状態では明示した制御だけが働きます。
+XG モードでは [PLG100-VL のパート設定](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=41)のうち、`09 pp 03`〜`09 pp 16` の 10 組を扱います。アドレスは 16 進数、`pp` はパート番号 `00`〜`0F` です。各組の先頭が制御元、次が深さで、64 が中立です。CC1〜95（32 を除く）、96 でチャンネルプレッシャー、97 で打鍵の強さ、98 でピッチベンドを選びます。深さの向きと効果は項目ごとに変わります。ブレスの初期設定を有効にしない限り、明示した制御だけが働きます。
 
 | 設定 | SF2 の音に加える変化 |
 | --- | --- |

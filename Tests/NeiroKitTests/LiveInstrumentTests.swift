@@ -134,9 +134,10 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
 
 @Test func expressionMatchesFullUpdatesWithAndWithoutCustomModulators() throws {
     // Hook the same sources to unrelated destinations, including an amount
-    // source. CC 2 is neutral in both banks and forces a full recalculation.
+    // source. Polyphonic pressure is unused and forces a full recalculation.
     let custom = [[0x008b, 17, -400, 0, 0], [0x020e, 8, 800, 0x0081, 0],
-                  [0x000d, 52, 120, 0, 0], [0x0087, 38, 1200, 0, 0]]
+                  [0x000d, 52, 120, 0, 0], [0x0087, 38, 1200, 0, 0],
+                  [0x0082, 48, 240, 0, 0], [0x0084, 52, 74, 0x008d, 0]]
     for routes in [[], custom] {
         let zone = Fixture.Zone(generators: Fixture.base + [(53, 0)], modulators: routes)
         let font = try Fixture.bank(Fixture.sf2(zones: [zone]))
@@ -148,11 +149,15 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
                 #expect(live.send(bytes[0], bytes[1], bytes.count == 3 ? bytes[2] : 0, at: time(expected.count / 2)))
                 ref.send(bytes)
             }
-            ref.send([0xb0, 2, 0])
+            ref.send([0xa0, 69, 0])
             expected += ref.render(frames: frames)
         }
         step([[0x90, 69, 100], [0xb0, 67, 127], [0x90, 50, 110]], 79)
         step([[0xb0, 1, 102], [0xd0, 49], [0xe0, 16, 31], [0xb0, 11, 100]], 313)
+        step([[0xb0, 2, 92]], 89)
+        step([[0xb0, 4, 76]], 21)
+        step([[0xb0, 13, 101]], 113)
+        step([[0xb0, 2, 0], [0xb0, 4, 13]], 29)
         step([[0xb0, 7, 0]], 11)
         step([[0xb0, 7, 81], [0xb0, 11, 72]], 119)
         step([[0xe0, 0, 94]], 33)

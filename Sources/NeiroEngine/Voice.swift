@@ -263,17 +263,51 @@ struct Voice {
         }
     }
 
+    @inline(__always)
+    private func editedCutoff(_ base: Float, _ ch: Channel, _ brightness: Int) -> Float {
+        var result = base.plusProduct(Float(brightness + Int(drumKey.cutoff)), 100)
+        if drumKey.velocityCutoff != 0 {
+            // Map the MU100's signed depth to up to four octaves.
+            result += Float(Int(drumVelocity) * Int(drumKey.velocityCutoff)) * (4800 / (127 * 16))
+        }
+        if ch.cc[67] >= 64 { result -= 1200 }
+        if vl && ch.vl.depth != 64 { result -= max(0, ch.vl.filterCents) }
+        return result
+    }
+
+    // With only built-in SF2 routes, an auxiliary controller can change
+    // the VL response but not envelopes, LFOs, levels or the stereo mix.
+    // Rebuild pitch and cutoff in the same order as a full update.
+    private mutating func changeVL(_ ch: Channel, _ layer: Layer, _ rate: Double,
+                                   _ state: UnsafeMutablePointer<VLVoice>) {
+        var g = layer.pointee.gen
+        let mask = layer.pointee.defaultMask
+        if velocity <= layer.pointee.filterVelocityLimit {
+            g[.filterCutoff] = applying(.cutoff, to: g[.filterCutoff], mask, ch)
+        }
+        g[.fineTune] = applying(.bend, to: g[.fineTune], mask, ch)
+        state.pointee.set(ch, rate, age <= UInt64(onsetFrame), &g)
+        tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
+        cutoff = editedCutoff(g[.filterCutoff], ch, (ch.modify &+ userEdits)[.brightness])
+        dirtied = true
+    }
+
     mutating func update(_ ch: Channel, _ rate: Double, initial: Bool, fields: UInt8 = ControlChanges.all) {
         let layer = region!
         if !initial && fields != ControlChanges.all && !ch.hasPartControls &&
-            !(vl && ch.vlControls.changed) &&
             fields & layer.pointee.fullUpdateFor == 0 {
-            // Level, pan and sends go straight to the mixer. A steady
-            // source needs no new pitch step or filter coefficients.
-            // Moving sources retain the event-aligned control tick.
-            if !steady || fields & (ControlChanges.pitch | ControlChanges.vibrato) != 0 { dirtied = true }
-            change(ch, layer, fields)
-            return
+            if !vl || !ch.vlControls.changed {
+                // Level, pan and sends go straight to the mixer. A steady
+                // source needs no new pitch step or filter coefficients.
+                // Moving sources retain the event-aligned control tick.
+                if !steady || fields & (ControlChanges.pitch | ControlChanges.vibrato) != 0 { dirtied = true }
+                change(ch, layer, fields)
+                return
+            }
+            if fields == ControlChanges.auxiliary && layer.pointee.modulators.isEmpty, let expression {
+                changeVL(ch, layer, rate, expression)
+                return
+            }
         }
         dirtied = true
         var g = generators(layer, ch)
@@ -291,13 +325,7 @@ struct Voice {
         pitchVibrato = g[.vibLFOPitch].plusProduct(Float(edits[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
         gain *= amplitude
-        g[.filterCutoff] = g[.filterCutoff].plusProduct(Float(edits[.brightness] + Int(drumKey.cutoff)), 100)
         g[.filterQ] = g[.filterQ].plusProduct(Float(edits[.resonance] + Int(drumKey.resonance)), 2)
-        if drumKey.velocityCutoff != 0 {
-            // Map the MU100's signed depth to up to four octaves.
-            g[.filterCutoff] += Float(Int(drumVelocity) * Int(drumKey.velocityCutoff)) * (4800 / (127 * 16))
-        }
-        if ch.cc[67] >= 64 { g[.filterCutoff] -= 1200 }
         g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(edits[.vibratoRate]), 25)
         func timeOffset(_ target: Generator, _ amount: Int, in g: inout Generators) {
             if amount > 0 && g[target] <= -32_768 { g[target] = -12_000 }
@@ -320,12 +348,10 @@ struct Voice {
         if vl && ch.vl.depth != 64 {
             // Let a positive envelope open up to the preset cutoff even
             // when the SF2 filter starts at its 13,500-cent ceiling.
-            let depth = ch.vl.filterCents
-            g[.filterCutoff] -= max(0, depth)
-            filterEnv += depth
+            filterEnv += ch.vl.filterCents
         }
         filterLFO = g[.modLFOFilter]
-        cutoff = g[.filterCutoff]
+        cutoff = editedCutoff(g[.filterCutoff], ch, edits[.brightness])
         q = g[.filterQ]
         setPan(ch, g[.pan])
         dry = Float(ch.dry) / 127

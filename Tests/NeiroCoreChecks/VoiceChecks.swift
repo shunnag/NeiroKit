@@ -164,7 +164,7 @@ enum VoiceChecks {
             Modulator(source: src, destination: UInt16(dst.rawValue), amount: 125,
                       amountSource: other, transform: 0)
         }
-        for op: UInt16 in [14, 13, 0x81, 0x87, 0x8b, 0x8a, 0xdb, 0xdd, 0xde] {
+        for op: UInt16 in [14, 13, 0x81, 0x82, 0x84, 0x8d, 0x87, 0x8b, 0x8a, 0xdb, 0xdd, 0xde] {
             routes.append([route(op | 0x200, .filterCutoff)])
             routes.append([route(2, .filterQ, op | 0x100)])
         }
@@ -186,7 +186,7 @@ enum VoiceChecks {
                 v.randomPosition = -0.25
                 v.update(ch, rate, initial: false)
                 var reference = v
-                for mask: UInt8 in 1...31 {
+                for mask: UInt8 in 1...63 {
                     let value = Int(mask) * 41 % 128
                     if mask & ControlChanges.pitch != 0 { ch.bend = value * 129 }
                     if mask & ControlChanges.vibrato != 0 { ch.cc[1] = value; ch.aftertouch = 127 - value }
@@ -196,6 +196,11 @@ enum VoiceChecks {
                         ch.cc[91] = value
                         ch.cc[93] = 127 - value
                         ch.cc[94] = value / 2
+                    }
+                    if mask & ControlChanges.auxiliary != 0 {
+                        ch.cc[2] = value
+                        ch.cc[4] = 127 - value
+                        ch.cc[13] = value / 2
                     }
                     v.update(ch, rate, initial: false, fields: mask)
                     reference.update(ch, rate, initial: false)
@@ -276,6 +281,8 @@ enum VoiceChecks {
         keyIndex(tone, storage)
         SparseSlotChecks.run(tone, storage)
         controllerRoutes(bank, tone, storage)
+        VLPressureChecks.run()
+        VLPressureChecks.controllers(bank, tone, storage)
         ControlScaleChecks.run(tone, storage)
         FilterEnvelopeChecks.run(bank, tone, storage)
         #if arch(arm64)

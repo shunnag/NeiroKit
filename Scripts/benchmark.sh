@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
     cat <<'HELP'
 Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing] [--all-presets]
-       Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion) [--bank FILE] [--frames N] [--seconds N]
+       Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion | --breath-cpu) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh --controllers [--bank FILE] [--trace-cpu] [--compare | --compare-timing]
        Scripts/benchmark.sh (--note-on | --note-off | --reset | --vl-keys | --drums) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
@@ -20,13 +20,14 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
 Add --against COMMIT to either comparison to build a trusted local revision
 instead of the default tag. Use a hexadecimal commit ID (7 to 40 digits).
---suite includes the VL key test. With the generated bank at 16 to 256
+--suite includes the VL key and breath tests. With the generated bank at 16 to 256
 frames, it also runs the separate drum fixture. Each engine is built once.
 Add --swiftpm to an offline run to build the engine using Swift Package Manager
 as in NeiroPlayer. By default the script uses the XCFramework compiler settings.
 --metal compares synthetic 32-tap CPU SIMD and synchronous Metal dispatch on Apple silicon.
 --live-cpu measures thread CPU time, block costs and onset for a timestamped MIDI instrument.
-Add --trace-cpu to --live-cpu, --xg-cpu, --xg-motion, --gs-cpu, --mixer-cpu or --controllers
+Add --trace-cpu to --live-cpu, --xg-cpu, --xg-motion, --breath-cpu,
+--gs-cpu, --mixer-cpu or --controllers
 to sample the thread clock around each block and show the worst frame.
 --note-on times just the callback receiving one or more piano notes, with
 and without older voices. --notes is the number of trials (default 500).
@@ -49,8 +50,10 @@ Use --compare-timing to include a revision without Part Assign or key return.
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.22.0, including effects.
---compare-timing checks the workload and available onset frames against 0.22.0
+--breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
+It sends the same VL pressure and noise edits to each build.
+--compare requires identical PCM with the local Git tag 0.23.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.23.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -65,7 +68,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no drums=no reset=no saturation=no trialCount=no duration=no suite=no
+controls=no trace='' against='' swiftpm=no motion=no breath=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no drums=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -82,11 +85,12 @@ while (($#)); do
         --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
-        --live-cpu|--xg-cpu|--xg-motion)
+        --live-cpu|--xg-cpu|--xg-motion|--breath-cpu)
             if [[ $live == yes ]]; then usage >&2; exit 2; fi
             offline=yes; live=yes
             if [[ $1 == --xg-cpu ]]; then xg=yes; fi
-            if [[ $1 == --xg-motion ]]; then motion=yes; fi ;;
+            if [[ $1 == --xg-motion ]]; then motion=yes; fi
+            if [[ $1 == --breath-cpu ]]; then breath=yes; fi ;;
         --gs-cpu) offline=yes; gs=yes ;;
         --mixer-cpu) offline=yes; mixer=yes ;;
         --against)
@@ -153,7 +157,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.22.0
+    tag=0.23.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -250,9 +254,10 @@ run_swift() {
         if [[ $reset == yes || $suite == yes ]]; then modes+=(--reset); fi
         if [[ $saturation == yes || $suite == yes ]]; then modes+=(--saturation); fi
     else
-        if [[ $suite == yes || ( $live == yes && $xg == no && $motion == no ) ]]; then modes+=(""); fi
+        if [[ $suite == yes || ( $live == yes && $xg == no && $motion == no && $breath == no ) ]]; then modes+=(""); fi
         if [[ $suite == yes || $xg == yes ]]; then modes+=(--xg); fi
         if [[ $suite == yes || $motion == yes ]]; then modes+=(--motion); fi
+        if [[ $suite == yes || $breath == yes ]]; then modes+=(--breath); fi
         if [[ $suite == yes || ( $gs == yes && $mixer == no ) ]]; then modes+=(--gs); fi
         if [[ $suite == yes || $mixer == yes ]]; then modes+=(--mixer); fi
     fi

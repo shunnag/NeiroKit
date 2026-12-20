@@ -2,6 +2,7 @@
 # Build a self-contained dynamic framework for macOS, iOS and iOS Simulator.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+release=$(Scripts/bundle-version.sh)
 mkdir -p .build
 work=$(mktemp -d "$PWD/.build/framework.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -63,8 +64,8 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>27</string>
-    <key>CFBundleShortVersionString</key><string>0.23.0</string>
+    <key>CFBundleVersion</key><string>28</string>
+    <key>CFBundleShortVersionString</key><string>$release</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
 </dict></plist>

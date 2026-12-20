@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+release=$(Scripts/bundle-version.sh)
 swift build -c release --product NeiroPlayer
 bin=$(swift build -c release --show-bin-path)
 app="$PWD/.build/NeiroPlayer.app"
@@ -15,7 +16,7 @@ plutil -insert NSPrivacyAccessedAPITypes -json '{
 }' -append "$manifest"
 plutil -lint "$manifest"
 cp "$bin/NeiroPlayer" "$app/Contents/MacOS/NeiroPlayer"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -23,8 +24,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>NeiroPlayer</string>
     <key>CFBundleExecutable</key><string>NeiroPlayer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>27</string>
-    <key>CFBundleShortVersionString</key><string>0.23.0</string>
+    <key>CFBundleVersion</key><string>28</string>
+    <key>CFBundleShortVersionString</key><string>$release</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>CFBundleDocumentTypes</key><array>
