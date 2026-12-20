@@ -42,6 +42,7 @@ private struct Snapshot {
     var reserve = VoiceReserve()
     var mu = MUSettings()
     var vlSlots = VLSlots()
+    var vlBoards = VLBoards()
     var users: GSUserTones
     var userKits: GSUserKits
     var userEffects: GSUserEffects
@@ -85,7 +86,7 @@ private struct Snapshot {
     private var sections: UInt32 {
         SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters,
                                reserve, returnsEdited, modules[0].midiTuning, mu, vlSlots,
-                               users.edited, userKits.edited, userEffects.edited)
+                               users.edited, userKits.edited, userEffects.edited, vlBoards.mask != 0)
     }
 
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
@@ -201,6 +202,10 @@ private struct Snapshot {
             if mask & SnapshotCodec.gsUserEffects != 0 {
                 try codec.gsUserEffects(&userEffects)
             }
+            if mask & SnapshotCodec.vlAssignments != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                try codec.vlBoards(&vlBoards)
+            }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
@@ -229,6 +234,7 @@ private struct Snapshot {
         reserve = s.voices.reserve
         mu = s.mu
         vlSlots = s.mapping.vlSlots
+        vlBoards = s.vlBoards
         users.copy(from: s.mapping.users)
         userKits.copy(from: s.mapping.userKits)
         userEffects.copy(from: s.userEffects)
@@ -304,12 +310,14 @@ private struct Snapshot {
     func commit(_ s: inout Synth) {
         for i in 0..<s.voices.limit { s.voices.slots[i].region = nil }
         s.voices.trim()
+        for i in 0..<32 { s.voices.vlKeys[i].clear() }
         s.dual = dual
         s.skipping = false
         s.sensing = ActiveSensing()
         s.noteSerial = UInt64(serial)
         s.voices.reserve = reserve
         s.mu = mu
+        s.vlBoards = vlBoards
         s.mapping.vlSlots = vlSlots
         s.mapping.users.copy(from: users)
         s.mapping.userKits.copy(from: userKits)
@@ -361,7 +369,8 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.mapping.vlSlots,
                                       Instrument(handle).pointee.mapping.users.edited,
                                       Instrument(handle).pointee.mapping.userKits.edited,
-                                      Instrument(handle).pointee.userEffects.edited)
+                                      Instrument(handle).pointee.userEffects.edited,
+                                      Instrument(handle).pointee.vlBoards.mask != 0)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesBoard(Instrument(handle).pointee.channels)) {

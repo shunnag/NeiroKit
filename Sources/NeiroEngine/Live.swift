@@ -98,7 +98,8 @@ private extension Live {
             } else {
                 flush(&changes)
                 let previous = synth.pointee.noteSerial
-                if trimFrames != 0 && status & 0xf0 == 0x90 { synth.pointee.voices.trackAdditions() }
+                // A Note Off can bring a previous mono VL key back.
+                if trimFrames != 0 && status & 0xe0 == 0x80 { synth.pointee.voices.trackAdditions() }
                 synth.pointee.message(port, status, a, b)
                 if trimFrames != 0 && synth.pointee.noteSerial != previous { trimLeadIn(previous) }
             }

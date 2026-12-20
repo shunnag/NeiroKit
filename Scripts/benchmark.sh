@@ -9,7 +9,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
        Scripts/benchmark.sh (--live-cpu | --xg-cpu | --xg-motion) [--bank FILE] [--frames N] [--seconds N]
                              [--compare | --compare-timing]
        Scripts/benchmark.sh --controllers [--bank FILE] [--trace-cpu] [--compare | --compare-timing]
-       Scripts/benchmark.sh (--note-on | --note-off | --reset) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
+       Scripts/benchmark.sh (--note-on | --note-off | --reset | --vl-keys) [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh --saturation [--bank FILE] [--frames N] [--notes N] [--compare | --compare-timing]
        Scripts/benchmark.sh (--gs-cpu | --mixer-cpu) [--bank FILE] [--frames N] [--seconds N] [--compare | --compare-timing]
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
@@ -36,13 +36,15 @@ The xg-edited cases also change all four drum setups before each reset.
 to one or more XG and SC-55 parts.
 --controllers sends up to 256 messages per 64-frame callback at 96 kHz.
 --note-off releases 1, 8 or 64 keys with 64- and 256-voice budgets.
+--vl-keys measures XG VL chords and mono key returns with the same piano.
+Use --compare-timing to include a revision without Part Assign or key return.
 --mixer-cpu moves CC10 and the GS effect sends on 8 and 32 held keys.
 --gs-cpu plays an eight-key chord with sustain and controllers through each
 of the 64 GS insertions and a bypass reference.
 --xg-cpu measures XG dry, system returns and a chain of five effects.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
---compare requires identical PCM with the local Git tag 0.20.0, including effects.
---compare-timing checks the workload and available onset frames against 0.20.0
+--compare requires identical PCM with the local Git tag 0.21.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.21.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -57,7 +59,7 @@ HELP
 }
 
 frames=64 seconds=4 compare=no device=no builtin=no quantum='' notes=500 trim=no bank=''
-controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no reset=no saturation=no trialCount=no duration=no suite=no
+controls=no trace='' against='' swiftpm=no motion=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
@@ -69,6 +71,7 @@ while (($#)); do
         --frames) offline=yes; frames=${2:?Missing render length}; shift ;;
         --note-on) offline=yes; attack=yes ;;
         --note-off) offline=yes; release=yes ;;
+        --vl-keys) offline=yes; vl=yes ;;
         --reset) offline=yes; reset=yes ;;
         --saturation) offline=yes; saturation=yes ;;
         --seconds) offline=yes; duration=yes; seconds=${2:?Missing duration}; shift ;;
@@ -97,8 +100,8 @@ while (($#)); do
     esac
     shift
 done
-if [[ $release == yes ]]; then
-    if [[ $attack == yes ]]; then usage >&2; exit 2; fi
+if [[ $release == yes || $vl == yes ]]; then
+    if [[ $attack == yes || ( $vl == yes && $release == yes ) ]]; then usage >&2; exit 2; fi
     attack=yes
 fi
 if [[ $mixer == yes && $gs == yes ]]; then usage >&2; exit 2; fi
@@ -138,7 +141,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.20.0
+    tag=0.21.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -224,7 +227,8 @@ run_swift() {
     : > "$work/$name.csv"
     local -a modes=()
     if [[ $benchmark == Attacks ]]; then
-        if [[ $reset == no && $saturation == no && $release == no ]]; then modes+=(""); fi
+        if [[ $reset == no && $saturation == no && $release == no && $vl == no ]]; then modes+=(""); fi
+        if [[ $vl == yes ]]; then modes+=(--vl-keys); fi
         if [[ $release == yes || $suite == yes ]]; then modes+=(--note-off); fi
         if [[ $reset == yes || $suite == yes ]]; then modes+=(--reset); fi
         if [[ $saturation == yes || $suite == yes ]]; then modes+=(--saturation); fi

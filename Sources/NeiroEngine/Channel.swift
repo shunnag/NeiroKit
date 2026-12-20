@@ -184,6 +184,7 @@ struct Channel {
     var vl = VLEdits()
     var vlControls = VLControls()
     var xgPart = false
+    var usesVL: Bool { xgPart && tone.source == .midi && tone.request.kind == Kind.vl }
     var gsControls = GSControls()
     var gsPart = false
     var usesGS: Bool { gsPart || gsControls.changed }

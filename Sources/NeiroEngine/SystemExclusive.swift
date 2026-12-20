@@ -337,6 +337,10 @@ extension Synth {
             }
             return
         }
+        if high == 0x70 && mid == 0 && length == 1 {
+            assignVL(low, value)
+            return
+        }
         if high == 9 && mid < 16 && length == 1 {
             if channels[mid].vlControls.set(low, value) { update(mid) }
             return
@@ -389,7 +393,12 @@ extension Synth {
         case 2: ch.pointee.cc[32] = value; return
         case 3: return choose(mid, value, programChange: true)
         case 4: if value < 32 || value == 127 { setInput(mid, value) }; return
-        case 5: if value < 2 { ch.pointee.mono = value == 0 }; return
+        case 5:
+            if value < 2 && ch.pointee.mono != (value == 0) {
+                voices.vlKeys[mid].clear()
+                ch.pointee.mono = value == 0
+            }
+            return
         case 6:
             if value <= 2, let mode = Assignment(rawValue: value) { ch.pointee.assignment = mode }
             return

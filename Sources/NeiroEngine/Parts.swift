@@ -28,6 +28,7 @@ extension Synth {
     mutating func initialize(_ port: Int, _ profile: Int, keepDefaults: Bool) {
         let start = dual ? port * 16 : 0, end = dual ? start + 16 : 32
         if !dual { noteSerial = 0 }
+        vlBoards = VLBoards()
         // An automatically detected GM1 stream can switch back to XG.
         // Keep the MU voice map across System On, even while GM is active.
         if !keepDefaults || dual || (profile != Profile.xg && profile != Profile.gm) {
@@ -48,6 +49,7 @@ extension Synth {
                                  gs: GSDrumGroups.layout(profile))
         }
         for i in start..<end {
+            voices.vlKeys[i].clear()
             localDrums[i].reset(xg: profile == Profile.xg)
             let map = keepDefaults ? channels[i].mapZero :
                 (preferred == Profile.map55 ? 1 : preferred == Profile.sc88 ? 2 : 3)
@@ -179,6 +181,7 @@ extension Synth {
             return
         }
 
+        if ch.usesVL { voices.vlKeys[part].clear() }
         ch.preset = choice.preset
         ch.tone = address
         ch.user = choice.user
@@ -285,6 +288,7 @@ extension Synth {
     }
 
     func select(_ part: Int, _ p: Tone) {
+        voices.vlKeys[part].clear()
         let b = p.pointee.bank, program = p.pointee.program, profile = mode(part)
         let xg = Profile.isXG(profile)
         var ch = channels[part]

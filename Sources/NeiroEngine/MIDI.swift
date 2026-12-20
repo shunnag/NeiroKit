@@ -82,7 +82,7 @@ extension Synth {
         case 84:
             // MU100, MIDI Data Format 1.2.16. CC84 is independent of
             // the portamento receive switch and has no effect on VL.
-            if ch.pointee.xgPart && ch.pointee.tone.source == .midi && ch.pointee.tone.request.kind == Kind.vl { return }
+            if ch.pointee.usesVL { return }
             ch.pointee.portamentoSource = value
             return
         case 98...101:
@@ -115,8 +115,30 @@ extension Synth {
                 }
                 ch.pointee[target] = value - 64
             }
+        case 126, 127:
+            // XG 1.35 p.15, SC-88 p.127 and SC-88Pro p.192 clear
+            // sound immediately. The original SC-55 p.76 observes
+            // the pedals. XGlite has already translated both to CC120.
+            let profile = mode(part)
+            if cc == 127 || profile != Profile.xg || value <= 16 {
+                ch.pointee.mono = cc == 126
+            }
+            if profile != Profile.xg && !(Profile.map55...Profile.pro).contains(profile) {
+                release(part, ignorePedals: false)
+                return
+            }
+            fallthrough
         case 120:
-            for i in 0..<voices.limit where slots[i].channel == part { slots[i].region = nil }
+            voices.vlKeys[part].clear()
+            // An idle part changing its mode must not reset another
+            // part's reverb tail or the phase of a shared effect. Keep
+            // explicit All Sound Off available even between notes.
+            var clear = cc == 120
+            for i in 0..<voices.limit where slots[i].channel == part && slots[i].region != nil {
+                slots[i].region = nil
+                clear = true
+            }
+            if !clear { return }
             voices.trim()
             let b = bus(part)
             for i in 0..<voices.limit where slots[i].region != nil && bus(slots[i].channel) == b { return }
@@ -128,8 +150,7 @@ extension Synth {
                 slots[i].sostenuto = false
                 if !slots[i].pressed { slots[i].off(ch.pointee.xgPitch, rate) }
             }
-        case 123...127:
-            if cc >= 126 { ch.pointee.mono = cc == 126 }
+        case 123...125:
             release(part, ignorePedals: false)
             return
         default: break

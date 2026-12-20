@@ -15,18 +15,21 @@ private func check(_ ok: Bool, _ message: StaticString) {
 private enum Load: String {
     case single, chord, cluster, held, releasing, spread, protected
     case lift, liftChord, liftAll, liftPedal, liftMissing
+    case free, one, eight, recall, replay, slide, run
+    static let vl: [Load] = [.single, .free, .one, .eight, .recall, .replay, .slide, .run]
     static let releases: [Load] = [.lift, .liftChord, .liftAll, .liftPedal, .liftMissing]
     static let standard: [Load] = [.single, .chord, .cluster, .held, .releasing]
     static let saturation: [Load] = [.held, .releasing, .spread, .protected]
     var keys: Int {
         switch self {
-        case .single, .lift: 1
+        case .single, .lift, .recall, .replay, .slide: 1
         case .cluster: 32
         case .liftAll, .liftPedal, .liftMissing: 64
         default: 8
         }
     }
     var multi: Bool { self == .spread || self == .protected }
+    var mono: Bool { self == .recall || self == .replay || self == .slide || self == .run }
     var prior: Bool { self == .held || self == .releasing || multi }
 
     // Use all melodic parts, skipping the default drum channel. In
@@ -56,6 +59,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
     }
 
     let edited = prefix == "xg-edited-"
+    let vl = prefix == "vl-"
     let count = load.keys
     let first = 69 - count / 2
     let budget = Double(frames) * 1e6 / Double(rate)
@@ -68,6 +72,26 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
     for part in 0...lastChannel where part != 9 {
         send(0xb0 | part, 91, 0)
         send(0xb0 | part, 93, 0)
+    }
+    if vl {
+        // MSB 97 permits fallback to the same basic program. Preparing
+        // just 0:0 gives VL and a regular piano the same sample.
+        send(0xb0, 0, 97)
+        send(0xb0, 32, 112)
+        send(0xc0, 0, 0)
+        let boards = load == .free ? 0 : (load == .eight ? 8 : 1)
+        for board in 0..<boards {
+            let data: [UInt8] = [0xf0, 0x43, 0x10, 0x4c, 0x70, 0, UInt8(board), 0, 0xf7]
+            let ok = data.withUnsafeBufferPointer {
+                neiro_live_send_sysex(live, 0, $0.baseAddress, $0.count, 0)
+            }
+            check(ok != 0, "VL part assignment rejected")
+        }
+        if load.mono {
+            send(0xb0, 126, 0)
+            send(0xb0, 65, load == .slide ? 127 : 0)
+            send(0xb0, 5, 32)
+        }
     }
     for trial in -16..<trials {
         // Clear earlier notes outside the measured callback. Fill the
@@ -102,6 +126,11 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
             send(0xb0, 91, 112)
             send(0xb0, 93, 105)
             for key: UInt8 in 44...51 { send(0x90, key, 103) }
+        } else if vl && load.mono {
+            // Hold 60 under one or eight overlapping higher keys.
+            for key: UInt8 in 60...(60 + UInt8(count)) { send(0x90, key, 94) }
+        } else if vl && load != .single {
+            for key: UInt8 in 48...55 { send(0x90, key, 94) }
         } else if load.prior {
             for key: UInt8 in 36...99 { send(0x90 | load.channel(key), key, 94) }
         }
@@ -129,6 +158,11 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
             for key in start..<(start + UInt8(count)) {
                 send(0x80 | part, key, 0)
             }
+        } else if load == .replay {
+            // Reference for recall. Attack the lower key explicitly.
+            send(0x90, 60, 94)
+        } else if load.mono {
+            for i in 0..<count { send(0x80, UInt8(60 + count - i), 0) }
         } else {
             for i in 0..<count { send(0x90, UInt8(first + i), 115) }
         }
@@ -148,7 +182,7 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
             hash = (hash ^ UInt64(l.bitPattern)) &* 1099511628211
             hash = (hash ^ UInt64(r.bitPattern)) &* 1099511628211
         }
-        if trial == trials - 1 && !load.prior && parts == 0 {
+        if trial == trials - 1 && !load.prior && parts == 0 && (!vl || load == .single) {
             var base = 0
             while base < rate {
                 for i in 0..<frames where max(abs(left[i]), abs(right[i])) >= 1e-6 {
@@ -179,7 +213,9 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         let saturation = args.count == 5 && args[4] == "--saturation"
         let lifting = args.count == 5 && args[4] == "--note-off"
         let resetting = args.count == 5 && args[4] == "--reset"
-        guard args.count == 4 || saturation || resetting || lifting, let frames = Int(args[2]), (1...4096).contains(frames),
+        let vl = args.count == 5 && args[4] == "--vl-keys"
+        guard args.count == 4 || saturation || resetting || lifting || vl,
+              let frames = Int(args[2]), (1...4096).contains(frames),
               let trials = Int(args[3]), (1...10000).contains(trials) else { exit(2) }
         var base = mach_timebase_info_data_t()
         check(mach_timebase_info(&base) == KERN_SUCCESS && base.denom != 0, "Clock unavailable")
@@ -194,7 +230,10 @@ private func measure(_ live: OpaquePointer, _ load: Load, rate: Int, frames: Int
         print("rate,frames,case,trials,keys,onset_frame,p50_us,p95_us,p99_us,max_us,send_render_p99_us,late,pcm_hash")
         let profiles: [(NeiroProfile, String, [UInt8]?)]
         let loads: [Load]
-        if lifting {
+        if vl {
+            profiles = [(NEIRO_XG, "vl-", nil)]
+            loads = Load.vl
+        } else if lifting {
             profiles = [(NEIRO_AUTO, "off64-", nil), (NEIRO_AUTO, "off256-", nil)]
             loads = Load.releases
         } else if resetting {

@@ -85,3 +85,33 @@ private let hit: [UInt8] = [0xb0, 91, 0, 94, 127, 0x90, 69, 127]
     let split = [17, 1, 62, 64, 191, 23040, 20625].flatMap { s.render(frames: $0) }
     #expect(full.elementsEqual(split))
 }
+
+@Test func crossDelayInputSelectionUsesBothParameterBytes() throws {
+    // XG Specifications 1.26 pp. 21, 28, 30. Parameter 4 defaults to
+    // the right input. Valid values are L (0), R (1), and L+R (2).
+    let s = try burstSynth()
+    func render(_ bytes: [UInt8]) -> [Float] {
+        s.send(variation(8, [1: 100, 2: 200, 3: 64]) + bytes + hit)
+        return s.render(frames: 1_100)
+    }
+    func input(_ msb: UInt8, _ lsb: UInt8) -> [UInt8] {
+        Wire.xg([2, 1, 0x48, msb, lsb])
+    }
+    let left = render(input(0, 0))
+    let right = render(input(0, 1))
+    let both = render(input(0, 2))
+    #expect(render([]).elementsEqual(right))
+    for invalid in [input(0, 3), input(2, 0)] {
+        #expect(render(invalid).elementsEqual(right))
+        #expect(render(input(0, 2) + invalid).elementsEqual(both))
+    }
+    // The left input crosses to the right after 10 ms and the right
+    // input crosses to the left after 20 ms. Ignore the dry attack.
+    for (signal, first, second) in [(left, true, false), (right, false, true), (both, true, true)] {
+        let early = Array(signal[880..<1_080])
+        let late = Array(signal[1_760..<1_960])
+        #expect(peak(early) == 0 && peak(late, channel: 1) == 0)
+        #expect((peak(early, channel: 1) > 0.01) == first)
+        #expect((peak(late) > 0.01) == second)
+    }
+}

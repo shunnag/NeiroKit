@@ -344,3 +344,77 @@ private func packet(_ words: [UInt32], _ live: LiveInstrument, port: MIDIPort = 
     #expect(peak(Array(last.prefix(400))) > 0)
     #expect(last.suffix(400).allSatisfy { $0 == 0 })
 }
+
+@Test func vlBoardCompletesAnAssignmentAtTheFinalUMPTimestamp() throws {
+    let bank = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, Wire.patch(0, 73, "Flute")]))
+    let ready = try bank.preparing([piano, .init(bank: 0, program: 73)])
+    let live = try LiveInstrument(prepared: ready, sampleRate: 48_000)
+    let serial = try Synthesizer(soundFont: bank)
+    // Two held notes on one part. Assign a single board in two SysEx7
+    // packets. An early decision at the first packet changes frames 88…350.
+    #expect(live.sendSystemExclusive(Wire.xgOn, at: clock(0)))
+    #expect(live.send(0xb0, 0, 97, at: clock(0)))
+    #expect(live.send(0xb0, 32, 113, at: clock(0)))
+    #expect(live.send(0xc0, 73, 0, at: clock(0)))
+    #expect(live.send(0x90, 57, 88, at: clock(0)))
+    #expect(live.send(0x90, 69, 90, at: clock(55)))
+    #expect(packet([0x30164310, 0x4c700000], live, at: clock(88)) == 1)
+    #expect(packet([0x30310000, 0], live, at: clock(351)) == 1)
+    #expect(live.send(0x90, 81, 94, at: clock(717)))
+    #expect(live.sendSystemExclusive(Wire.xg([0x70, 0, 0, 127]), at: clock(1050)))
+    #expect(live.send(0x80, 57, 0, at: clock(1060)))
+
+    serial.send(Wire.xgOn + Wire.select(97, 113, 73) + [0x90, 57, 88])
+    var expected = serial.render(frames: 55)
+    serial.send([0x90, 69, 90])
+    expected += serial.render(frames: 296)
+    #expect(serial.activeVoices == 2)
+    serial.send(Wire.xg([0x70, 0, 0, 0]))
+    expected += serial.render(frames: 366)
+    #expect(serial.activeVoices == 1)
+    serial.send([0x90, 81, 94])
+    expected += serial.render(frames: 333)
+    #expect(serial.activeVoices == 1)
+    serial.send(Wire.xg([0x70, 0, 0, 127]))
+    expected += serial.render(frames: 10)
+    serial.send([0x80, 57, 0])
+    expected += serial.render(frames: 476)
+    #expect(serial.activeVoices == 0)
+
+    var result = [Float]()
+    for start in stride(from: 0, to: 1536, by: 64) { result += pcm(live, at: clock(start)) }
+    #expect(peak(result) > 0)
+    #expect(result.elementsEqual(expected))
+    #expect(live.overruns == 0)
+}
+@Test func vlMonoLiveReleaseTriggersAtTheTimestampAndHonorsTheDelayOption() throws {
+    let gens: [Fixture.Generator] = [(33, -12000), (34, -32768), (35, -32768), (38, -7200), (54, 1)]
+    let font = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, Wire.patch(0, 73, "Flute")],
+                                             zones: [.init(generators: gens + [(53, 0)])]))
+    let ready = try font.preparing([piano, .init(bank: 0, program: 73)])
+    func play(_ trim: Bool, _ pedal: UInt8, _ end: [UInt8]) throws -> [Float] {
+        let live = try LiveInstrument(prepared: ready, sampleRate: 48_000, polyphony: 3, trimDefaultDelay: trim)
+        #expect(live.sendSystemExclusive(Wire.xgOn, at: clock(0)))
+        #expect(live.send(0xb0, 0, 97, at: clock(0)))
+        #expect(live.send(0xb0, 32, 113, at: clock(0)))
+        #expect(live.send(0xc0, 73, 0, at: clock(0)))
+        #expect(live.send(0xb0, 126, 0, at: clock(0)))
+        #expect(live.send(0xb0, 65, pedal, at: clock(0)))
+        #expect(live.send(0xb0, 5, 32, at: clock(0)))
+        #expect(live.send(0x90, 69, 86, at: clock(0)))
+        #expect(live.send(0x90, 81, 117, at: clock(311)))
+        #expect(live.send(end[0], end[1], end[2], at: clock(769)))
+        var result = [Float]()
+        for i in stride(from: 0, to: 2048, by: 64) { result += pcm(live, at: clock(i)) }
+        #expect(live.overruns == 0)
+        #expect(peak(Array(result.suffix(512))) > 0.01)
+        return result
+    }
+    for trim in [false, true] {
+        for pedal: UInt8 in [0, 127] {
+            let replay = try play(trim, pedal, [0x90, 69, 86])
+            #expect(try play(trim, pedal, [0x80, 81, 64]).elementsEqual(replay))
+            #expect(try play(trim, pedal, [0x90, 81, 0]).elementsEqual(replay))
+        }
+    }
+}

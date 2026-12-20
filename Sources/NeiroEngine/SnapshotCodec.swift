@@ -39,16 +39,17 @@ struct SnapshotCodec {
     static let gsUsers: UInt32 = 524288
     static let gsUserKits: UInt32 = 1048576
     static let gsUserEffects: UInt32 = 2097152
+    static let vlAssignments: UInt32 = 4194304
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
         gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning |
-        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects
+        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects | vlAssignments
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
                          _ filters: UnsafePointer<XGVoiceEQ>, _ reservation: borrowing VoiceReserve,
                          _ returnsEdited: Bool, _ reference: UInt8, _ mu: MUSettings,
                          _ slots: borrowing VLSlots, _ usersEdited: Bool, _ kitsEdited: Bool,
-                         _ effectsEdited: Bool) -> UInt32 {
+                         _ effectsEdited: Bool, _ assigned: Bool) -> UInt32 {
         var mask: UInt32 = eq == EQSettings() ? 0 : equalizer
         for i in 0..<2 where streams[i].length > streamPrefix && !streams[i].overflow { mask |= longSysEx }
         if programs != XGPrograms() { mask |= xgEffects }
@@ -59,6 +60,7 @@ struct SnapshotCodec {
         if usersEdited { mask |= gsUsers }
         if kitsEdited { mask |= gsUserKits }
         if effectsEdited { mask |= gsUserEffects }
+        if assigned { mask |= vlAssignments }
         if slots != VLSlots() { mask |= vlSources }
         if channels[0].vlControls.system != VLSystem() { mask |= vlNative }
         for i in 0..<16 where channels[i].vlControls.changed || channels[i].vlControls.zeroes != 0 {
@@ -115,6 +117,7 @@ struct SnapshotCodec {
         if mask & gsUsers != 0 { n += 256 * 11 }
         if mask & gsUserKits != 0 { n += 24 + 256 * 12 }
         if mask & gsUserEffects != 0 { n += 64 * 22 }
+        if mask & vlAssignments != 0 { n += VLBoards.count }
         return n
     }
 
@@ -526,6 +529,15 @@ struct SnapshotCodec {
             try require(ch.cc[cc] == 0)
         }
         ch.vlControls.refresh()
+    }
+
+    mutating func vlBoards(_ boards: inout VLBoards) throws {
+        for slot in 0..<VLBoards.count {
+            var part = boards.parts[slot]
+            try byte(&part)
+            try require(VLBoards.valid(Int(part)))
+            if input != nil { boards.assign(slot, to: Int(part)) }
+        }
     }
 
     mutating func vlNative(_ system: inout VLSystem) throws {

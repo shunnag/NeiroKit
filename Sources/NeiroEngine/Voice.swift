@@ -365,7 +365,7 @@ struct Voice {
         // A kit assignment can change while a sample is still sounding.
         // Use the original drum key even for remapped SF2 percussion.
         if ch.xgPart {
-            vl = ch.tone.source == .midi && ch.tone.request.kind == Kind.vl
+            vl = ch.usesVL
             if vl, let expression {
                 self.expression = expression
                 expression.pointee.start(rate, velocity, serial)

@@ -7,6 +7,7 @@ struct VoicePool {
     var limit = 0, occupiedPrefix = 0
     var addedBegin = 0, addedEnd = 0
     var reserve = VoiceReserve()
+    let vlKeys: UnsafeMutablePointer<VLKeys>
     private var population = VoicePopulation()
     // Allocate once with the pool. Ordinary voices carry only an empty
     // pointer, and reused slots reset their own VL state at the next attack.
@@ -50,6 +51,7 @@ struct VoicePool {
         let empty = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
         slots = try storage.buffer(repeating: empty, count: count)
         expressions = try storage.buffer(repeating: VLVoice(), count: count).baseAddress!
+        vlKeys = try storage.make(32) { VLKeys() }
         keyWords = (count + 63) >> 6
         keys = try storage.buffer(repeating: UInt64(0), count: 128 * keyWords).baseAddress!
     }
@@ -163,9 +165,12 @@ struct VoicePool {
     func connect(_ ch: Channel, _ tone: Tone, _ part: Int, from source: Int, to key: Int,
                  sampleKey: Int, velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
         var held: UInt64 = 0
+        // A fallback may use the same preset as a regular XG instrument.
+        // Its VL controls and board membership belong to the original strike.
+        let vl = ch.usesVL
         matching(part, source) { v in
             if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing &&
-                v.pointee.userEdits == ch.user.modify {
+                v.pointee.userEdits == ch.user.modify && v.pointee.vl == vl {
                 held = max(held, v.pointee.note)
             }
         }
@@ -267,9 +272,18 @@ extension Synth {
     }
 
     @inline(never)
-    private mutating func startNote(_ ch: inout Channel, _ part: Int, _ key: Int, _ velocity: Int) {
-        guard let (tone, sampleKey, velocity) = noteTarget(ch, part, key, velocity) else { return }
+    private mutating func startNote(_ ch: inout Channel, _ part: Int, _ key: Int, _ input: Int) {
+        guard let (tone, sampleKey, velocity) = noteTarget(ch, part, key, input) else { return }
         let drum = ch.drum?.pointee.keys[key]
+        let assigned = vlBoards.mask & (1 << part) != 0 && ch.usesVL
+        let remember = ch.mono && ch.usesVL
+        if assigned || remember {
+            // A gap in the SF2 cannot claim a board or cancel a held note.
+            var playable = false
+            tone.pointee.play(key: sampleKey, velocity: velocity) { _ in playable = true; return false }
+            guard playable else { return }
+            if remember { voices.vlKeys[part].press(key, input) }
+        }
         let mono = ch.mono && !(drum != nil && Profile.isXG(mode(part)))
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0
@@ -310,11 +324,12 @@ extension Synth {
             }
         }
         if !connected { voices.trigger(ch, tone, part, key, sampleKey, velocity, serial, rate) }
+        if assigned { voices.limitVL(part, to: vlBoards.capacity(part), rate: rate) }
         ch.lastKey = key
         ch.portamentoSource = -1
     }
 
-    func noteOff(_ part: Int, _ key: Int) {
+    mutating func noteOff(_ part: Int, _ key: Int) {
         // Release the gated layers of the oldest still-depressed Note On.
         // On a mixed XG drum hit an unlooped layer may decay on its own.
         var first = UInt64.max
@@ -323,6 +338,8 @@ extension Synth {
                 first = min(first, v.pointee.note)
             }
         }
+        if channels[part].mono && channels[part].usesVL &&
+            resumeVL(part, key, sounding: first != UInt64.max) { return }
         voices.matching(part, key) { v in
             if v.pointee.note == first && v.pointee.drumKey.noteOff {
                 v.pointee.pressed = false
@@ -334,6 +351,7 @@ extension Synth {
     }
 
     func release(_ part: Int, ignorePedals: Bool) {
+        voices.vlKeys[part].clear()
         let slots = voices.slots
         for i in 0..<voices.limit where slots[i].region != nil && slots[i].channel == part {
             slots[i].pressed = false

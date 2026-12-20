@@ -980,3 +980,33 @@ private func replaceChecksum(_ data: inout Data) {
     try s.restore(clean)
     #expect(try s.snapshot() == clean)
 }
+
+@Test func vlBoardSnapshotValidatesAllSerialsBeforeRestoring() throws {
+    let s = try makeStateSynth(.xg)
+    let base = try s.snapshot()
+    s.send(Wire.xg([0x70, 0, 0, 0]) + Wire.xg([0x70, 0, 7, 15]))
+    let data = try s.snapshot()
+    let start = base.count + 38 + 4
+    try #require(data.count == start + 8)
+    #expect(data[start - 2] == 64)
+    #expect(Array(data.suffix(8)) == [0, 127, 127, 127, 127, 127, 127, 15])
+    let copy = try makeStateSynth(.gm)
+    try copy.restore(data)
+    #expect(try copy.snapshot() == data)
+    for (index, value): (Int, UInt8) in [
+        (start, 16), (start + 1, 126), (start + 2, 128), (start + 7, 255), (16, 1), (21, 0)
+    ] {
+        var invalid = data
+        invalid[index] = value
+        replaceChecksum(&invalid)
+        #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(invalid) }
+        #expect(try copy.snapshot() == data)
+    }
+    var empty = data
+    for i in 0..<8 { empty[start + i] = 127 }
+    replaceChecksum(&empty)
+    #expect(throws: Synthesizer.SnapshotError.self) { try copy.restore(empty) }
+    #expect(try copy.snapshot() == data)
+    try copy.restore(base)
+    #expect(try copy.snapshot() == base)
+}

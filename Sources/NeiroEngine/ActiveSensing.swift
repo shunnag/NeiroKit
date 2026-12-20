@@ -64,6 +64,7 @@ extension Synth {
             let part = targets.trailingZeroBitCount
             targets &= targets &- 1
             reset |= 1 << bus(part)
+            voices.vlKeys[part].clear()
             resetControllers(part)
         }
         for b in 0..<2 where reset & ~buses & (1 << b) != 0 {
