@@ -259,11 +259,18 @@ enum VoiceChecks {
                         actual.append(slots.baseAddress!.distance(to: voice))
                     }
                     precondition(actual == expected, "Key index capacity \(n), trial \(serial)")
+                    let group = slots.indices.filter { slots[$0].region != nil && slots[$0].channel == p }
+                    actual.removeAll(keepingCapacity: true)
+                    pool.forPart(p) { voice in
+                        actual.append(slots.baseAddress!.distance(to: voice))
+                    }
+                    precondition(actual == group, "Part index capacity \(n), trial \(serial)")
                     checked += 1
                 }
             }
         }
         print("Verified \(checked) indexed key searches against full scans")
+        print("Verified \(checked) part selections on both ports against full scans")
     }
 
     static func run() {

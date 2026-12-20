@@ -13,7 +13,7 @@ private func check(_ ok: Bool, _ message: StaticString) {
 
 private struct Event {
     let time: UInt64
-    let status, a, b: UInt8
+    let status, a, b, port: UInt8
 }
 
 private enum Mixer: String, CaseIterable {
@@ -26,12 +26,83 @@ private enum Breath: String, CaseIterable {
     var vl: Bool { self == .unassigned || self == .pressure || self == .texture }
 }
 
+private enum Gesture: String, CaseIterable {
+    case held, single, pan, staggered, bend, pedals, gaps, repeatKey, keyboard
+}
+
+// One prepared piano across both ports. Generate the messages before
+// timing. The timed block includes submission through the live queue.
+private struct Ensemble {
+    let parts, keys: Int
+    let gesture: Gesture
+
+    var name: String { "parts-\(gesture.rawValue)-\(parts)x\(keys)" }
+
+    func play(rate: Int, frames: Int, add: (Int, UInt8, UInt8, UInt8, Int) -> Void) {
+        for p in 0..<parts {
+            add(0, 0xb0, 91, 0, p)
+            add(0, 0xb0, 93, 0, p)
+            for t in stride(from: 0, to: frames, by: rate) {
+                for k in 0..<keys {
+                    let note = UInt8(48 + (p + 3 * k) % 24)
+                    add(t, 0x90, note, 104, p)
+                    add(t + rate * 4 / 5, 0x80, note, 0, p)
+                }
+                // Leave holes throughout the storage while the last
+                // part still sounds. Controllers continue on every part.
+                if gesture == .gaps && p % 4 != 3 { add(t + rate / 8, 0xb0, 120, 0, p) }
+            }
+        }
+        let step = rate / 125
+        for start in stride(from: 0, to: frames, by: step) {
+            let i = start / step
+            let change = UInt8((i * 13) & 63)
+            switch gesture {
+            case .held:
+                return
+            case .single:
+                add(start, 0xb0, 11, 64 + change, i % parts)
+            case .repeatKey:
+                let p = i % parts
+                add(start, 0x90, 76, 80 + change / 2, p)
+                add(start + step / 2, 0x80, 76, 0, p)
+            case .pan, .staggered, .gaps, .keyboard:
+                for p in 0..<parts {
+                    let offset = gesture == .staggered ? step * p / parts : 0
+                    add(start + offset, 0xb0, 10, UInt8(p) + change, p)
+                }
+                // Play a separate line in the same blocks as the pan
+                // changes. Send all controllers before starting the note.
+                if gesture == .keyboard && i % 8 == 1 && start + 3 * step < frames {
+                    let p = (i / 8) % parts
+                    let note = UInt8(76 + (i / 8) % 8)
+                    add(start, 0x90, note, 80 + change / 2, p)
+                    add(start + 3 * step, 0x80, note, 0, p)
+                }
+            case .bend:
+                for p in 0..<parts { add(start, 0xe0, UInt8(p), 32 + change, p) }
+            case .pedals:
+                for p in 0..<parts { add(start, 0xb0, i & 1 == 0 ? 64 : 66, i & 2 == 0 ? 127 : 0, p) }
+            }
+        }
+    }
+}
+
 private enum Mode: String {
+    case parts = "--parts"
     case breath = "--breath"
     case standard = "", xg = "--xg", motion = "--motion", gs = "--gs", mixer = "--mixer"
 
     var cases: [Performance] {
         switch self {
+        case .parts:
+            return [(1, 8), (8, 8), (32, 2), (32, 8)].flatMap { count, keys in
+                Gesture.allCases.compactMap { gesture -> Performance? in
+                    if count == 1 && (gesture == .staggered || gesture == .gaps) { return nil }
+                    let score = Ensemble(parts: count, keys: keys, gesture: gesture)
+                    return Performance(score.name, keys, ensemble: score)
+                }
+            }
         case .standard:
             return [
                 .init("idle", 0), .init("single", 1), .init("pedal", 8),
@@ -98,10 +169,11 @@ private struct Performance {
     let mixer: Mixer?
     let insertion: Int?
     let breath: Breath?
+    let ensemble: Ensemble?
 
     init(_ name: String, _ keys: Int, controls: Controls = .none, room: UInt8? = nil,
          chorus: UInt8? = nil, chain: Bool = false, motion: UInt8? = nil,
-         mixer: Mixer? = nil, insertion: Int? = nil, breath: Breath? = nil) {
+         mixer: Mixer? = nil, insertion: Int? = nil, breath: Breath? = nil, ensemble: Ensemble? = nil) {
         self.name = name
         self.keys = keys
         self.controls = controls
@@ -112,6 +184,7 @@ private struct Performance {
         self.mixer = mixer
         self.insertion = insertion
         self.breath = breath
+        self.ensemble = ensemble
     }
 
     func setup(_ live: OpaquePointer) {
@@ -193,12 +266,17 @@ private struct Timeline {
         }
         var queue = [Event]()
         let total = rate * seconds
-        func add(_ frame: Int, _ status: UInt8, _ a: UInt8, _ b: UInt8) {
-            if frame < total { queue.append(Event(time: tick(frame), status: status, a: a, b: b)) }
+        func add(_ frame: Int, _ status: UInt8, _ a: UInt8, _ b: UInt8, _ route: Int = 0) {
+            if frame < total {
+                queue.append(Event(time: tick(frame), status: status | UInt8(route & 15),
+                                   a: a, b: b, port: UInt8(route >> 4)))
+            }
         }
         if let room = part.room { add(0, 0xb0, 91, room) }
         if let chorus = part.chorus { add(0, 0xb0, 93, chorus) }
-        if let breath = part.breath {
+        if let ensemble = part.ensemble {
+            ensemble.play(rate: rate, frames: total, add: add)
+        } else if let breath = part.breath {
             // A wind controller at 200 Hz, then denser automation on
             // chords. Keep all other channel controls stationary.
             for start in stride(from: 0, to: total, by: rate) {
@@ -269,6 +347,49 @@ private struct Timeline {
     }
 }
 
+// Measure the same performance and counters first. Classify each block
+// afterwards using the event ranges submitted to it, without timing the
+// analysis itself. Note attacks take precedence over the other gestures.
+private enum Segment: String, CaseIterable {
+    case initial, attack, release, control, plain
+
+    static var header: String {
+        allCases.map { t in
+            ["blocks", "events", "p50_us", "p99_us", "max_us", "late"].map { ",\(t.rawValue)_\($0)" }.joined()
+        }.joined()
+    }
+
+    static func classify(_ line: Timeline, _ values: [Double], _ budget: Double) -> String {
+        precondition(values.count == line.blocks.count)
+        var samples: [Segment: [Double]] = [:]
+        var events: [Segment: Int] = [:]
+        var start = 0
+        for (i, block) in line.blocks.enumerated() {
+            let incoming = line.events[start..<block.end]
+            let seg: Segment
+            if i == 0 { seg = .initial }
+            else if incoming.isEmpty { seg = .plain }
+            else if incoming.contains(where: { $0.status & 0xf0 == 0x90 && $0.b != 0 }) { seg = .attack }
+            else if incoming.contains(where: {
+                ($0.status & 0xf0 == 0x80 || $0.status & 0xf0 == 0x90) ||
+                ($0.status & 0xf0 == 0xb0 && ($0.a == 120 || $0.a == 123))
+            }) { seg = .release }
+            else { seg = .control }
+            samples[seg, default: []].append(values[i])
+            events[seg, default: 0] += incoming.count
+            start = block.end
+        }
+        precondition(start == line.events.count)
+        return allCases.map { t in
+            guard let x = samples[t]?.sorted() else { return ",0,0,,,,0" }
+            func p(_ q: Double) -> Double { x[Int(ceil(q * Double(x.count))) - 1] }
+            return String(format: ",%d,%d,%.4f,%.4f,%.4f,%d",
+                          x.count, events[t, default: 0], p(0.5), p(0.99), p(1.0), x.count { $0 > budget })
+        }.joined()
+    }
+}
+
+
 private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timeline,
                      rate: Int, frames: Int, traceCPU: Bool) {
     let count = line.blocks.count
@@ -286,7 +407,7 @@ private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timelin
         let block = line.blocks[i]
         while index < block.end {
             let m = line.events[index]
-            check(neiro_live_send(live, 0, m.status, m.a, m.b, m.time) != 0, "MIDI queue overflow")
+            check(neiro_live_send(live, UInt32(m.port), m.status, m.a, m.b, m.time) != 0, "MIDI queue overflow")
             index += 1
         }
         neiro_live_render_planar(live, left, right, frames, block.time)
@@ -328,12 +449,13 @@ private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timelin
     check(stop >= start && stop != 0, "Invalid thread clock")
     check(index == line.events.count && neiro_live_overruns(live) == 0, "Incomplete second pass")
     let cpu = Double(stop - start) * 0.001 / Double(count)
+    let detail = part.ensemble == nil ? "" : Segment.classify(line, times, budget)
     times.sort()
     let late = times.count { $0 > budget }
     func cost(_ p: Double) -> Double { times[Int(ceil(p * Double(count))) - 1] }
     print(String(format: "%d,%d,%@,%d,%d,%d,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%016llx",
                  rate, frames, part.name, count, index, onset, cpu, 100 * cpu / budget,
-                 cost(0.5), cost(0.99), cost(1), late, hash) + (traceCPU ? trace.columns : ""))
+                 cost(0.5), cost(0.99), cost(1), late, hash) + (traceCPU ? trace.columns : "") + detail)
 }
 
 @main private struct Instrument {
@@ -352,13 +474,13 @@ private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timelin
         check(bank != nil, "Cannot prepare piano at 0:0 within 256 MiB")
         defer { neiro_bank_free(bank) }
         print("rate,frames,case,blocks,events,onset_frame,cpu_us,core_pct,p50_us,p99_us,max_us,late,pcm_hash" +
-              (traceCPU ? CPUTrace.header : ""))
+              (traceCPU ? CPUTrace.header : "") + (mode == .parts ? Segment.header : ""))
         for rate in [48000, 96000] {
-            let synth = neiro_synth_create(bank, Double(rate), 64)
+            let synth = neiro_synth_create(bank, Double(rate), mode == .parts ? 1024 : 64)
             check(synth != nil, "Cannot initialize synthesizer")
             let flags = NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue
             let result: OpaquePointer?
-            if mode == .standard {
+            if mode == .standard || mode == .parts {
                 result = neiro_live_create_ex(synth, &piano, flags, nil)
             } else {
                 let profile = mode == .gs || mode == .mixer ? NEIRO_SC88_PRO : NEIRO_XG

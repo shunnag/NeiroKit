@@ -83,18 +83,16 @@ extension VoicePool {
         if capacity == 0 { vlKeys[part].clear() }
         var kept = VLStrikes()
         let frames = Int(rate * 0.005)
-        for i in indices {
-            let v = slots.baseAddress! + i
-            guard v.pointee.region != nil && v.pointee.channel == part && v.pointee.vl else { continue }
-            if v.pointee.releasing && v.pointee.volume.remaining <= frames { continue }
+        forPart(part) { v in
+            guard v.pointee.vl else { return }
+            if v.pointee.releasing && v.pointee.volume.remaining <= frames { return }
             kept.include(v.pointee.note, gated: !v.pointee.releasing, capacity: capacity)
         }
         guard kept.overflow else { return }
-        for i in indices {
-            let v = slots.baseAddress! + i
-            guard v.pointee.region != nil && v.pointee.channel == part && v.pointee.vl else { continue }
-            if kept.contains(v.pointee.note) { continue }
-            if v.pointee.releasing && v.pointee.volume.remaining <= frames { continue }
+        forPart(part) { v in
+            guard v.pointee.vl else { return }
+            if kept.contains(v.pointee.note) { return }
+            if v.pointee.releasing && v.pointee.volume.remaining <= frames { return }
             v.pointee.pressed = false
             v.pointee.sostenuto = false
             v.pointee.volume.finish(frames)

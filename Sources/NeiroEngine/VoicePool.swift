@@ -44,24 +44,36 @@ struct VoicePool {
     // pointer, and reused slots reset their own VL state at the next attack.
     private let expressions: UnsafeMutablePointer<VLVoice>
 
-    // Keep one bit per physical slot for each original MIDI key. The
-    // part and gate are checked against the live voice. A voice may
-    // end or be reset anywhere in the renderer. Its bit is harmless
-    // while region is nil and moves when the slot is reused.
-    let keyWords: Int
-    let keys: UnsafeMutablePointer<UInt64>
+    // One bit per physical voice in each row. Rows 0...127 select
+    // original MIDI keys. The next 32 select parts on both ports.
+    // New attacks move both bits, even if the previous note had
+    // the same key and channel. Part changes also retire bits left
+    // by ended voices the first time the part is visited.
+    private let wordCount: Int
+    private let rows: UnsafeMutablePointer<UInt64>
 
     @inline(__always)
-    private func index(_ slot: Int, _ previous: Int, _ key: Int) {
+    private func index(_ slot: Int, _ previous: Int, _ row: Int) {
         let chunk = slot >> 6
         let bit = UInt64(1) &<< slot
-        keys[previous &* keyWords &+ chunk] &= ~bit
-        keys[key &* keyWords &+ chunk] |= bit
+        rows[previous &* wordCount &+ chunk] &= ~bit
+        rows[row &* wordCount &+ chunk] |= bit
     }
 
     @inline(__always)
     func matching(_ part: Int, _ key: Int, _ action: (UnsafeMutablePointer<Voice>) -> Void) {
-        let words = keys + key &* keyWords
+        visit(part, key, action, matchingKey: true)
+    }
+
+    @inline(__always)
+    func forPart(_ part: Int, _ action: (UnsafeMutablePointer<Voice>) -> Void) {
+        visit(part, 128 &+ part, action)
+    }
+
+    @inline(__always)
+    private func visit(_ part: Int, _ row: Int, _ action: (UnsafeMutablePointer<Voice>) -> Void,
+                       matchingKey: Bool = false) {
+        let words = rows + row &* wordCount
         var base = 0
         while base < limit {
             var bits = words[base >> 6]
@@ -69,8 +81,15 @@ struct VoicePool {
                 let i = base &+ bits.trailingZeroBitCount
                 bits &= bits &- 1
                 let voice = slots.baseAddress! + i
-                if voice.pointee.region != nil && voice.pointee.channel == part {
-                    action(voice)
+                if voice.pointee.region != nil {
+                    if !matchingKey || voice.pointee.channel == part {
+                        assert(voice.pointee.channel == part)
+                        action(voice)
+                    }
+                } else if !matchingKey {
+                    // Do not write a cached copy of the word back. A
+                    // legato update can reassign an individual key bit.
+                    words[base >> 6] &= ~(UInt64(1) &<< i)
                 }
             }
             base &+= 64
@@ -84,8 +103,8 @@ struct VoicePool {
         slots = try storage.buffer(repeating: empty, count: count)
         expressions = try storage.buffer(repeating: VLVoice(), count: count).baseAddress!
         vlKeys = try storage.make(32) { VLKeys() }
-        keyWords = (count + 63) >> 6
-        keys = try storage.buffer(repeating: UInt64(0), count: 128 * keyWords).baseAddress!
+        wordCount = (count + 63) >> 6
+        rows = try storage.buffer(repeating: UInt64(0), count: (128 + 32) * wordCount).baseAddress!
     }
 
     mutating func trackAdditions() {
@@ -154,29 +173,24 @@ struct VoicePool {
             if occupiedPrefix < slots.count { return occupiedPrefix }
             return fullSlot(part, serial)
         }
-        // The original full scan picks the last vacant slot. Seed that
-        // choice with the last slot outside the ranges that we visit.
-        var candidate = limit < slots.count ? slots.count - 1 : (lower < upper ? upper - 1 : -1)
-        for i in indices {
-            guard let r = slots[i].region else { candidate = max(i, candidate); continue }
-            if slots[i].note != serial && slots[i].channel == part &&
-                slots[i].preset == tone && r.pointee.gen[.exclusiveClass] == group {
-                slots[i].pressed = false
-                slots[i].sostenuto = false
-                slots[i].volume.finish(Int(rate * 0.005))
-            }
-            if candidate >= 0 && slots[candidate].region == nil { continue }
-            // Prefer a fading voice, then the oldest. Preserve new layers.
-            if candidate < 0 || (slots[i].releasing && !slots[candidate].releasing) ||
-                (slots[i].releasing == slots[candidate].releasing && slots[i].note < slots[candidate].note) {
-                candidate = i
-            }
+        // A layer with an exclusive class chokes older members on
+        // this part. Finish those envelopes before ranking any victim.
+        forPart(part) { voice in
+            guard voice.pointee.note != serial, voice.pointee.preset == tone,
+                  voice.pointee.region?.pointee.gen[.exclusiveClass] == group else { return }
+            voice.pointee.pressed = false
+            voice.pointee.sostenuto = false
+            voice.pointee.volume.finish(Int(rate * 0.005))
         }
-        if candidate >= 0 && slots[candidate].region != nil {
-            if reserve.active { return fullSlot(part, serial) }
-            population.parts = 0
+
+        // Exclusive layers take the last free slot. The prefix already
+        // searched by ordinary layers stays occupied until the next trim.
+        var end = slots.count
+        while end > occupiedPrefix {
+            end -= 1
+            if slots[end].region == nil { return end }
         }
-        return candidate
+        return fullSlot(part, serial)
     }
 
     // Roland describes Limited Multi as partial overlap without specifying
@@ -245,6 +259,7 @@ struct VoicePool {
             let i = allocate(part, tone, layer, serial, rate)
             if i < 0 || (slots[i].region != nil && slots[i].note == serial) { return false }
             index(i, slots[i].key, key)
+            index(i, 128 &+ slots[i].channel, 128 &+ part)
             slots[i].start(ch, tone: tone, layer: layer, part: part, key: key,
                            sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate,
                            expression: expressions + i)
@@ -333,7 +348,6 @@ extension Synth {
         let mono = ch.mono && !(drum != nil && Profile.isXG(mode(part)))
         let single = ch.assignment == .single || (ch.assignment == .instrument && drum?.single == true)
         let group = drum?.group ?? 0
-        let slots = voices.slots
         noteSerial &+= 1
         let serial = noteSerial
         var connected = false
@@ -360,12 +374,12 @@ extension Synth {
                 v.pointee.volume.finish(Int(rate * 0.005))
             }
         } else if mono || group != 0 {
-            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
-                if slots[i].note == serial { continue }
-                if mono || (single && slots[i].key == key) || (group != 0 && slots[i].drumKey.group == group) {
-                    slots[i].pressed = false
-                    slots[i].sostenuto = false
-                    slots[i].volume.finish(Int(rate * 0.005))
+            voices.forPart(part) { v in
+                if v.pointee.note == serial { return }
+                if mono || (single && v.pointee.key == key) || (group != 0 && v.pointee.drumKey.group == group) {
+                    v.pointee.pressed = false
+                    v.pointee.sostenuto = false
+                    v.pointee.volume.finish(Int(rate * 0.005))
                 }
             }
         }
@@ -398,11 +412,11 @@ extension Synth {
 
     func release(_ part: Int, ignorePedals: Bool) {
         voices.vlKeys[part].clear()
-        let slots = voices.slots
-        for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
-            slots[i].pressed = false
-            if ignorePedals { slots[i].sostenuto = false }
-            if ignorePedals || (!slots[i].sostenuto && channels[part].cc[64] < 64) { slots[i].off(channels[part], rate) }
+        let ch = channels[part]
+        voices.forPart(part) { v in
+            v.pointee.pressed = false
+            if ignorePedals { v.pointee.sostenuto = false }
+            if ignorePedals || (!v.pointee.sostenuto && ch.cc[64] < 64) { v.pointee.off(ch, rate) }
         }
     }
 
@@ -413,9 +427,9 @@ extension Synth {
             changes.pointee.fields[part] |= fields
             return
         }
-        let slots = voices.slots, ch = channels[part]
-        for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
-            slots[i].update(ch, rate, initial: false, fields: fields)
+        let ch = channels[part]
+        voices.forPart(part) { v in
+            v.pointee.update(ch, rate, initial: false, fields: fields)
         }
     }
 }

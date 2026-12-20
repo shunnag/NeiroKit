@@ -73,10 +73,12 @@ extension Synth {
         switch cc {
         case 0, 32: return // Latched by the next Program Change.
         case 64, 66:
-            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
-                if cc == 66 && old < 64 && value >= 64 && slots[i].pressed { slots[i].sostenuto = true }
-                if cc == 66 && value < 64 { slots[i].sostenuto = false }
-                if !slots[i].pressed && !slots[i].sostenuto && ch.pointee.cc[64] < 64 { slots[i].off(ch.pointee, rate) }
+            voices.forPart(part) { v in
+                if cc == 66 && old < 64 && value >= 64 && v.pointee.pressed { v.pointee.sostenuto = true }
+                if cc == 66 && value < 64 { v.pointee.sostenuto = false }
+                if !v.pointee.pressed && !v.pointee.sostenuto && ch.pointee.cc[64] < 64 {
+                    v.pointee.off(ch.pointee, rate)
+                }
             }
         case 5, 65: return
         case 84:
@@ -140,8 +142,8 @@ extension Synth {
             // part's reverb tail or the phase of a shared effect. Keep
             // explicit All Sound Off available even between notes.
             var clear = cc == 120
-            for i in voices.indices where slots[i].channel == part && slots[i].region != nil {
-                slots[i].region = nil
+            voices.forPart(part) { v in
+                v.pointee.region = nil
                 clear = true
             }
             if !clear { return }
@@ -152,9 +154,9 @@ extension Synth {
             return
         case 121:
             resetControllers(part)
-            for i in voices.indices where slots[i].region != nil && slots[i].channel == part {
-                slots[i].sostenuto = false
-                if !slots[i].pressed { slots[i].off(ch.pointee, rate) }
+            voices.forPart(part) { v in
+                v.pointee.sostenuto = false
+                if !v.pointee.pressed { v.pointee.off(ch.pointee, rate) }
             }
         case 123...125:
             release(part, ignorePedals: false)
