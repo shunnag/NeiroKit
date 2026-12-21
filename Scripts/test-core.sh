@@ -96,6 +96,20 @@ xcrun swiftc -O -whole-module-optimization -target "$target" -swift-version 6 \
 # Independently link external C++ and Objective-C++ clients against the
 # production engine, without any allocation failure hooks.
 Scripts/compile-engine.sh "$work/Engine.o"
+# Check both input paths with a fully occupied instrument. Additional
+# keys must change the signal relative to the undisturbed chord.
+xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -I Sources/NeiroCore/include \
+    "$work/Engine.o" Benchmarks/Replacement.swift Benchmarks/ThreadTiming.swift -o "$work/replacements"
+"$work/replacements" "$work/sine.sf2" 96000 64 3 trace 64,129,256,1024 1,8,32 \
+    held,tails,parts,split,xg,gs,mixed > "$work/replacements.csv"
+test "$(wc -l < "$work/replacements.csv")" -eq 169
+for invalid in 0 1025 64, bad; do
+    rc=0
+    "$work/replacements" "$work/sine.sf2" 48000 32 3 wall "$invalid" 1 held > /dev/null 2>&1 || rc=$?
+    test "$rc" -eq 2
+done
+echo "Verified 168 host and live workloads at the voice limit"
+
 # Keep the optional external comparator buildable without installing FluidSynth.
 xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -ISources/NeiroCore/include \
     "$work/Engine.o" Sources/NeiroTestSupport/TestSoundFont.swift Benchmarks/GMReference.swift -o "$work/compare"

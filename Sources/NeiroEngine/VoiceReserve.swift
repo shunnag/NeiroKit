@@ -78,6 +78,19 @@ struct VoiceReserve {
         return index == 9 ? 0 : (index < 9 ? index + 1 : index)
     }
 
+    // The source priority and minimums apply per part, independently
+    // of the layer's release state and note age. Higher scores leave first.
+    @inline(__always)
+    func priorities(_ incoming: Int, _ population: borrowing VoicePopulation) -> SIMD32<UInt8> {
+        let counts = SIMD32<UInt8>(clamping: population.counts)
+        let order = SIMD16<UInt8>(1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 10, 11, 12, 13, 14, 15)
+        var result = SIMD32<UInt8>(lowHalf: priorityGroups & 1 != 0 ? order : .zero,
+                                   highHalf: priorityGroups & 2 != 0 ? order : .zero)
+        result.replace(with: result &+ 32, where: counts .> limits)
+        if counts[incoming] == limits[incoming] && counts[incoming] > 0 { result[incoming] &+= 32 }
+        return result
+    }
+
     // Prefer a surplus slot even if it belongs to a higher-priority
     // part. If all slots are protected, borrowing is allowed only for
     // hosts with less capacity than the active and incoming minimums.
@@ -139,5 +152,110 @@ struct VoicePopulation {
         if counts[from] == 0 { parts &= ~(1 << from) }
         counts[to] &+= 1
         parts |= 1 << to
+    }
+}
+
+// During a burst of Note Ons, a saturated instrument may have to
+// replace many layers without rendering a frame. Every group of 16
+// consecutive slots contributes one candidate. Earlier slots win ties,
+// so visiting the groups in order makes the same choice as a full scan.
+struct ReplacementIndex {
+    private struct Choice {
+        var slot = -1
+        var priority = -1
+        var note = UInt64.max
+
+        @inline(__always)
+        mutating func consider(_ i: Int, _ score: Int, _ serial: UInt64) {
+            if score > priority || (score == priority && serial < note) {
+                slot = i
+                priority = score
+                note = serial
+            }
+        }
+    }
+
+    private let best: UnsafeMutablePointer<Choice>
+    private var cached = false
+    private var searches: UInt8 = 0
+    private var ranks = SIMD32<UInt8>()
+
+    init(_ count: Int, _ storage: Storage) throws {
+        best = try storage.buffer(repeating: Choice(), count: (count + 15) / 16).baseAddress!
+    }
+
+    // Removal and rendering can change every group. A control message,
+    // release or legato transfer can affect just the visited slots.
+    mutating func clear() {
+        cached = false
+        searches = 0
+    }
+
+    // A single stereo strike can take two slots. Use the normal
+    // full scan until another layer actually needs a replacement.
+    @inline(__always)
+    mutating func useGroups(_ count: Int) -> Bool {
+        guard count >= 128 else { return false }
+        if searches == 2 { return true }
+        searches &+= 1
+        return false
+    }
+
+    @inline(__always)
+    func invalidate(_ i: Int) {
+        if cached { best[i >> 4].slot = -1 }
+    }
+
+    @inline(__always)
+    private func scan(_ slots: UnsafeMutableBufferPointer<Voice>, _ first: Int, _ end: Int,
+                      _ scores: SIMD32<UInt8>?) -> Choice {
+        var result = Choice()
+        for i in first..<end {
+            let rank = Int(scores?[slots[i].channel] ?? 0)
+            result.consider(i, rank &+ (slots[i].releasing ? 16 : 0), slots[i].note)
+        }
+        return result
+    }
+
+    @inline(__always)
+    private mutating func candidate(_ slots: UnsafeMutableBufferPointer<Voice>, _ scores: SIMD32<UInt8>?) -> Choice {
+        let priorities = scores ?? .zero
+        let refill = !cached || priorities != ranks
+        if refill {
+            ranks = priorities
+            cached = true
+        }
+        var first = 0, result = Choice()
+        while first < slots.count {
+            let index = first >> 4
+            let end = min(first &+ 16, slots.count)
+            var item = best[index]
+            if refill || item.slot < 0 {
+                item = scan(slots, first, end, scores)
+                best[index] = item
+            }
+            result.consider(item.slot, item.priority, item.note)
+            first = end
+        }
+        return result
+    }
+
+    @inline(never)
+    mutating func oldest(_ slots: UnsafeMutableBufferPointer<Voice>) -> Int {
+        let choice = candidate(slots, nil)
+        invalidate(choice.slot)
+        return choice.slot
+    }
+
+    @inline(never)
+    mutating func reserved(_ slots: UnsafeMutableBufferPointer<Voice>, _ reserve: borrowing VoiceReserve,
+                           _ part: Int, _ serial: UInt64, _ population: borrowing VoicePopulation) -> Int {
+        let choice = candidate(slots, reserve.priorities(part, population))
+        // Keep the cache independent of the current strike. Resolve
+        // protected parts and same-strike exclusions with the full rules.
+        let i = choice.priority < 32 || choice.note == serial
+            ? reserve.replacement(slots, part, serial, population) : choice.slot
+        if i >= 0 { invalidate(i) }
+        return i
     }
 }

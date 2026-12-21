@@ -50,6 +50,7 @@ struct VoicePool {
     var reserve = VoiceReserve()
     let vlKeys: UnsafeMutablePointer<VLKeys>
     private var population = VoicePopulation()
+    private var replacements: ReplacementIndex
     // Allocate once with the pool. Ordinary voices carry only an empty
     // pointer, and reused slots reset their own VL state at the next attack.
     private let expressions: UnsafeMutablePointer<VLVoice>
@@ -94,7 +95,7 @@ struct VoicePool {
                 if voice.pointee.region != nil {
                     if !matchingKey || voice.pointee.channel == part {
                         assert(voice.pointee.channel == part)
-                        action(voice)
+                        action(editing(i))
                     }
                 } else if !matchingKey {
                     // Do not write a cached copy of the word back. A
@@ -113,6 +114,7 @@ struct VoicePool {
         slots = try storage.buffer(repeating: empty, count: count)
         expressions = try storage.buffer(repeating: VLVoice(), count: count).baseAddress!
         vlKeys = try storage.make(32) { VLKeys() }
+        replacements = try ReplacementIndex(count, storage)
         wordCount = (count + 63) >> 6
         rows = try storage.buffer(repeating: UInt64(0), count: (128 + 32) * wordCount).baseAddress!
     }
@@ -132,6 +134,7 @@ struct VoicePool {
     }
 
     mutating func trim() {
+        replacements.clear()
         population.parts = 0
         occupiedPrefix = 0
         if upper < limit {
@@ -144,6 +147,12 @@ struct VoicePool {
         }
         while lower > 0 && slots[lower - 1].region == nil { lower -= 1 }
         if upper >= limit { limit = lower }
+    }
+
+    @inline(__always)
+    func editing(_ i: Int) -> UnsafeMutablePointer<Voice> {
+        replacements.invalidate(i)
+        return slots.baseAddress! + i
     }
 
     // A non-exclusive layer with no holes has no group side effects.
@@ -165,13 +174,16 @@ struct VoicePool {
 
     @inline(never)
     private mutating func fullSlot(_ part: Int, _ serial: UInt64) -> Int {
+        let grouped = replacements.useGroups(slots.count)
         if !reserve.active {
             population.parts = 0
-            return oldestSlot()
+            return grouped ? replacements.oldest(slots) : oldestSlot()
         }
         if population.parts == 0 { population.collect(slots) }
-        if population.parts == 1 << part { return oldestSlot() }
-        let i = reserve.replacement(slots, part, serial, population)
+        if population.parts == 1 << part { return grouped ? replacements.oldest(slots) : oldestSlot() }
+        let i = grouped
+            ? replacements.reserved(slots, reserve, part, serial, population)
+            : reserve.replacement(slots, part, serial, population)
         if i >= 0 { population.move(slots[i].channel, part) }
         return i
     }

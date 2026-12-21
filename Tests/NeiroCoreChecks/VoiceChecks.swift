@@ -127,7 +127,7 @@ enum VoiceChecks {
                 if step == 260 { pool.reserve.reset(Profile.gm, 0, 32) }
                 if step == 281 { pool.reserve.reset(profile, 0, 32) }
                 if step % 37 == 22 && profile == Profile.xg { pool.reserve.setXG(incoming, step % 5) }
-                if step % 13 == 5 { slots[i].volume.stage = .release }
+                if step % 13 == 5 { pool.editing(i).pointee.volume.stage = .release }
                 if step % 41 == 27 {
                     slots[i].region = nil
                     pool.trim()
@@ -285,6 +285,7 @@ enum VoiceChecks {
         allocation(tone, storage)
         reservedAllocation(tone, storage)
         repeatedAllocation(tone, storage)
+        ReplacementChecks.run(tone, storage)
         keyIndex(tone, storage)
         SparseSlotChecks.run(tone, storage)
         controllerRoutes(bank, tone, storage)
