@@ -74,15 +74,25 @@ private func submit(_ input: [[UInt32]], to live: LiveInstrument,
 }
 
 #if os(macOS)
+private enum TestInput {
+    // Retain a single test client until exit, including repeated test runs.
+    static let client: MIDIClientRef? = {
+        var client = MIDIClientRef()
+        guard MIDIClientCreateWithBlock("NeiroKit Tests" as CFString, &client, nil) == noErr else { return nil }
+        return client
+    }()
+}
+
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1"))
 func privateCoreMIDISourcePlaysThroughAnInputPort() async throws {
-    var client = MIDIClientRef()
-    try #require(MIDIClientCreateWithBlock("NeiroKit Tests" as CFString, &client, nil) == noErr)
-    defer { MIDIClientDispose(client) }
+    let client = try #require(TestInput.client)
     var source = MIDIEndpointRef()
     try #require(MIDISourceCreateWithProtocol(client, "Local Test" as CFString, ._1_0, &source) == noErr)
     defer { MIDIEndpointDispose(source) }
     try #require(MIDIObjectSetIntegerProperty(source, kMIDIPropertyPrivate, 1) == noErr)
+    var hidden: Int32 = 0
+    try #require(MIDIObjectGetIntegerProperty(source, kMIDIPropertyPrivate, &hidden) == noErr)
+    try #require(hidden == 1)
     let live = try instrument()
     let input = try live.makeMIDIInputPort(client: client, group: 6)
     defer { MIDIPortDispose(input) }

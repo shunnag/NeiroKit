@@ -111,13 +111,25 @@ int measure(const char *path, int count, bool trim, UInt32 quantum, ProbeRoute m
 
         const auto sourceProtocol = mode == ProbeRoute::midi1 ? kMIDIProtocol_1_0 : kMIDIProtocol_2_0;
         const auto inputProtocol = mode == ProbeRoute::midi2 ? kMIDIProtocol_2_0 : kMIDIProtocol_1_0;
-        MIDIClientRef client;
+        // Retain the only client until process exit. Disposing it between
+        // measurements can shut down the server and prevent reconnection.
+        static const MIDIClientRef client = [] {
+            MIDIClientRef ref{};
+            check(!MIDIClientCreateWithBlock(CFSTR("NeiroKit benchmark"), &ref, nil), "Core MIDI unavailable");
+            return ref;
+        }();
         MIDIEndpointRef source;
         MIDIPortRef input;
-        check(!MIDIClientCreateWithBlock(CFSTR("NeiroKit benchmark"), &client, nil), "Core MIDI unavailable");
         check(!MIDISourceCreateWithProtocol(client, CFSTR("Local timing"), sourceProtocol, &source),
               "Failed to create virtual source");
-        check(!MIDIObjectSetIntegerProperty(source, kMIDIPropertyPrivate, 1), "Cannot make source private");
+        // An optimized loop can cache this key before Core MIDI initializes it.
+        // Read it after source creation and verify privacy before connecting.
+        CFStringRef const volatile *keyAddress = &kMIDIPropertyPrivate;
+        const auto privateKey = *keyAddress;
+        SInt32 hidden = 0;
+        check(privateKey && !MIDIObjectSetIntegerProperty(source, privateKey, 1) &&
+              !MIDIObjectGetIntegerProperty(source, privateKey, &hidden) && hidden == 1,
+              "Cannot verify private MIDI source");
         check(!MIDIInputPortCreateWithProtocol(client, CFSTR("Timing"), inputProtocol, &input,
             ^(const MIDIEventList *events, void *) noexcept NEIRO_REALTIME {
                 p->received.store(AudioGetCurrentHostTime(), std::memory_order_release);
@@ -177,7 +189,6 @@ int measure(const char *path, int count, bool trim, UInt32 quantum, ProbeRoute m
         MIDIPortDisconnectSource(input, source);
         MIDIPortDispose(input);
         MIDIEndpointDispose(source);
-        MIDIClientDispose(client);
         auto overflow = neiro_live_overruns(p->live);
         neiro_live_free(p->live);
         std::printf("SF2 default delay %s, render cost exceeded budget on %u/%u blocks\n",

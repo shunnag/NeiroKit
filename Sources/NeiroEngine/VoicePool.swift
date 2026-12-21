@@ -15,6 +15,16 @@ struct VoiceSlots: Sequence, IteratorProtocol {
         position &+= 1
         return i
     }
+
+    // One slot of lookahead lets the renderer pair consecutive sounding
+    // layers even when a released layer has left a hole in the pool.
+    @inline(__always)
+    mutating func nextSounding(in slots: UnsafeMutableBufferPointer<Voice>) -> Int? {
+        while let i = next() {
+            if slots[i].region != nil { return i }
+        }
+        return nil
+    }
 }
 
 // Keep slot order, including holes, for mixing and voice stealing. A burst

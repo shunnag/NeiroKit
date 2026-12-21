@@ -512,7 +512,7 @@ struct Voice {
     }
 
     @inline(__always)
-    private mutating func applyTremolo() {
+    mutating func applyTremolo() {
         lfoCeiling = .greatestFiniteMagnitude
         modGain = controlLevel
         // The SF2 amplifier can recover attenuation from the source and

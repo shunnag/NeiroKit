@@ -5,6 +5,34 @@ import Foundation
 import NeiroKit
 import SwiftUI
 
+// Keep the process's Core MIDI client alive when the last keyboard closes.
+// Releasing the last client can stop the server and prevent reopening.
+@MainActor
+private final class KeyboardMIDI {
+    static let shared = KeyboardMIDI()
+    private var client = MIDIClientRef()
+    private let listeners = NSHashTable<Performance>.weakObjects()
+
+    func attach(_ session: Performance) throws -> MIDIClientRef {
+        if client == 0 {
+            var newClient = MIDIClientRef()
+            let status = MIDIClientCreateWithBlock("NeiroKit Live" as CFString, &newClient) { @Sendable [weak self] _ in
+                Task { @MainActor in
+                    for listener in self?.listeners.allObjects ?? [] { listener.refresh() }
+                }
+            }
+            guard status == noErr else { throw NeiroError.invalidMIDI("Core MIDI \(status)") }
+            client = newClient
+        }
+        listeners.add(session)
+        return client
+    }
+
+    func detach(_ session: Performance) {
+        listeners.remove(session)
+    }
+}
+
 /// Application policy for one live instrument. Neither a Swift task nor the
 /// UI is involved when a hardware key reaches the real-time input port.
 @MainActor
@@ -23,7 +51,7 @@ final class Performance: ObservableObject {
         didSet { engine?.mainMixerNode.outputVolume = volume }
     }
     private var engine: AVAudioEngine?
-    private var client = MIDIClientRef()
+    private(set) var client = MIDIClientRef()
     private var inputPort = MIDIPortRef()
     private var attached = MIDIEndpointRef()
     private var buffer = OutputBuffer()
@@ -33,11 +61,12 @@ final class Performance: ObservableObject {
 
     func open() {
         guard client == 0 else { return }
-        let status = MIDIClientCreateWithBlock("NeiroKit Live" as CFString, &client) { @Sendable [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        do {
+            client = try KeyboardMIDI.shared.attach(self)
+            refresh()
+        } catch {
+            message = error.localizedDescription
         }
-        if status == noErr { refresh() }
-        else { message = "Core MIDI \(status)" }
     }
 
     func refresh() {
@@ -192,7 +221,8 @@ final class Performance: ObservableObject {
 
     func close() {
         stop()
-        if client != 0 { MIDIClientDispose(client); client = 0 }
+        KeyboardMIDI.shared.detach(self)
+        client = 0
         inputs = []
         inputID = 0
     }

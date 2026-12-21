@@ -67,11 +67,11 @@ extension Voice {
         // Group the exact control ticks of this request. A MIDI event always
         // ends the request, so cached pitch steps cannot pass a controller.
         var steps = SIMD4<Double>()
-        let vibratoOnly = (dirtied || !steady) && frames >= 17 && frames <= 64 && region != nil &&
+        let vibratoSteps = (dirtied || !steady) && frames >= 17 && frames <= 64 && region != nil &&
             pitchVibrato != 0 && pitchLFO == 0 && (envelopeHeld || (pitchEnv == 0 && filterEnv == 0)) &&
-            filterLFO == 0 && !hasVolumeLFO && !gsWave.active &&
+            filterLFO == 0 && !gsWave.active &&
             age >= glideEnd && pitchSweep.end == 0 && fadeFrame == fadeLength && expression == nil
-        if vibratoOnly {
+        if vibratoSteps {
             // Keep the normal pitch evaluation order. Rounding the route
             // before the vibrato is added changes long-running phase.
             let offset = Double(pitchEnv * modulation.level)
@@ -98,9 +98,15 @@ extension Voice {
                     continue
                 }
                 if dirtied || (!steady && age & 15 == 0) {
-                    if vibratoOnly && !dirtied {
+                    if vibratoSteps && !dirtied {
                         stride = steps[n / 16]
                         resampler.setStride(stride)
+                        // An independent amplitude LFO cannot affect the
+                        // cached pitches. Sample it on the original ticks.
+                        if hasVolumeLFO {
+                            controlMod = lfo.value(age)
+                            applyTremolo()
+                        }
                     } else {
                         control(rate, modulation.level, audible: true)
                     }

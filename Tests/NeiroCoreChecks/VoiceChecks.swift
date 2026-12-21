@@ -292,6 +292,7 @@ enum VoiceChecks {
         VLPressureChecks.controllers(bank, tone, storage)
         ControlScaleChecks.run(tone, storage)
         FilterEnvelopeChecks.run(bank, tone, storage)
+        CombinedLFOChecks.run(bank, tone, storage)
         #if arch(arm64)
         MovingPairChecks.run(bank, tone, storage)
         #endif

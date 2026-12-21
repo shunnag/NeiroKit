@@ -32,6 +32,7 @@ jobs:
       - run: swift run --package-path Benchmarks/Response -c release response --self-test
       - run: swift run --package-path Benchmarks/UMP -c release ump --self-test
       - run: Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
+      - run: Scripts/benchmark.sh --loop-edges --compare > "$RUNNER_TEMP/loop-edges.csv"
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
 

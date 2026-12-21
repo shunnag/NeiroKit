@@ -246,8 +246,21 @@ struct Resampler {
         // The interior uses four accumulators per window. A window that
         // crosses an edge uses the original scalar tap order. Interleave
         // independent windows without reassociating their products.
+        typealias Window = (UnsafePointer<Float>, UnsafePointer<Float>)
+        // The four lanes correspond to four output frames. A transpose
+        // lets each accumulator visit the original scalar taps in order.
         @inline(__always)
-        func window(_ p: Double) -> (UnsafePointer<Float>, UnsafePointer<Float>) {
+        func fourTaps(_ sum: SIMD4<Float>, _ a: Window, _ b: Window, _ c: Window, _ d: Window,
+                      _ k: Int) -> SIMD4<Float> {
+            let s = simd_transpose(simd_float4x4(.read(a.0 + k), .read(b.0 + k),
+                                               .read(c.0 + k), .read(d.0 + k))).columns
+            let w = simd_transpose(simd_float4x4(.read(a.1 + k), .read(b.1 + k),
+                                               .read(c.1 + k), .read(d.1 + k))).columns
+            return sum.plusProduct(w.0, s.0).plusProduct(w.1, s.1)
+                      .plusProduct(w.2, s.2).plusProduct(w.3, s.3)
+        }
+        @inline(__always)
+        func window(_ p: Double) -> Window {
             // Preserve sample()'s final rounding even for the first
             // fractional sample, where adding 0.5 can round to 1.0.
             if p < 1 {
@@ -267,31 +280,55 @@ struct Resampler {
             if p >= low && p < high {
                 output[i] = simd_reduce_add(products(a.0, a.1))
             } else {
-                if i &+ 4 <= count {
-                    let p1 = p + step, p2 = p1 + step, p3 = p2 + step
-                    if p >= high || p3 < low {
-                        let b = window(p1), c = window(p2), d = window(p3)
-                        // Each lane computes one sample. Transpose four
-                        // taps at a time to preserve scalar accumulation
-                        // order. Only skip leading zeros common to all four
-                        // windows before the first wrap.
+                if i &+ 2 <= count {
+                    // Never mix an interior four-lane reduction into an
+                    // edge group. Short loops may have no interior at all.
+                    let edge = p >= high || high <= low
+                    let p1 = p + step
+                    if edge || p1 < low {
+                        let p2 = p1 + step, p3 = p2 + step
+                        let full = i &+ 4 <= count && (edge || p3 < low)
+                        let third = full || (i &+ 3 <= count && (edge || p2 < low))
+                        // Repeat the last valid window in any unused lanes.
+                        let b = window(p1), c = third ? window(p2) : b, d = full ? window(p3) : c
                         var sum = SIMD4<Float>.zero
-                        let skip = wrapped ? 0 : max(0, begin + 15 - Int(p3))
+                        if full && i &+ 8 <= count {
+                            let p4 = p3 + step, p5 = p4 + step, p6 = p5 + step, p7 = p6 + step
+                            if edge || p7 < low {
+                                // Interleave two independent chains. Skip
+                                // only leading zeros shared by all frames.
+                                let e = window(p4), f = window(p5), g = window(p6), h = window(p7)
+                                var second = SIMD4<Float>.zero
+                                var k = wrapped ? 0 : max(0, begin + 15 - Int(p7)) & ~3
+                                while k < 32 {
+                                    sum = fourTaps(sum, a, b, c, d, k)
+                                    second = fourTaps(second, e, f, g, h, k)
+                                    k &+= 4
+                                }
+                                UnsafeMutableRawPointer(output + i).storeBytes(of: sum, as: SIMD4<Float>.self)
+                                UnsafeMutableRawPointer(output + i + 4).storeBytes(of: second, as: SIMD4<Float>.self)
+                                i &+= 8
+                                p = p7 + step
+                                continue
+                            }
+                        }
+                        let skip = wrapped ? 0 : max(0, begin + 15 - Int(full ? p3 : (third ? p2 : p1)))
                         var k = skip & ~3
                         while k < 32 {
-                            let s = simd_transpose(simd_float4x4(.read(a.0 + k), .read(b.0 + k),
-                                                               .read(c.0 + k), .read(d.0 + k))).columns
-                            let w = simd_transpose(simd_float4x4(.read(a.1 + k), .read(b.1 + k),
-                                                               .read(c.1 + k), .read(d.1 + k))).columns
-                            sum = sum.plusProduct(w.0, s.0)
-                            sum = sum.plusProduct(w.1, s.1)
-                            sum = sum.plusProduct(w.2, s.2)
-                            sum = sum.plusProduct(w.3, s.3)
+                            sum = fourTaps(sum, a, b, c, d, k)
                             k &+= 4
                         }
-                        UnsafeMutableRawPointer(output + i).storeBytes(of: sum, as: SIMD4<Float>.self)
-                        i &+= 4
-                        p = p3 + step
+                        if full {
+                            UnsafeMutableRawPointer(output + i).storeBytes(of: sum, as: SIMD4<Float>.self)
+                            i &+= 4
+                            p = p3 + step
+                        } else {
+                            output[i] = sum.x
+                            output[i + 1] = sum.y
+                            if third { output[i + 2] = sum.z }
+                            i &+= third ? 3 : 2
+                            p = third ? p3 : p2
+                        }
                         continue
                     }
                 }

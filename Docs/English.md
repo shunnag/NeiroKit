@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.26.0.** Forward a [MIDI 2.0 event list](#receiving-midi-20-input) to a live instrument. Supported messages keep their timestamps and play at MIDI 1.0 precision.
+**New in 0.27.0.** Apple Silicon can process pairs of active voices across empty slots in the voice pool. The engine also reduces repeated work when vibrato and tremolo overlap or a sample reaches a [loop edge](#timing-loop-edges). No host changes are required.
 
-**Added in 0.25.0.** The engine finds the sounding voices on each MIDI part directly. Controller changes, SF2 exclusive classes and VL chord limits share that index. [Measure pan, pitch bend, pedals and simultaneous key presses](#measuring-simultaneous-parts) across both MIDI ports.
+**Added in 0.26.0.** Forward a [MIDI 2.0 event list](#receiving-midi-20-input) to a live instrument. Supported messages keep their timestamps and play at MIDI 1.0 precision.
 
 <details>
-<summary>Changes in 0.9.0 through 0.24.0</summary>
+<summary>Changes in 0.9.0 through 0.25.0</summary>
+
+**Added in 0.25.0.** The engine finds the sounding voices on each MIDI part directly. Controller changes, SF2 exclusive classes and VL chord limits share that index. [Measure pan, pitch bend, pedals and simultaneous key presses](#measuring-simultaneous-parts) across both MIDI ports.
 
 **Added in 0.24.0.** Enable [breath control for VL voices](#breath-control-for-vl-voices) in XG and [measure its cost](#measuring-breath-control) using timestamped CC2 messages.
 
@@ -107,7 +109,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.26.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.27.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -189,7 +191,7 @@ func attach(_ live: LiveInstrument, to engine: AVAudioEngine) throws {
 Activate the host's audio session before checking the output rate. Use the actual rate from `engine.outputNode.outputFormat(forBus: 0).sampleRate`. Prepare the preset off the audio and UI threads, then attach it. Keep the engine and instrument alive. On a route change or an interruption, stop the graph and check the new format before restarting.
 
 - Send complete MIDI 1.0 channel voice messages with `live.send(0x90, 60, 106)` and `live.send(0x80, 60)`. Pass a Core MIDI host timestamp in `at:` to schedule an event. Zero requests the next render. Late events move to the first frame, and future events use the nearest sample offset. Timestamps are host ticks.
-- Use `try live.makeMIDIInputPort(client: client)` to create an input on your Core MIDI client. Use `MIDIPortConnectSource` to connect a selected endpoint. Disconnect the source, dispose the port and call `live.panic()` on teardown. If you already receive MIDI 1.0 packets, forward the borrowed list with `live.receive(events)`. A group filter can select one UMP group from 0 through 15. The return value counts accepted channel messages, Active Sensing and SysEx7 packets. Completion takes effect at the final packet's timestamp. Groups and ports have independent assembly buffers.
+- Use `try live.makeMIDIInputPort(client: client)` to create an input on your Core MIDI client. Use `MIDIPortConnectSource` to connect a selected endpoint. Disconnect the source, dispose the port and call `live.panic()` on teardown. Share the client across windows and keep it for the lifetime of the app. [Disposing the last client](https://developer.apple.com/documentation/coremidi/midiclientdispose%28_%3A%29) can stop the MIDI server and prevent reconnection. If you already receive MIDI 1.0 packets, forward the borrowed list with `live.receive(events)`. A group filter can select one UMP group from 0 through 15. The return value counts accepted channel messages, Active Sensing and SysEx7 packets. Completion takes effect at the final packet's timestamp. Groups and ports have independent assembly buffers.
 - Active Sensing starts separately on each port upon receiving FE. Forward every FE with `live.send(0xfe, 0, port: .a, at: hostTime)` or use Core MIDI. After 300 ms of audio without traffic (420 ms in GS), the receiver stops that port's notes, resets its controllers and discards incomplete input. It preserves programs and waits for the next FE to rearm. F8 and FA–FC renew the link. All UMP groups routed to one port share a timer. Audio frames and silent advances drive the timeout. Snapshots omit it.
 - For instruments with program changes enabled, send one framed message with `live.sendSystemExclusive(bytes, port: .a, at: time)` or `neiro_live_send_sysex`. Include F0 and F7 around 1–2,048 seven-bit bytes. Each six payload bytes use one queue slot, up to 342. The synth ignores unsupported device data such as VL70-m physical modeling parameters. The call reserves all required slots together and copies the data before returning. Use preallocated buffers in realtime callbacks. Fixed presets reject SysEx.
 - Multiple threads can submit events. Use one output consumer per instrument. Hosts providing their own buffers can call `live.render(left:right:at:)` with the first frame's output time. Zero drains pending events without applying their timestamps. The input and pending queues hold 1,024 events each. An overflow increments `overruns` and triggers a reset to avoid stuck notes. A panic resets controllers, programs, notes, pending events and tails on the next nonempty render.
@@ -216,7 +218,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.26.0, `--compare` defaults to the local Git tag `0.25.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.27.0, `--compare` defaults to the local Git tag `0.26.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -228,7 +230,7 @@ Use `--compare-timing` to compare workloads and available onset frames against t
 
 To isolate optimizations, add `--against COMMIT` to either mode. Use a trusted local commit ID (7–40 hexadecimal digits) with the same audio behavior. The script builds and runs code from the selected revision. For 0.15.0, use `Scripts/benchmark.sh --mixer-cpu --compare-timing --against dee3ea802f80 --bank /path/to/bank.sf2` to check the mixer changes against the [corrected engine](https://github.com/shunnag/NeiroKit/commit/dee3ea802f8079e35d7f5c2c40acc968ceb33219).
 
-Run `Scripts/benchmark.sh --note-on --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2` to time [the first callback after a key press](../Benchmarks/Attacks.swift). Single notes and 8- and 32-key chords start from silence. Two more cases add eight notes over 64 held or released keys. The callback times exclude preparation and MIDI enqueue. `send_render_p99_us` includes enqueue. The times include scheduling stalls. The onset is `-1` for the two cases with existing notes. This command checks the onset frames against 0.25.0 and reports any changes in first-block PCM hashes. It runs without device I/O.
+Run `Scripts/benchmark.sh --note-on --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2` to time [the first callback after a key press](../Benchmarks/Attacks.swift). Single notes and 8- and 32-key chords start from silence. Two more cases add eight notes over 64 held or released keys. The callback times exclude preparation and MIDI enqueue. `send_render_p99_us` includes enqueue. The times include scheduling stalls. The onset is `-1` for the two cases with existing notes. This command checks the onset frames against 0.26.0 and reports any changes in first-block PCM hashes. It runs without device I/O.
 
 Use `Scripts/benchmark.sh --note-off --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2` to measure [key releases](../Benchmarks/Attacks.swift). One or four parts first hold keys 36 through 99, with 64 or 256 available voices. The timed callback releases one key, eight keys or all 64 keys on the last part. Two further cases release all 64 with sustain held or send Note Off to an idle channel. Each runs at 48 and 96 kHz. The benchmark checks the block's PCM including release tails. All onset values are `-1`. Envelope duration and pedal state determine when the sound ends.
 
@@ -238,7 +240,7 @@ Run `Scripts/benchmark.sh --vl-keys --compare-timing --bank /path/to/bank.sf2` s
 
 Use `Scripts/benchmark.sh --reset --compare-timing --bank /path/to/bank.sf2` to include the reset in the first attack callback. The driver plays an eight-key chord with both effects sends, then submits a panic, GM System On, GS Reset (SC-55 and SC-88Pro) or XG System On (XG and XGlite) immediately followed by one or eight new keys. Four additional `xg-edited` cases change the level, Note Off, EQ and high-pass settings for two keys in each of the four drum setups before timing. The suite checks both onset and the first block's PCM hash in all 28 cases at 48 and 96 kHz.
 
-To test the [voice allocation policy](MIDI.md#同時発音数と予約), run `Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2`. The XG and original SC-55 workloads time eight more notes on part 1 after 64 held or released keys. `spread` distributes the first 64 across 15 melodic parts. `protected` starts one note on each of the other 14 melodic parts before 50 on part 1. Each SF2 layer occupies one slot. The test checks the workloads against 0.25.0 and reports changed hashes. The onset field is always `-1`. Both `--saturation --compare` and `--suite --compare` check the hashes against 0.25.0.
+To test the [voice allocation policy](MIDI.md#同時発音数と予約), run `Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2`. The XG and original SC-55 workloads time eight more notes on part 1 after 64 held or released keys. `spread` distributes the first 64 across 15 melodic parts. `protected` starts one note on each of the other 14 melodic parts before 50 on part 1. Each SF2 layer occupies one slot. The test checks the workloads against 0.26.0 and reports changed hashes. The onset field is always `-1`. Both `--saturation --compare` and `--suite --compare` check the hashes against 0.26.0.
 
 Use `--mixer-cpu` for five GS tests of held keys and continuous pan or effect sends, with the insertion bypassed. The 32-key cases hold a chord, automate CC10, automate CC91/93/94 together, or spread all four across each millisecond. The lighter eight-key case sends all four at 200 Hz. The engine checks primary inputs, secondary inputs and destinations when loading each SF2 region. Independent controllers can update only their own mix settings. The MIDI timestamps and audio buffer length are unchanged.
 
@@ -246,7 +248,7 @@ Across the eight settings with continuous edits at 48 and 96 kHz, CPU time per 6
 
 For GS, run `Scripts/benchmark.sh --gs-cpu --compare-timing --seconds 4 --bank /path/to/bank.sf2`. The [Swift benchmark](../Benchmarks/Instrument.swift) plays chords, sustain and continuous controls through bypass (`gs-0000`) and all 64 inserts. The four digits identify the hexadecimal effect type. Both versions use CC2 as the first insert controller to keep the GS modulation wheel depth out of this comparison. The driver sets the same chorus and delay parameters in both engines. Setup is outside the timed loop. The onset threshold includes the effect of filters, sample quantization and program delays. It excludes hardware latency.
 
-Use `--xg-cpu` in place of `--live-cpu` for the XG instrument. It tests the default piano, isolated reverb and chorus returns, both returns, and a series of compressor, overdrive and auto-pan feeding both returns. It also tests a pedal performance with and without channel pressure. `--compare` checks event counts, onset frames and PCM hashes against 0.25.0 in all cases including the effect chain. The dry cases disable both system effects because a SoundFont can set its own sends even at CC91 and CC93 zero.
+Use `--xg-cpu` in place of `--live-cpu` for the XG instrument. It tests the default piano, isolated reverb and chorus returns, both returns, and a series of compressor, overdrive and auto-pan feeding both returns. It also tests a pedal performance with and without channel pressure. `--compare` checks event counts, onset frames and PCM hashes against 0.26.0 in all cases including the effect chain. The dry cases disable both system effects because a SoundFont can set its own sends even at CC91 and CC93 zero.
 
 Use `--xg-motion` to compare six XG chorus programs with reverb off and CC93 at 64. The [Swift driver](../Benchmarks/Instrument.swift) plays A4 once per second, then a separate performance of eight-key chords with pedal and continuous controls. Both run at 48 and 96 kHz. Add `--swiftpm` to any offline audio benchmark to build the same Release engine target as NeiroPlayer. The default build uses the compiler settings of the XCFramework. Swift inlining and temporary copies can differ between these builds. For a version comparison, the script builds both engines the same way.
 
@@ -267,7 +269,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare-timing --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.25.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.26.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -278,6 +280,12 @@ Add `--midi2` to the device test to feed MIDI 2.0 notes to NeiroKit directly. Wi
 Run `swift run -c release --package-path Benchmarks/UMP ump --rounds 6` on a Mac. The test uses a generated sine. To use your own SF2, append `--bank /path/to/bank.sf2`. The piano at bank 0, program 0 must play within the first 64 frames after trimming the default SF2 delay. No audio device or MIDI endpoint is opened.
 
 For each input, the [benchmark](../Benchmarks/UMP/Sources/ump/Benchmark.swift) checks PCM hashes and the earliest and latest onset frames across the original MIDI 1.0 receiver (mode 0) and the translating receiver with MIDI 1.0 and 2.0 packets (modes 1 and 2). The seven inputs cover single notes, chords, repeated expression changes, bank and program selection, absolute parameters and pitch bend. At 48 and 96 kHz each row measures 4,096 trials after 64 warm-ups. The `send99` column measures the receive call and `total99` includes rendering the first 64 frames. Both are 99th percentiles in microseconds. The [device test](Live.md#出力機器での測定) also includes Core MIDI transport and the wait for an audio callback.
+
+### Timing loop edges
+
+Run `Scripts/benchmark.sh --loop-edges --compare > loop-edges.csv` to compare the [32-tap interpolator](../Benchmarks/LoopEdges.swift) with the previous release. The command makes its own sine wave and does not open an audio device. It covers seven positions, four playback speeds and three storage formats, including a generated low byte for 24-bit PCM.
+
+For each of the 84 cases, the program checks every output sample and the final cursor against one-sample interpolation at 512 starting phases. With `--compare`, it alternates the order of execution across ten pairs of trials and checks the sample hashes. The `cpuNs` and `wallNs` columns give the average nanoseconds per call for `frames` output frames. Use the full performance tests to measure attack latency or CPU cost for a song.
 
 ### Other SoundFont renderers
 

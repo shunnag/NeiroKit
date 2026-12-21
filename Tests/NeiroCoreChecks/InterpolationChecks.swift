@@ -153,7 +153,64 @@ enum InterpolationChecks {
                 }
             }
         }
+        edgeGroups(bank, storage, block, scratch)
         precondition(verified > 0 && scalar > 0)
         print("Verified \(verified) samples and \(scalar) cursor-preserving fallbacks")
+    }
+
+    // At both sides of a loop every partial SIMD group must stop at
+    // exactly the requested frame. Include the first wrap, a released
+    // loop and the single interior center of a 32-point loop.
+    private static func edgeGroups(_ original: Bank, _ storage: Storage,
+                                   _ output: UnsafeMutablePointer<Float>, _ scratch: UnsafeMutablePointer<Float>) {
+        var bank = original
+        let high = try! storage.allocate(UInt8.self, count: 257) + 1
+        let low = try! storage.allocate(UInt8.self, count: 129) + 1
+        for i in 0..<256 { high[i] = UInt8(truncatingIfNeeded: i * 177 + i / 7) }
+        for i in 0..<128 { low[i] = UInt8(truncatingIfNeeded: i * 103 + i / 13) }
+        bank.high = UnsafeRawPointer(high)
+        let pcm = try! storage.allocate(Float.self, count: 128)
+        let region = try! storage.make(1) { Region() }
+        region.pointee.length = 128
+        region.pointee.loopBegin = 17
+        var filter = Resampler(Tables.shared!.kernels), plain = Unfiltered()
+        var checked = 0
+        for depth in [16, 24] {
+            bank.low = depth == 16 ? nil : UnsafePointer(low)
+            bank.decode(start: 0, count: 128, into: pcm)
+            for prepared in [false, true] {
+                region.pointee.pcm = prepared ? UnsafePointer(pcm) : nil
+                for (loop, wrapped) in [(true, false), (true, true), (false, true)] {
+                    let begin = Double(wrapped ? region.pointee.loopBegin : 0)
+                    for width in [1, 7, 30, 31, 32, 33, 78] {
+                        region.pointee.loopEnd = region.pointee.loopBegin + width
+                        let end = Double(loop ? region.pointee.loopEnd : region.pointee.length)
+                        for step in [1.0 / 128, 0.25, 1, 1.375] {
+                            filter.setStride(step)
+                            for n in 1...64 {
+                                let length = Double(n - 1) * step
+                                let starts = [begin + 1 / 1024, end - length - 1 / 1024]
+                                for start in starts where start >= begin && start + length < end {
+                                    output[n] = 456
+                                    var p = start, cursor = start
+                                    precondition(filter.span(bank, region, &cursor, step, loop, wrapped, output, n,
+                                                             scratch: scratch, processor: &plain))
+                                    precondition(output[-1] == 123 && output[n] == 456)
+                                    precondition(scratch[-1] == 789 && scratch[Resampler.scratchCount] == -789)
+                                    for i in 0..<n {
+                                        let scalar = filter.sample(bank, region, p, loop, wrapped)
+                                        precondition(output[i].bitPattern == scalar.bitPattern)
+                                        p += step
+                                        checked += 1
+                                    }
+                                    precondition(cursor == p)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        print("Verified \(checked) loop-edge samples at every block length from 1 to 64")
     }
 }

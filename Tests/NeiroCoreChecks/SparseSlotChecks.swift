@@ -106,6 +106,11 @@ enum SparseSlotChecks {
             var pool = try! VoicePool(n, storage: storage)
             let slots = pool.slots
             func verify(_ order: VoiceSlots, _ limit: Int) {
+                var sounding = order
+                for i in slots.indices where slots[i].region != nil {
+                    precondition(sounding.nextSounding(in: slots) == i, "Reordered a sounding layer")
+                }
+                precondition(sounding.nextSounding(in: slots) == nil)
                 var pos = 0
                 for i in order {
                     precondition(i >= pos && i < n)

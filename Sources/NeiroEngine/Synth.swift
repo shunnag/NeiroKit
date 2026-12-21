@@ -209,31 +209,35 @@ struct Synth: BitwiseCopyable {
             #if arch(arm64)
             var second = -1
             #endif
-            for i in voices.indices where voices.slots[i].region != nil {
+            var order = voices.indices
+            var next = order.nextSounding(in: voices.slots)
+            while let i = next {
+                next = order.nextSounding(in: voices.slots)
                 let v = voices.slots.baseAddress! + i
                 let channel = v.pointee.channel, b = bus(channel)
                 #if arch(arm64)
-                // Process adjacent voices together, then send each to the
+                // Process consecutive sounding voices together, then send each to the
                 // mixer in its original position and at its original age.
                 let paired = i == second
                 let age = paired ? v.pointee.age &- UInt64(count) : v.pointee.age
                 let samples = paired ? self.samples + Mix.blockSize : self.samples
                 var ready = paired
-                if !paired && count >= 16 && !v.pointee.filter.bypass && i + 1 < voices.limit {
+                if !paired && count >= 16 && !v.pointee.filter.bypass, let j = next {
+                    let other = voices.slots.baseAddress! + j
                     // Imported presets already have decoded samples, even in a file bank.
                     let mapped = file || (mixed && v.pointee.region!.pointee.pcm == nil)
                     if v.pointee.steady {
                         ready = mapped
-                            ? Voice.pairMapped(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize,
+                            ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch)
-                            : Voice.pair(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize, count)
+                            : Voice.pair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count)
                     } else if count >= 24 && v.pointee.filterEnvelopeOnly {
                         ready = mapped
-                            ? Voice.pairMapped(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize,
+                            ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch, movingAt: rate)
-                            : Voice.movingPair(&v.pointee, &(v + 1).pointee, samples, samples + Mix.blockSize, count, rate)
+                            : Voice.movingPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count, rate)
                     }
-                    if ready { second = i + 1 }
+                    if ready { second = j }
                 }
                 #else
                 let age = v.pointee.age

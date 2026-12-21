@@ -44,3 +44,36 @@ import Testing
     #expect(events == [60, -60, 61, -61])
     #expect(!fingers.contains(61))
 }
+
+#if os(macOS)
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["NEIRO_AUDIO_TEST"] == "1"))
+func keyboardReopensTheSameCoreMIDIClient() throws {
+    let first = Performance()
+    defer { first.close() }
+    first.open()
+    let shared = first.client
+    try #require(shared != 0)
+    first.open()
+    #expect(first.client == shared)
+    weak var released: Performance?
+    autoreleasepool {
+        let second = Performance()
+        released = second
+        second.open()
+        #expect(second.client == shared)
+        first.close()
+        #expect(first.client == 0)
+        #expect(second.client == shared)
+        second.close()
+        #expect(second.client == 0)
+    }
+    #expect(released == nil)
+    for _ in 0..<4 {
+        first.open()
+        #expect(first.client == shared)
+        first.close()
+        #expect(first.client == 0)
+        #expect(first.inputs.isEmpty)
+    }
+}
+#endif

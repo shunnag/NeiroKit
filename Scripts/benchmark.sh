@@ -15,6 +15,7 @@ Usage: Scripts/benchmark.sh [--bank FILE] [--frames N] [--seconds N] [--compare 
        Scripts/benchmark.sh [--bank FILE] --device [--notes N] [--trim | --compare-trim]
                              [--midi2 | --system-midi2] [--built-in [--quantum 64|128]]
        Scripts/benchmark.sh --suite [--bank FILE] [--frames N] [--seconds N] [--notes N] [--compare | --compare-timing] [--all-presets]
+       Scripts/benchmark.sh --loop-edges [--compare [--against COMMIT]]
        Scripts/benchmark.sh --metal
 
 Default: generated sine bank, offline, 64 frames, 4 s per case.
@@ -53,11 +54,13 @@ of the 64 GS insertions and a bypass reference.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
 --breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
 It sends the same VL pressure and noise edits to each build.
---compare requires identical PCM with the local Git tag 0.25.0, including effects.
---compare-timing checks the workload and available onset frames against 0.25.0
+--compare requires identical PCM with the local Git tag 0.26.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.26.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
+--loop-edges checks the 32-tap interpolator at loop and sample edges.
+It uses a generated fixture, 512 phases and 10 trials per condition.
 --all-presets also verifies a sequence across every preset (256 MiB PCM per preset).
 --device times 500 virtual notes with a silent output. No audio is saved.
 --trim skips eligible SF2 default delays. --compare-trim measures both policies.
@@ -70,11 +73,19 @@ Use a local SF2 with bank 0 / program 0 and a playable note 69.
 HELP
 }
 
+edges=no edgeOptions=yes
 frames=64 seconds=4 compare=no device=no builtin=no protocol='' quantum='' notes=500 trim=no bank=''
 controls=no trace='' against='' swiftpm=no motion=no breath=no parts=no offline=no hardware=no sweep=no metal=no live=no xg=no timing=no gs=no mixer=no attack=no release=no vl=no drums=no reset=no saturation=no trialCount=no duration=no suite=no
 if [[ $# == 1 && $1 == --metal ]]; then metal=yes; shift; fi
 while (($#)); do
     case "$1" in
+        --loop-edges|--compare|--against) ;;
+        *) edgeOptions=no ;;
+    esac
+    case "$1" in
+        --loop-edges)
+            if [[ $edges == yes ]]; then usage >&2; exit 2; fi
+            edges=yes; offline=yes ;;
         --controllers) controls=yes; offline=yes ;;
         --trace-cpu) trace=--trace-cpu; offline=yes ;;
         --swiftpm) swiftpm=yes; offline=yes ;;
@@ -118,6 +129,7 @@ while (($#)); do
     esac
     shift
 done
+if [[ $edges == yes && $edgeOptions == no ]]; then usage >&2; exit 2; fi
 if [[ $release == yes || $vl == yes ]]; then
     if [[ $attack == yes || ( $vl == yes && $release == yes ) ]]; then usage >&2; exit 2; fi
     attack=yes
@@ -164,7 +176,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.25.0
+    tag=0.26.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -186,6 +198,32 @@ if [[ -z $bank && $drums == no ]]; then
     "$(swift build -c release --show-bin-path)/neiro" make-test-bank "$bank" >&2
 fi
 [[ -r $bank || ( $drums == yes && -z $bank ) ]] || { echo 'Cannot read the supplied SF2.' >&2; exit 2; }
+if [[ $edges == yes ]]; then
+    build_edges() {
+        local root=$1 name=$2
+        xcrun swiftc -O -whole-module-optimization -target "$(uname -m)-apple-macos15.0" \
+            -swift-version 6 -module-name NeiroEngine -parse-as-library -I "$root/Sources/NeiroCore/include" \
+            "$root"/Sources/NeiroEngine/*.swift Benchmarks/{ThreadTiming,LoopEdges}.swift -o "$work/$name"
+    }
+    build_edges . current
+    if [[ $compare == yes ]]; then build_edges "$work" reference; fi
+    echo 'trial,version,source,segment,stride,frames,calls,hash,cpuNs,wallNs'
+    for ((trial=0;trial<10;trial++)); do
+        order=(current)
+        if [[ $compare == yes ]]; then
+            if ((trial % 2)); then order=(current reference); else order=(reference current); fi
+        fi
+        for name in "${order[@]}"; do
+            "$work/$name" "$bank" "$trial" "$name" > "$work/$name.csv"
+            [[ $(wc -l < "$work/$name.csv") -eq 84 ]]
+        done
+        if [[ $compare == yes ]]; then
+            cmp <(cut -d, -f1,3-8 "$work/current.csv") <(cut -d, -f1,3-8 "$work/reference.csv")
+        fi
+        for name in "${order[@]}"; do cat "$work/$name.csv"; done
+    done
+    exit
+fi
 cxx=$(xcrun -f clang++)
 flags=(-std=c++17 -mmacosx-version-min=15.0 -isysroot "$(xcrun --sdk macosx --show-sdk-path)" -O3)
 # Build the same target as a Swift package client. Xcode can produce
