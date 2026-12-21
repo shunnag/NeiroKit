@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 release=$(Scripts/bundle-version.sh)
+build=$(Scripts/bundle-version.sh --build)
 mkdir -p .build
 work=$(mktemp -d "$PWD/.build/framework.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -64,7 +65,7 @@ MAP
     <key>CFBundleName</key><string>NeiroKit</string>
     <key>CFBundleExecutable</key><string>NeiroKit</string>
     <key>CFBundlePackageType</key><string>FMWK</string>
-    <key>CFBundleVersion</key><string>29</string>
+    <key>CFBundleVersion</key><string>$build</string>
     <key>CFBundleShortVersionString</key><string>$release</string>
     <key>CFBundleSupportedPlatforms</key><array><string>$platform</string></array>
     <key>$info_key</key><string>$minimum</string>
@@ -177,6 +178,9 @@ check_variant() {
     if [[ $sdk_name == macosx ]]; then
         manifest="$search/NeiroKit.framework/Versions/A/Resources/PrivacyInfo.xcprivacy"
     fi
+    local plist="${manifest%/*}/Info.plist"
+    test "$(plutil -extract CFBundleVersion raw "$plist")" = "$build"
+    test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$release"
     plutil -lint "$manifest"
     cmp Sources/NeiroEngine/PrivacyInfo.xcprivacy "$manifest"
     for arch in "$@"; do

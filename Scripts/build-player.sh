@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 release=$(Scripts/bundle-version.sh)
+build=$(Scripts/bundle-version.sh --build)
 swift build -c release --product NeiroPlayer
 bin=$(swift build -c release --show-bin-path)
 app="$PWD/.build/NeiroPlayer.app"
@@ -24,7 +25,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>NeiroPlayer</string>
     <key>CFBundleExecutable</key><string>NeiroPlayer</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>29</string>
+    <key>CFBundleVersion</key><string>$build</string>
     <key>CFBundleShortVersionString</key><string>$release</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
@@ -39,5 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$build"
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$release"
 codesign --force --sign - "$app"
 printf '%s\n' "$app"
