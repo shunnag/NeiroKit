@@ -139,6 +139,12 @@ private let envelope: [UInt8] = [32, 104, 91, 83]
         s.send(native(0x40, [90, 100], id: 0x15) + native(0x68, [80, 91], id: 0x15))
         #expect(try s.snapshot() == clean)
         let valid = native(0x41, steps, id: 0x15) + native(0x69, envelope, id: 0x15)
+        // VL70-m English List Book p. 31 and PLG100-VL p. 36 use 57h.
+        // Keep the model identifier distinct from the user device number.
+        var otherModel = native(0x41, steps, id: 0x15)
+        otherModel[3] = 0x55
+        s.send(otherModel, port: .b)
+        #expect(try s.snapshot() == clean)
         s.send(valid, port: .b)
         #expect(try (s.snapshot() != clean) == (mode == .xg))
     }
@@ -166,6 +172,10 @@ private func block(_ data: [UInt8], part: UInt8 = 0) -> [UInt8] {
         a.send(block(wrong))
         #expect(try a.snapshot() == before)
     }
+    var otherModel = block(values)
+    otherModel[3] = 0x55 // The model byte is outside the bulk checksum.
+    a.send(otherModel)
+    #expect(try a.snapshot() == before)
     var broken = block(values)
     broken[broken.count - 2] ^= 1
     a.send(broken)

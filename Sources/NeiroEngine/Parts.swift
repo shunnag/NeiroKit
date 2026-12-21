@@ -224,8 +224,11 @@ extension Synth {
             let prior = kit.pointee.preset == nil ? GSDrumGroups.layout(profile) :
                 GSDrumGroups.layout(previous.map, previous.program)
             let newSet = kit.pointee.tone.userSet != address.userSet
-            if sharedChange || groups != prior || newSet || (different && kit.pointee.preset != nil) {
-                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg, gs: groups)
+            let scratches = address.extendedScratches
+            if sharedChange || groups != prior || newSet || (different && kit.pointee.preset != nil) ||
+                scratches != kit.pointee.tone.extendedScratches {
+                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg, gs: groups,
+                                      extendedScratches: scratches)
                 if let set = address.userSet { mapping.userKits.load(set, into: kit) }
                 if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
             }

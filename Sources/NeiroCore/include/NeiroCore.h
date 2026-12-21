@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 27
+#define NEIRO_VERSION_MINOR 28
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -245,6 +245,17 @@ void neiro_synth_write(NeiroSynth *synth, uint8_t byte);
 void neiro_synth_send(NeiroSynth *synth, const uint8_t *bytes, size_t count);
 void neiro_synth_write_port(NeiroSynth *synth, unsigned port, uint8_t byte);
 void neiro_synth_send_port(NeiroSynth *synth, unsigned port, const uint8_t *bytes, size_t count);
+
+/* Apply a complete host-generated MIDI 1.0 channel message immediately.
+ * Status includes the channel (80..EF hex). Data bytes must be 0..127.
+ * Use zero for data2 on Program Change and Channel Pressure.
+ * Returns 1 for a well-formed message, even if no part receives it.
+ * Does not touch either byte parser or renew the Active Sensing timer.
+ * Serialize with other calls on this synth. For data from the monitored
+ * device, use the byte stream functions above. */
+int neiro_synth_send_channel(NeiroSynth *synth, unsigned port, uint8_t status,
+                             uint8_t data1, uint8_t data2);
+
 int neiro_synth_select(NeiroSynth *synth, unsigned channel, unsigned bank, unsigned program);
 void neiro_synth_release_notes(NeiroSynth *synth);
 

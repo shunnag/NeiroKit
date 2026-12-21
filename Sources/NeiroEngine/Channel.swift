@@ -46,6 +46,13 @@ struct ToneAddress {
     var request = Request()
     var previousLSB = 0
     var bank = 0, program = 0
+
+    // XG Format 1.26, Drum Default Data, Electro and Analog.
+    // Test the original program, including when the SF2 uses an alias.
+    var extendedScratches: Bool {
+        (percussion == .xgDrums || percussion == .drums) &&
+            request.map == Profile.xg && (request.program == 24 || request.program == 25)
+    }
 }
 
 // Drum edits belong to a synth, never to the shared SoundFont.
@@ -63,7 +70,7 @@ struct DrumSetup {
 
     // A reset often arrives with the first Note On. Reuse a pristine
     // map instead of rewriting 128 keys for each of the 36 drum setups.
-    private enum Layout: Equatable { case plain, gm, xg, gs(GSDrumGroups) }
+    private enum Layout: Equatable { case plain, gm, xg, xgElectronic, gs(GSDrumGroups) }
     private var layout = Layout.plain
     private var edited: UInt128 = 0
 
@@ -104,8 +111,11 @@ struct DrumSetup {
         return settings
     }
 
-    mutating func resetKeys(gm: Bool = false, xg: Bool = false, gs: GSDrumGroups = .none) {
-        let target: Layout = gs != .none ? .gs(gs) : xg ? .xg : gm ? .gm : .plain
+    mutating func resetKeys(gm: Bool = false, xg: Bool = false, gs: GSDrumGroups = .none,
+                            extendedScratches: Bool = false) {
+        let target: Layout = if gs != .none { .gs(gs) }
+            else if xg { extendedScratches ? .xgElectronic : .xg }
+            else { gm ? .gm : .plain }
         if layout == target && edited == 0 { return }
         if case .gs = layout, layout != target { edited = .max }
         // Sparse edits are common. Prefer a sequential fill for dense
@@ -119,7 +129,7 @@ struct DrumSetup {
                 edited &= edited &- 1
             }
         }
-        if layout != target && (layout == .xg || layout == .gm) {
+        if layout != target && (layout == .xg || layout == .xgElectronic || layout == .gm) {
             // On a profile change only these keys differ from plain.
             keys[13].group = 0
             keys[14].group = 0
@@ -128,6 +138,8 @@ struct DrumSetup {
             keys[42].group = 0
             keys[44].group = 0
             keys[46].group = 0
+            keys[78].group = 0
+            keys[79].group = 0
             keys[80].group = 0
             keys[81].group = 0
         }
@@ -149,6 +161,10 @@ struct DrumSetup {
             keys[14].group = 3
             keys[17].group = 4
             keys[18].group = 4
+            if extendedScratches {
+                keys[78].group = 4
+                keys[79].group = 4
+            }
         }
     }
 

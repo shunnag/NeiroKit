@@ -12,7 +12,7 @@ jobs:
   test:
     name: macOS and XCFramework
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -35,6 +35,8 @@ jobs:
       - run: Scripts/benchmark.sh --loop-edges --compare > "$RUNNER_TEMP/loop-edges.csv"
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
+      - name: Round-trip settings between two independent clients
+        run: Scripts/test-snapshots.sh .build/NeiroKit.xcframework .build/NeiroKit.xcframework
 
   ios:
     name: iOS library client

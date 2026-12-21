@@ -346,3 +346,120 @@ private func shortDrums(_ destination: Fixture.Patch? = nil) throws -> SoundFont
     #expect(s.noteTarget(key: 19, velocity: 90, channel: 9)?.key == 25)
     #expect(s.noteTarget(key: 23, velocity: 90, channel: 9) == nil)
 }
+
+@Test func xgElectronicAndAnalogUseScratchesInsteadOfGSCuicas() throws {
+    let font = try kitFont()
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        for bank in [font, try font.preparing([kit, .init(bank: 128, program: 24), .init(bank: 128, program: 25)])] {
+            let s = try Synthesizer(soundFont: bank, configuration: .init(profile: profile))
+            for pc: UInt8 in [24, 25] {
+                s.send(Wire.select(127, 0, pc, channel: 9))
+                #expect(s.selection(channel: 9)?.resolution == .fallback)
+                for (key, mapped): (UInt8, UInt8) in [(17, 29), (18, 30), (77, 77), (78, 29), (79, 30), (80, 80)] {
+                    let dest = try #require(s.noteTarget(key: key, velocity: 113, channel: 9))
+                    #expect(dest.preset == .init(bank: 128, program: UInt16(pc)))
+                    #expect(dest.key == mapped)
+                    #expect(dest.velocity == 113)
+                }
+            }
+            s.send([0xc9, 0])
+            #expect(s.noteTarget(key: 78, velocity: 113, channel: 9)?.key == 78)
+            #expect(s.noteTarget(key: 79, velocity: 113, channel: 9)?.key == 79)
+        }
+    }
+}
+
+@Test func xgScratchChokesFollowTheSelectedSetup() throws {
+    let native = try kitFont([Wire.patch(16256, 24, "Electro"), Wire.patch(128, 104, "XG Analog")])
+    for bank in [try kitFont(), native] {
+        let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+        func pair(_ a: UInt8, _ b: UInt8, channel: UInt8 = 9, voices: Int) {
+            s.send([0xb0 | channel, 120, 0, 0x90 | channel, a, 90, b, 105])
+            _ = s.render(frames: 512)
+            #expect(s.activeVoices == voices)
+            s.send([0xb0 | channel, 120, 0])
+        }
+        for pc: UInt8 in [24, 25] {
+            s.send(Wire.select(127, 0, pc, channel: 9))
+            if s.selection(channel: 9)?.resolution != .fallback {
+                #expect(s.noteTarget(key: 78, velocity: 100, channel: 9)?.key == 78)
+                #expect(s.noteTarget(key: 79, velocity: 100, channel: 9)?.key == 79)
+            }
+            pair(78, 79, voices: 1)
+            pair(17, 79, voices: 1)
+            pair(78, 18, voices: 1)
+            pair(77, 78, voices: 2)
+            // Explicit group zero detaches 79 from the other scratches.
+            s.send(Wire.xg([0x30, 79, 3, 0]))
+            pair(17, 79, voices: 2)
+            let saved = try s.snapshot()
+            s.send(Wire.xg([0, 0, 0x7d, 0]))
+            pair(17, 79, voices: 1)
+            try s.restore(saved)
+            #expect(try s.snapshot() == saved)
+            pair(17, 79, voices: 2)
+            s.send([0xc9, pc])
+            pair(17, 79, voices: 1)
+            s.send([0xc9, 0])
+            pair(78, 79, voices: 2)
+            s.send(Wire.select(127, 0, pc))
+            pair(79, 17, channel: 0, voices: 1)
+            s.reset()
+            pair(78, 79, voices: 2)
+        }
+    }
+}
+
+@Test func xgScratchesKeepIndependentInputKeysAndRespectOverrides() throws {
+    let bank = try kitFont()
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    s.send(Wire.select(127, 0, 25, channel: 9))
+    s.send(Wire.xg([0x30, 79, 10, 0]))
+    #expect(s.noteTarget(key: 79, velocity: 96, channel: 9) == nil)
+    #expect(s.noteTarget(key: 18, velocity: 96, channel: 9)?.key == 30)
+    s.send(Wire.xg([0x30, 79, 10, 1]) + [0x99, 79, 96])
+    s.send([0x89, 30, 0, 18, 0])
+    _ = s.render(frames: 4096)
+    #expect(s.activeVoices == 1)
+    s.send([0x89, 79, 0])
+    _ = s.render(frames: 4096)
+    #expect(s.activeVoices == 0)
+
+    let rule = MIDIMapping(map: .xg, kind: .drum, program: 25, target: .init(bank: 128, program: 25))
+    try s.configure(.init(profile: .xg, mappings: [rule]))
+    s.send(Wire.select(127, 0, 25, channel: 9))
+    #expect(s.noteTarget(key: 79, velocity: 96, channel: 9)?.key == 79)
+    s.send([0x99, 78, 96, 79, 96])
+    _ = s.render(frames: 512)
+    #expect(s.activeVoices == 2)
+    #expect(s.select(bank: 128, program: 25, channel: 9))
+    #expect(s.noteTarget(key: 79, velocity: 96, channel: 9)?.key == 79)
+    try s.configure(.init(profile: .sc88Pro))
+    s.send([0xc9, 25])
+    #expect(s.noteTarget(key: 79, velocity: 96, channel: 9)?.key == 79)
+}
+
+@Test func xgSFXReceiveNoteOffEvenWhenTheStandardDrumDoesNot() throws {
+    // XG Format 1.26, Drum Default Data pp. 49–50. SFX1/SFX2 have
+    // their own Receive Note Off values. Do not inherit Standard Kit.
+    let keys = (39...84).map { n in Fixture.Zone(generators: [(43, n * 257), (41, 0)]) }
+    let patch = Fixture.Patch(name: "GS SFX Set", bank: 128, program: 56, zones: keys)
+    for font in [try shortDrums(Wire.patch(126, 1, "XG SFX")),
+                 try shortDrums(Wire.patch(16128, 1, "SFX2")), try shortDrums(patch)] {
+        let s = try Synthesizer(soundFont: font, configuration: .init(profile: .xg))
+        s.send(Wire.select(126, 0, 1, channel: 9))
+        for key: UInt8 in [37, 53, 69, 71, 72, 86] {
+            for keep in [false, true] {
+                if keep { s.send(Wire.xg([0x30, key, 9, 0])) }
+                s.send([0xb9, 91, 0, 0x99, key, 116])
+                #expect(s.render(frames: 8).contains { $0 != 0 })
+                s.send([0x89, key, 0])
+                _ = s.render(frames: 12)
+                #expect(s.activeVoices == (keep ? 1 : 0))
+                _ = s.render(frames: 4096)
+                #expect(s.activeVoices == 0)
+            }
+            s.send([0xc9, 1])
+        }
+    }
+}

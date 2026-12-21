@@ -135,6 +135,20 @@ public final class Synthesizer {
         return neiro_synth_select(handle, UInt32(port.rawValue * 16 + channel), UInt32(bank), UInt32(program)) != 0
     }
 
+    /// Apply one host-generated MIDI 1.0 channel message immediately.
+    /// Preserves running status, partial messages and SysEx on both ports.
+    /// Use a status in 0x80...0xEF, with the channel in the low four bits.
+    /// Data bytes must be in 0...127. Omit data2 or use zero for program
+    /// change and channel pressure. Returns false on invalid input.
+    ///
+    /// This does not refresh Active Sensing. Use send(_:port:) for the
+    /// monitored byte stream. Serialize all calls on this synthesizer.
+    @discardableResult
+    public func sendChannelMessage(_ status: UInt8, _ data1: UInt8, _ data2: UInt8 = 0,
+                                   port: MIDIPort = .a) -> Bool {
+        neiro_synth_send_channel(handle, UInt32(port.rawValue), status, data1, data2) != 0
+    }
+
     public func send(_ byte: UInt8) { neiro_synth_write(handle, byte) }
 
     public func send(_ bytes: [UInt8]) {

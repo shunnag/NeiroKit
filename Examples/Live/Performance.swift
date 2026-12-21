@@ -160,9 +160,14 @@ final class Performance: ObservableObject {
                 engine = graph
                 graph.prepare()
                 try graph.start()
+                observe(graph, token: token)
+                // A device change during startup may have stopped the
+                // graph before the observer was installed.
+                guard graph.isRunning else {
+                    throw NeiroError.output("音声出力が変わりました。演奏を再開してください。")
+                }
                 live = instrument
                 loading = false
-                observe(graph, token: token)
                 try connect(instrument)
             } catch {
                 guard generation == token else { return }

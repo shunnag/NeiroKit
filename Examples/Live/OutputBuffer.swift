@@ -1,55 +1,71 @@
 // SPDX-License-Identifier: MIT
-// This policy belongs to the sample app, not to NeiroKit.
+// The keyboard owns its output policy.
 import AVFAudio
 import Foundation
 #if os(macOS)
 import CoreAudio
+
+// Isolate the four operations the keyboard needs so device removal can
+// be exercised in tests without changing a shared device's buffer size.
+@MainActor
+protocol KeyboardOutputDevice: AnyObject {
+    var uid: String { get throws }
+    var isAlive: Bool { get throws }
+    var bufferFrameSize: Int { get throws }
+    func setBufferFrameSize(_ size: Int) throws
+}
+
+extension AudioHardwareDevice: KeyboardOutputDevice {}
 #endif
 
 @MainActor
 struct OutputBuffer {
     #if os(macOS)
-    private var device = AudioObjectID()
-    private var original: UInt32 = 0
-    private var requested: UInt32 = 0
-
-    private static func read(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> UInt32 {
-        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        var value: UInt32 = 0
-        var size = UInt32(MemoryLayout.size(ofValue: value))
-        let result = AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value)
-        guard result == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
-        return value
+    private struct Change {
+        let device: any KeyboardOutputDevice
+        let uid: String
+        let original: Int
+        let requested: Int
     }
 
-    private func write(_ frames: UInt32) throws {
-        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSize,
-                                                 mScope: kAudioObjectPropertyScopeGlobal,
-                                                 mElement: kAudioObjectPropertyElementMain)
-        var value = frames
-        let result = AudioObjectSetPropertyData(device, &address, 0, nil,
-                                                 UInt32(MemoryLayout.size(ofValue: value)), &value)
-        guard result == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(result)) }
-    }
+    private var change: Change?
 
-    mutating func request(_ frames: UInt32) throws {
-        // A device can be shared. Change its quantum only after explicit selection.
+    mutating func request(_ frames: UInt32, output: () throws -> (any KeyboardOutputDevice)? = {
+        try AudioHardwareSystem.shared.defaultOutputDevice
+    }) throws {
+        // Leave the default buffer alone unless the player selected a size.
         guard frames != 0 else { return }
-        device = try Self.read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
-        original = try Self.read(device, kAudioDevicePropertyBufferFrameSize)
-        guard frames != original else { return }
-        try write(frames)
-        requested = frames
+        if change != nil { try restore() }
+        guard let device = try output(), try device.isAlive else {
+            throw AudioHardwareError(kAudioHardwareBadDeviceError)
+        }
+        let uid = try device.uid
+        let original = try device.bufferFrameSize
+        guard !uid.isEmpty, original > 0 else {
+            throw AudioHardwareError(kAudioHardwareBadDeviceError)
+        }
+        let requested = Int(frames)
+        guard original != requested else { return }
+        try device.setBufferFrameSize(requested)
+        change = Change(device: device, uid: uid, original: original, requested: requested)
     }
 
     mutating func restore() throws {
-        guard requested != 0 else { return }
-        // Do not overwrite a subsequent change made by someone else.
-        if try Self.read(device, kAudioDevicePropertyBufferFrameSize) == requested {
-            try write(original)
+        guard let saved = change else { return }
+        let device = saved.device
+        do {
+            // A disconnected device can disappear while the keyboard is
+            // open. Never apply its settings to a replacement or undo a
+            // later change by another application.
+            if try device.isAlive, try device.uid == saved.uid,
+               try device.bufferFrameSize == saved.requested {
+                try device.setBufferFrameSize(saved.original)
+            }
+        } catch let failure as AudioHardwareError where
+            failure.error == kAudioHardwareBadObjectError || failure.error == kAudioHardwareBadDeviceError {
+            // The old handle is gone. Keeping it would block every restart.
         }
-        requested = 0
+        change = nil
     }
     #else
     private var preferred: TimeInterval?

@@ -141,6 +141,17 @@ public func sendPort(_ handle: OpaquePointer?, _ port: UInt32, _ bytes: UnsafePo
     for i in 0..<count { synth.pointee.write(Int(port), bytes[i]) }
 }
 
+// The host is a separate producer of complete messages, not a byte
+// arriving on the monitored link. Leave MIDIStream and sensing untouched.
+@_cdecl("neiro_synth_send_channel")
+public func sendChannel(_ handle: OpaquePointer?, _ port: UInt32, _ status: UInt8,
+                        _ first: UInt8, _ second: UInt8) -> Int32 {
+    guard let handle, port < 2, status >= 0x80, status < 0xf0,
+          first < 128, second < 128, status & 0xe0 != 0xc0 || second == 0 else { return 0 }
+    Instrument(handle).pointee.message(Int(port), Int(status), Int(first), Int(second))
+    return 1
+}
+
 @_cdecl("neiro_synth_release_notes")
 public func releaseNotes(_ handle: OpaquePointer?) {
     guard let handle else { return }

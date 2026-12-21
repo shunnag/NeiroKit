@@ -187,6 +187,10 @@ extension ToneMap {
         case 38 where brush: sampleKey = 39
         case 39 where brush || pc == 48: kit = standard    // hand clap
         case 40 where pc == 40: sampleKey = 38
+        // Electro and Analog repeat the scratch pair at 78/79. The
+        // same GS keys would play cuicas. Keep the XG input key for
+        // tuning, groups and Note Off, just as for keys 17/18.
+        case 78...79 where electronic: sampleKey -= 49
         case 41...53 where pc == 48:
             // An XG symphony kit has toms and cymbals where the GS
             // orchestral kit plays a chromatic row of timpani.

@@ -99,7 +99,7 @@ public struct LiveKeyboardView: View {
                     Spacer(minLength: 0)
                 }
                 #if os(macOS)
-                Text("フレーム数の変更は他のアプリの音声に影響する場合があります。終了時に元の設定に戻します。")
+                Text("フレーム数の変更は他のアプリの音声に影響する場合があります。停止時に同じ機器と設定を確認できれば、元に戻します。")
                     .font(.caption).foregroundStyle(.secondary)
                 #endif
                 HStack(spacing: 10) {

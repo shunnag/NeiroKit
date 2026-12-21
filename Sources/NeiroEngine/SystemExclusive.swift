@@ -336,7 +336,8 @@ extension Synth {
                 if low == 5 { modules[0].attenuation = Float(127 - value) / 127 }
                 if low == 6 && (40...88).contains(value) { modules[0].transpose = value - 64; tune(port) }
                 if low == 0x7d && value < 4 {
-                    sharedDrums[value].resetKeys(xg: true)
+                    let scratches = sharedDrums[value].tone.extendedScratches
+                    sharedDrums[value].resetKeys(xg: true, extendedScratches: scratches)
                     voiceFilters.pointee.reset(value)
                 }
             }

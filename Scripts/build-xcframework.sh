@@ -125,6 +125,7 @@ func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) t
     renderer.synthesizer.advance(frames: 100)
     let saved = try renderer.synthesizer.snapshot()
     try renderer.synthesizer.restore(saved)
+    precondition(renderer.synthesizer.sendChannelMessage(0x90, 69, 110, port: .a))
     try renderer.synthesizer.configure(.init(profile: .mt32))
     try renderer.render(into: buffer)
     try renderer.synthesizer.mix(into: buffer)
@@ -159,6 +160,7 @@ int main(void) {
     NeiroNoteTarget note;
     if (neiro_synth_note_target(NULL, 16, 60, 100, &note)) return 1;
     if (neiro_synth_scan_presets(NULL, 0, NULL, 0, NULL, 0)) return 1;
+    if (neiro_synth_send_channel(NULL, 1, 0x92, 69, 110)) return 1;
     neiro_synth_write_port(NULL, 1, 0xff);
     neiro_synth_render_planar(NULL, NULL, NULL, 0);
     neiro_synth_mix_planar(NULL, NULL, NULL, 0);

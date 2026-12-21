@@ -54,8 +54,8 @@ of the 64 GS insertions and a bypass reference.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
 --breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
 It sends the same VL pressure and noise edits to each build.
---compare requires identical PCM with the local Git tag 0.26.0, including effects.
---compare-timing checks the workload and available onset frames against 0.26.0
+--compare requires identical PCM with the local Git tag 0.27.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.27.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -176,7 +176,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.26.0
+    tag=0.27.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
