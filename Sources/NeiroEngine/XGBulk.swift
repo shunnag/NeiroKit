@@ -21,6 +21,15 @@ extension Synth {
         if s[2] == 0x57 {
             if high == 0x40 && mid == 0 { vlInternalVoice(low, data) }
             if high == 8 && mid < 16 && low == 0x30 && count == 0x3f { vlPartPitch(low, data) }
+            if high == 8 && mid < 16 && low == 0x70 && count == 4 {
+                // Bass and treble are separate from the part EQ in model 4Ch.
+                vlBendAndDepth(low, Payload(bytes: data.bytes, count: 2))
+            }
+            if high == 9 && mid == 0 && low == 0x17 && count == 6 {
+                // The last two bytes are source pointers on a VL70-m
+                // and reserved on a PLG100-VL. Leave preset selection alone.
+                vlKeyScaling(low, Payload(bytes: data.bytes, count: 4))
+            }
             return
         }
         if s[2] == 0x49 {

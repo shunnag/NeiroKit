@@ -108,7 +108,11 @@ extension Synth {
             if s[3] == 0 && s[4] == 0 && n == 7 {
                 vlParameter(s[5], s[6])
             } else if s[3] == 8 && s[4] < 16 && n <= 18 {
-                vlPartPitch(s[5], Payload(bytes: s.bytes + 6, count: n - 6))
+                let data = Payload(bytes: s.bytes + 6, count: n - 6)
+                if s[5] >= 0x70 { vlBendAndDepth(s[5], data) }
+                else { vlPartPitch(s[5], data) }
+            } else if s[3] == 9 && s[4] == 0 && n <= 10 {
+                vlKeyScaling(s[5], Payload(bytes: s.bytes + 6, count: n - 6))
             }
         } else if s[0] == 0x43 && s[2] == 0x49 && n == 7 && s[3] == 0 && s[4] == 0 {
             if !dual && profile == Profile.xg { muParameter(s[5], s[6]) }

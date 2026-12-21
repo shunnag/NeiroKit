@@ -13,6 +13,7 @@ struct VLControls: Equatable {
     // defaults. Only a received zero needs disambiguation in a snapshot.
     var zeroes: UInt8 = 0
     private(set) var changed = false
+    var keyScaling = VLKeyScaling()
 
     static func flag(_ cc: Int) -> UInt8 {
         switch cc {

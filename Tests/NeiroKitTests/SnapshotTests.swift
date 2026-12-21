@@ -1044,3 +1044,34 @@ private func replaceChecksum(_ data: inout Data) {
     a.send([0xf0, 0x43, 0x10, 0x57, 8, 0, 0x6c, 64, 0xf7])
     #expect(try a.snapshot() == before)
 }
+
+@Test func snapshotKeepsVLKeyboardScalingSeparateFromScaleTuning() throws {
+    let a = try makeStateSynth(.xg), b = try makeStateSynth(.gm)
+    let before = try a.snapshot()
+    let header: [UInt8] = [0xf0, 0x43, 0x10, 0x57, 9, 0, 0x17]
+    let values: [UInt8] = [0, 127, 121, 8]
+    let defaults: [UInt8] = [60, 64, 60, 64]
+    a.send(header + values + [0xf7])
+    let saved = try a.snapshot()
+    let start = before.count + 38 + 4
+    try #require(saved.count == start + 4)
+    #expect(saved[start - 1] == 1)
+    #expect(Array(saved.suffix(4)) == values)
+    try b.restore(saved)
+    #expect(try b.snapshot() == saved)
+    b.send([0x90, 69, 100])
+    let playing = try b.snapshot()
+    for i in 0...4 {
+        var bad = saved
+        if i < 4 { bad[start + i] = 128 }
+        else { bad.replaceSubrange(start..<start + 4, with: defaults) }
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(bad) }
+        #expect(try b.snapshot() == playing)
+        #expect(b.activeVoices > 0)
+    }
+    a.send(header + defaults + [0xf7])
+    #expect(try a.snapshot() == before)
+    try b.restore(before)
+    #expect(try b.snapshot() == before)
+}

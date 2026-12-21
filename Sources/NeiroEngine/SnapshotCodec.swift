@@ -41,9 +41,11 @@ struct SnapshotCodec {
     static let gsUserEffects: UInt32 = 2097152
     static let vlAssignments: UInt32 = 4194304
     static let vlIntonation: UInt32 = 8388608
+    static let vlScaling: UInt32 = 16777216
     static let supported = equalizer | longSysEx | xgEffects | controls | systemEffects | xgDrumOff |
         gsControls | xgPitch | partEQ | drumEQ | vl | drumVelocity | reserve | gsReturns | midiTuning |
-        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects | vlAssignments | vlIntonation
+        vlControls | muSystem | vlSources | vlNative | gsUsers | gsUserKits | gsUserEffects | vlAssignments | vlIntonation |
+        vlScaling
 
     static func sections(_ eq: EQSettings, _ streams: UnsafeMutablePointer<MIDIStream>, _ programs: XGPrograms,
                          _ system: XGSystemPrograms, _ channels: UnsafeMutablePointer<Channel>, _ kits: Kit,
@@ -70,6 +72,7 @@ struct SnapshotCodec {
         }
         if slots != VLSlots() { mask |= vlSources }
         if channels[0].vlControls.system != VLSystem() { mask |= vlNative }
+        if channels[0].vlControls.keyScaling != VLKeyScaling() { mask |= vlScaling }
         for i in 0..<16 where channels[i].vlControls.changed || channels[i].vlControls.zeroes != 0 {
             mask |= vlControls
             break
@@ -126,6 +129,7 @@ struct SnapshotCodec {
         if mask & gsUserEffects != 0 { n += 64 * 22 }
         if mask & vlAssignments != 0 { n += VLBoards.count }
         if mask & vlIntonation != 0 { n += 16 * 16 }
+        if mask & vlScaling != 0 { n += 4 }
         return n
     }
 
@@ -334,6 +338,10 @@ struct SnapshotCodec {
         try byte(&eq.bass, 4, 40)
         try byte(&eq.treble, 28, 58)
         try byte(&eq.hpf)
+    }
+
+    mutating func vlScaling(_ value: inout VLKeyScaling) throws {
+        for i in 0..<4 { try byte(&value.settings[i]) }
     }
 
     mutating func vlTuning(_ value: inout VLIntonation) throws {

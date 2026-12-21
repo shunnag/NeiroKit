@@ -214,6 +214,12 @@ private struct Snapshot {
                 try codec.require(!dual && profile == Profile.xg)
                 for i in 0..<16 { try codec.vlTuning(&channels[i].vlTuning) }
             }
+            if mask & SnapshotCodec.vlScaling != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                var scale = channels[0].vlControls.keyScaling
+                try codec.vlScaling(&scale)
+                for i in 0..<16 { channels[i].vlControls.keyScaling = scale }
+            }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)

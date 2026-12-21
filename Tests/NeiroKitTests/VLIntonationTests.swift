@@ -195,3 +195,216 @@ private func block(_ data: [UInt8], part: UInt8 = 0) -> [UInt8] {
     #expect(samples == b.render(frames: 4103))
     #expect(peak(samples) > 0)
 }
+
+private func scaling(_ address: UInt8, _ data: [UInt8], part: UInt8 = 0, id: UInt8 = 0x10) -> [UInt8] {
+    [0xf0, 0x43, id, 0x57, 9, part, address] + data + [0xf7]
+}
+
+private func nativeBlock(_ high: UInt8, _ mid: UInt8, _ low: UInt8, _ data: [UInt8]) -> [UInt8] {
+    let body: [UInt8] = [0, UInt8(data.count), high, mid, low] + data
+    let checksum = (0 &- body.reduce(0, &+)) & 127
+    return [0xf0, 0x43, 0, 0x57] + body + [checksum, 0xf7]
+}
+
+@Test func vlNativeLevelUsesOneSideOfThePlayedKey() throws {
+    let s = try instrument()
+    func note(_ key: UInt8, _ point: UInt8, _ depth: UInt8) -> [Float] {
+        s.reset()
+        s.send(scaling(0x17, [point, depth]) + play(3, key: key))
+        return s.render(frames: 2_881)
+    }
+    for key: UInt8 in [45, 57, 69, 81, 93] {
+        let reference = note(key, 60, 64)
+        let full = peak(reference)
+        try #require(full > 0)
+        for depth: UInt8 in [0, 32, 64, 85, 127] {
+            let scaled = note(key, 69, depth)
+            let amount = max(0, (69 - Int(key)) * (Int(depth) - 64))
+            if amount == 0 {
+                #expect(scaled == reference)
+            } else {
+                let ratio = Double(peak(scaled) / full)
+                let change = 20 * log10(ratio)
+                let expected = -0.5 * Double(amount) / (depth < 64 ? 64 : 63)
+                #expect(abs(change - expected) < 0.001)
+            }
+        }
+    }
+}
+
+@Test func vlNativeCutoffMatchesASemitonePerKeyAtFullDepth() throws {
+    let s = try instrument()
+    func note(_ key: UInt8, _ edits: [UInt8]) -> [Float] {
+        s.reset()
+        let data = play(15, key: key)
+        s.send(Array(data.dropLast(3)) + edits + Array(data.suffix(3)))
+        return s.render(frames: 4_101)
+    }
+    for key: UInt8 in [57, 69, 81] {
+        let unedited = note(key, [])
+        for depth: UInt8 in [0, 64, 127] {
+            let scale = scaling(0x19, [69, depth])
+            let affected = depth == 0 ? key > 69 : depth == 127 && key < 69
+            let x = note(key, scale)
+            let y = note(key, Wire.xg([8, 15, 0x18, affected ? 52 : 64]))
+            #expect(x == y)
+            #expect((x != unedited) == affected)
+        }
+    }
+}
+
+@Test func vlNativeScalingFollowsHeldNotesAndWorksBeforeProgramSelection() throws {
+    let s = try instrument(), plain = try instrument()
+    let edit = scaling(0x17, [81, 127, 57, 0])
+    for part: UInt8 in [0, 5, 15] {
+        for vl in [false, true] {
+            s.reset()
+            plain.reset()
+            s.send(play(part, vl: vl))
+            plain.send(play(part, vl: vl))
+            #expect(s.render(frames: 101) == plain.render(frames: 101))
+            let change = vl ? Wire.select(0, 0, 73, channel: part) : Wire.select(97, 113, 73, channel: part)
+            s.send(change + edit)
+            plain.send(change)
+            let a = s.render(frames: 4_400)
+            let b = plain.render(frames: 4_400)
+            #expect((a != b) == vl)
+            if vl { #expect(peak(a) < 0.6 * peak(b)) }
+        }
+    }
+    s.reset()
+    plain.reset()
+    s.send(edit + play(1))
+    plain.send(play(1))
+    #expect(s.render(frames: 441) != plain.render(frames: 441))
+    s.send(Wire.xgOn + play(1))
+    plain.send(Wire.xgOn + play(1))
+    #expect(s.render(frames: 441) == plain.render(frames: 441))
+}
+
+@Test func vlNativeBendAndFilterDepthMatchPartEdits() throws {
+    let a = try instrument(), b = try instrument()
+    for part: UInt8 in [0, 2, 15] {
+        for vl in [false, true] {
+            a.reset()
+            b.reset()
+            let bend: [UInt8] = [0xe0 | part, 0, 0]
+            a.send(native(0x70, [52, 96], part: 8) + play(part, vl: vl) + bend)
+            b.send(targeted(0x70, [52, 96], part) + play(part, vl: vl) + bend)
+            #expect(a.render(frames: 11_111) == b.render(frames: 11_111))
+            let before = a.render(frames: 22_000)
+            #expect(before == b.render(frames: 22_000))
+            let hz = vl ? 220.0 : 440 * exp2(-2.0 / 12)
+            #expect(abs(frequency(before) - hz) < 1)
+            a.send(native(0x71, [64]) + native(0x70, [64]))
+            b.send(targeted(0x70, [64, 64], part))
+            #expect(a.render(frames: 4_400) == b.render(frames: 4_400))
+        }
+    }
+}
+
+@Test func vlNativeScalingDumpAndParameterMessagesAgree() throws {
+    let a = try instrument(), b = try instrument()
+    let scale: [UInt8] = [78, 123, 61, 21]
+    let image = nativeBlock(9, 0, 0x17, scale + [2, 1])
+    let depth = nativeBlock(8, 15, 0x70, [47, 100, 67, 32])
+    a.send(image + depth)
+    b.send(native(0x70, [47]) + native(0x71, [100]))
+    for (i, value) in scale.enumerated() {
+        b.send(scaling(0x17 + UInt8(i), [value]))
+    }
+    let state = try a.snapshot()
+    #expect(try b.snapshot() == state)
+    let restored = try instrument(.gm)
+    try restored.restore(state)
+    #expect(try restored.snapshot() == state)
+    for part: UInt8 in [0, 5, 15] {
+        let bytes = play(part, key: 67) + [0xe0 | part, 0, 12]
+        a.send(bytes)
+        restored.send(bytes)
+        #expect(a.render(frames: 2_053) == restored.render(frames: 2_053))
+        try a.restore(state)
+        try restored.restore(state)
+    }
+    a.send(play() + [0xe0, 0, 12])
+    b.send(play() + [0xe0, 0, 12])
+    let whole = a.render(frames: 7_021)
+    var split: [Float] = []
+    for length in [1, 15, 16, 17, 64, 2048, 4860] { split += b.render(frames: length) }
+    #expect(whole == split)
+}
+
+@Test func vlNativeScalingRejectsIncompleteEditsAndOtherModels() throws {
+    let a = try instrument()
+    let clean = try a.snapshot()
+    let scale: [UInt8] = [78, 123, 61, 21]
+    var packed = nativeBlock(9, 0, 0x17, scale + [0, 0])
+    packed[packed.count - 2] ^= 1
+    let invalid = [
+        packed, nativeBlock(9, 0, 0x17, scale), nativeBlock(9, 1, 0x17, scale + [0, 0]),
+        nativeBlock(8, 0, 0x70, [89, 80, 64, 64]), nativeBlock(8, 16, 0x70, [40, 20, 0, 0]),
+        nativeBlock(8, 0, 0x70, [52, 75]), native(0x70, [39, 90]), native(0x71, [0, 0]),
+        native(0x70, [41, 40, 63]), native(0x70, [52], part: 16), native(0x70, [52], id: 0x11),
+        scaling(0x17, scale, part: 1), scaling(0x17, scale, id: 0x11), scaling(0x17, scale + [0]),
+        scaling(0x16, scale), scaling(0x1a, [20, 30]), Wire.xg([9, 0, 0x18, 127])
+    ]
+    for bytes in invalid {
+        a.send(bytes)
+        #expect(try a.snapshot() == clean)
+    }
+    for mode: MIDIProfile in [.gm, .sc88Pro, .xgLite, .xgLiteExtended] {
+        let s = try instrument(mode)
+        let before = try s.snapshot()
+        s.send(scaling(0x17, scale) + native(0x70, [41, 0]))
+        s.send(nativeBlock(9, 0, 0x17, scale + [0, 0]) + nativeBlock(8, 0, 0x70, [52, 0, 0, 0]))
+        #expect(try s.snapshot() == before)
+    }
+}
+
+@Test func vlNativeLowerBendKeepsAnIdenticalEffectiveRangeSampleExact() throws {
+    let automatic = try instrument(), explicit = try instrument(), asymmetric = try instrument()
+    let widths: [UInt8] = [0, 1, 2, 5, 7, 11, 12, 24]
+    let cases = widths.map { ($0, false) } + [(2, true), (12, true)]
+    for (width, withEdits) in cases {
+        automatic.reset()
+        explicit.reset()
+        asymmetric.reset()
+        let range: [UInt8] = [0xb0, 101, 0, 100, 0, 6, width, 38, 0]
+        let target = UInt8(64 - Int(width))
+        // A common-part dump can set the usual bend range alongside a
+        // non-neutral filter depth. Keep the RPN-only route independent.
+        let depth: UInt8 = withEdits ? 102 : 64
+        let common = nativeBlock(8, 0, 0x70, [target, depth, 64, 64])
+        if withEdits { automatic.send(targeted(0x71, [depth])) }
+        automatic.send(range + play())
+        explicit.send(range + common + play())
+        let part = targeted(0x70, withEdits ? [target, depth] : [target])
+        asymmetric.send([0xb0, 101, 0, 100, 0, 6, 9, 38, 37] + part + play())
+        var different = 0
+        for i in 0..<97 {
+            if withEdits && i == 17 {
+                let values: [UInt8] = [79, 127, 57, 0]
+                automatic.send(scaling(0x17, values))
+                explicit.send(nativeBlock(9, 0, 0x17, values + [0, 0]))
+                asymmetric.send(scaling(0x17, values))
+            }
+            let bend = (i * 37 + 1) % 8192
+            let wheel: [UInt8] = [0xe0, UInt8(bend & 127), UInt8(bend >> 7)]
+            automatic.send(wheel)
+            explicit.send(wheel)
+            asymmetric.send(wheel)
+            let a = automatic.render(frames: 193)
+            let b = explicit.render(frames: 193)
+            let c = asymmetric.render(frames: 193)
+            if a != b || b != c { different += 1 }
+        }
+        #expect(different == 0, "Equivalent bend range of \(width) semitones, additional edits: \(withEdits)")
+        // Changing the RPN later must leave the explicit low range in force.
+        automatic.send([0xb0, 38, 50, 0xe0, 0, 0])
+        explicit.send([0xb0, 38, 50, 0xe0, 0, 0])
+        asymmetric.send([0xe0, 0, 0])
+        let held = explicit.render(frames: 3_000)
+        #expect(held == asymmetric.render(frames: 3_000))
+        #expect(held != automatic.render(frames: 3_000))
+    }
+}

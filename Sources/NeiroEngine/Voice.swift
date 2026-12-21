@@ -138,11 +138,13 @@ struct Voice {
     @inline(__always)
     private func applying(_ route: Modulator.Route, to input: Float, _ mask: UInt16, _ ch: Channel) -> Float {
         if mask & (1 << route.rawValue) == 0 { return input }
-        if route == .bend && vl && ch.bend < 8192 && ch.vl.lower != 0 {
-            let amount = Float(8192 - ch.vlControls.system.bend(ch.bend)) / 8192
-            return input.plusProduct(amount, Float(Int(ch.vl.lower) - 64) * 100)
-        }
         let m = route.modulator
+        if route == .bend && vl && ch.bend < 8192 && ch.vl.lower != 0 {
+            // Keep the default SF2 bend route's operation order. Setting a
+            // lower limit equal to the RPN range must not move the phase.
+            let sensitivity = Float(64 - Int(ch.vl.lower)) / 127
+            return input.plusProduct(source(m.source, ch) * sensitivity, Float(m.amount))
+        }
         let value: Float
         switch route {
         case .wheel where ch.usesGS || ch.xgPart:
@@ -211,6 +213,11 @@ struct Voice {
         let amount = ch.cc[67] >= 64 ? raw + 30 : raw
         gain = powf(10, -amount.clamped(0, 1440) / 200)
         soundFontGain = gain
+        // Key scaling follows the SF2 volume LFO ceiling. Keep the
+        // SoundFont gain used for that ceiling independent of VL edits.
+        if vl && ch.vlControls.keyScaling.settings[1] != 64 {
+            gain *= ch.vlControls.keyScaling.level(key)
+        }
         gain *= Float(drumKey.level) / 127
         if ch.cc[7] == 0 || ch.cc[11] == 0 { gain = 0 }
     }
@@ -271,7 +278,12 @@ struct Voice {
             result += Float(Int(drumVelocity) * Int(drumKey.velocityCutoff)) * (4800 / (127 * 16))
         }
         if ch.cc[67] >= 64 { result -= 1200 }
-        if vl && ch.vl.depth != 64 { result -= max(0, ch.vl.filterCents) }
+        if vl {
+            if ch.vl.depth != 64 { result -= max(0, ch.vl.filterCents) }
+            if ch.vlControls.keyScaling.settings[3] != 64 {
+                result -= ch.vlControls.keyScaling.cutoff(key)
+            }
+        }
         return result
     }
 
