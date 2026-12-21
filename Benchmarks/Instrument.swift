@@ -88,7 +88,25 @@ private struct Ensemble {
     }
 }
 
+// Gate Reverb parameters are the GS values for type, pre-delay and gate
+// time. Keep a matching bypass and the default program from --gs.
+private enum Gate: String, CaseIterable {
+    case bypass, normal, reverse, sweep1, sweep2, long
+
+    var settings: (shape: UInt8, delay: UInt8, width: UInt8)? {
+        switch self {
+        case .bypass: return nil
+        case .normal: return (0, 5, 12)
+        case .reverse: return (1, 29, 2)
+        case .sweep1: return (2, 0, 0)
+        case .sweep2: return (3, 25, 3)
+        case .long: return (0, 127, 99)
+        }
+    }
+}
+
 private enum Mode: String {
+    case gate = "--gate"
     case parts = "--parts"
     case breath = "--breath"
     case standard = "", xg = "--xg", motion = "--motion", gs = "--gs", mixer = "--mixer"
@@ -143,6 +161,13 @@ private enum Mode: String {
                                 room: 0, chorus: 64, motion: type)
                 }
             }
+        case .gate:
+            return [1, 8].flatMap { count in
+                Gate.allCases.map { gate in
+                    Performance("gate-\(gate.rawValue)-\(count)", count, controls: .breath,
+                                insertion: gate == .bypass ? 0 : 0x0156, gate: gate)
+                }
+            }
         case .gs:
             let groups = [0...0, 0x100...0x103, 0x110...0x111, 0x120...0x126, 0x130...0x131,
                           0x140...0x144, 0x150...0x157, 0x160...0x161, 0x170...0x173,
@@ -168,12 +193,14 @@ private struct Performance {
     let motion: UInt8?
     let mixer: Mixer?
     let insertion: Int?
+    let gate: Gate?
     let breath: Breath?
     let ensemble: Ensemble?
 
     init(_ name: String, _ keys: Int, controls: Controls = .none, room: UInt8? = nil,
          chorus: UInt8? = nil, chain: Bool = false, motion: UInt8? = nil,
-         mixer: Mixer? = nil, insertion: Int? = nil, breath: Breath? = nil, ensemble: Ensemble? = nil) {
+         mixer: Mixer? = nil, insertion: Int? = nil, gate: Gate? = nil,
+         breath: Breath? = nil, ensemble: Ensemble? = nil) {
         self.name = name
         self.keys = keys
         self.controls = controls
@@ -183,6 +210,7 @@ private struct Performance {
         self.motion = motion
         self.mixer = mixer
         self.insertion = insertion
+        self.gate = gate
         self.breath = breath
         self.ensemble = ensemble
     }
@@ -231,6 +259,11 @@ private struct Performance {
             dt1([0x40, 1, 0x59, 80])
             dt1([0x40, 0x41, 0x22, 1])
             dt1([0x40, 3, 0, UInt8(program >> 8), UInt8(program & 127)])
+            if let g = gate?.settings {
+                dt1([0x40, 3, 3, g.shape])
+                dt1([0x40, 3, 4, g.delay])
+                dt1([0x40, 3, 5, g.width])
+            }
             dt1([0x40, 3, 0x1b, 2])
             dt1([0x40, 3, 0x1c, 80])
         }
@@ -483,7 +516,7 @@ private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timelin
             if mode == .standard || mode == .parts {
                 result = neiro_live_create_ex(synth, &piano, flags, nil)
             } else {
-                let profile = mode == .gs || mode == .mixer ? NEIRO_SC88_PRO : NEIRO_XG
+                let profile = mode == .gs || mode == .gate || mode == .mixer ? NEIRO_SC88_PRO : NEIRO_XG
                 check(neiro_synth_configure(synth, profile.rawValue, 0, nil, 0) != 0, "Profile unavailable")
                 result = neiro_live_create_ex(synth, nil, flags, nil)
             }

@@ -221,6 +221,52 @@ struct GSInsertion {
         }
     }
 
+    // Eight frames share the offsets and gains. Each lane still sums the
+    // taps in source order. The sparse response has no feedback, so the
+    // entire group can enter the history before reading a zero-delay tap.
+    @inline(__always)
+    private func reflections8() -> SIMD16<Float> {
+        let size = history.count
+        let samples = history.baseAddress!
+        var result = SIMD16<Float>.zero
+        for k in taps.indices {
+            let tap = taps[k]
+            let start = position - tap.frames
+            let index = start < 0 ? start + size : start
+            var eight: SIMD16<Float>
+            if index <= size - 8 {
+                eight = UnsafeRawPointer(samples + index).loadUnaligned(as: SIMD16<Float>.self)
+            } else {
+                // A window that crosses the ring boundary has two spans.
+                eight = .zero
+                var p = index
+                for i in 0..<8 {
+                    eight[i * 2] = samples[p].x
+                    eight[i * 2 + 1] = samples[p].y
+                    p += 1
+                    if p == size { p = 0 }
+                }
+            }
+            let gain = SIMD4<Float>(lowHalf: tap.gain, highHalf: tap.gain)
+            let pair = SIMD8<Float>(lowHalf: gain, highHalf: gain)
+            result += eight * SIMD16(lowHalf: pair, highHalf: pair)
+        }
+        return result
+    }
+
+    @inline(__always)
+    private mutating func returnGate(_ mix: Mix, _ i: Int, _ left: UnsafeMutablePointer<Float>,
+                                     _ right: UnsafeMutablePointer<Float>, _ reflections: SIMD2<Float>) {
+        let signal = SIMD2(mix.insertL[i], mix.insertR[i])
+        let filtered = high.process(low.process(signal * dry + reflections * wet)) * level
+        left[i] += filtered.x
+        right[i] += filtered.y
+        let send = sends * ((filtered.x + filtered.y) * 0.70710677)
+        mix.room[i] += send.x
+        mix.chorus[i] += send.y
+        mix.delay[i] += send.z
+    }
+
     mutating func process(_ mix: Mix, _ frames: Int, equalize: Bool, bands: SIMD4<UInt8>) {
         let useEQ = equalize && settings.parameters[0x1f] == 1
         if settings.program != GSInsertionSettings.gate {
@@ -229,10 +275,32 @@ struct GSInsertion {
         }
         let left = useEQ ? mix.eqL : mix.left, right = useEQ ? mix.eqR : mix.right
         let size = history.count
-        for i in 0..<frames {
+        let last = taps[taps.count - 1].frames
+        var i = 0
+        while i < frames {
+            // Leave partial groups, onset, tail retirement and the write
+            // wrap to the single-frame path. Never read beyond this call.
+            if frames - i >= 8, tail > 8, filled >= last, position <= size - 8, last <= size - 8 {
+                for j in 0..<8 {
+                    let pair = SIMD2(mix.insertL[i + j], mix.insertR[i + j])
+                    if pair != .zero { tail = lifetime }
+                    history[position + j] = .init(repeating: (pair.x + pair.y) * 0.5)
+                    tail -= 1
+                }
+                let reflected = reflections8()
+                for j in 0..<8 {
+                    let tap = SIMD2(reflected[j * 2], reflected[j * 2 + 1])
+                    returnGate(mix, i + j, left, right, tap)
+                }
+                filled = min(filled + 8, size - 1)
+                position += 8
+                if position == size { position = 0 }
+                i += 8
+                continue
+            }
             let signal = SIMD2(mix.insertL[i], mix.insertR[i])
             if signal != .zero { tail = lifetime }
-            if tail == 0 { continue }
+            if tail == 0 { i += 1; continue }
             // Preserve the dry stereo image. Both channels excite the room.
             history[position] = .init(repeating: (signal.x + signal.y) * 0.5)
             var reflections = SIMD2<Float>.zero
@@ -242,13 +310,8 @@ struct GSInsertion {
                 let read = position - tap.frames
                 reflections += history[read < 0 ? read + size : read] * tap.gain
             }
-            let filtered = high.process(low.process(signal * dry + reflections * wet)) * level
-            left[i] += filtered.x
-            right[i] += filtered.y
-            let send = sends * ((filtered.x + filtered.y) * 0.70710677)
-            mix.room[i] += send.x
-            mix.chorus[i] += send.y
-            mix.delay[i] += send.z
+            returnGate(mix, i, left, right, reflections)
+            i += 1
             if filled < size - 1 { filled += 1 }
             position += 1
             if position == size { position = 0 }
