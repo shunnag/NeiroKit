@@ -3,11 +3,54 @@ import simd
 
 #if arch(arm64)
 extension Voice {
+    // A pair always has two independent filters and volume envelopes. The
+    // resamplers may also be able to read the same table row, or even the
+    // same PCM. The test is exact and applies only to this constant-step span.
+    private struct PairInput {
+        enum Layout { case separate, aligned, identical }
+
+        let a, b: Resampler
+        let pcmA, pcmB: UnsafePointer<Float>
+        let originA, originB: Int
+
+        @inline(__always)
+        func layout(_ x: borrowing Voice, _ y: borrowing Voice) -> Layout {
+            guard x.stride == y.stride, x.position == y.position,
+                  originA == originB, a.sharesBand(with: b) else { return .separate }
+            return pcmA == pcmB ? .identical : .aligned
+        }
+
+        @inline(__always)
+        func sample(_ index: SIMD2<Int>, _ layout: Layout) -> SIMD2<Double> {
+            let left = simd_reduce_add(a.interiorProducts(pcmA, index.x, originA))
+            let right: Float
+            switch layout {
+            case .separate:
+                right = simd_reduce_add(b.interiorProducts(pcmB, index.y, originB))
+            case .aligned:
+                right = simd_reduce_add(a.interiorProducts(pcmB, index.x, originA))
+            case .identical:
+                right = left
+            }
+            return SIMD2<Double>(SIMD2(left, right))
+        }
+    }
+
+    // Keep the two Float lanes together through both multiplies. A negative
+    // zero addend preserves the sign of a zero product.
+    @inline(__always)
+    private static func scaled(_ samples: SIMD2<Double>, _ gain: SIMD2<Float>,
+                               _ level: SIMD2<Float>) -> SIMD2<Float> {
+        let zero = SIMD2<Float>(repeating: -0.0)
+        return simd.fma(simd.fma(SIMD2<Float>(samples), gain, zero), level, zero)
+    }
+
     // Keep the same one-sample rounding margin as Resampler.span.
     // Each lane must stay in one contiguous window for the whole block.
     @inline(__always)
     private func interior(_ layer: Layer, _ frames: Int, moving: Bool = false) -> Bool {
         if (!moving && !steady) || dirtied || filter.bypass || roll.active || fadeLength != fadeFrame { return false }
+        if modGain != 1 { return false }
         if volume.stage == .delay || volume.stage == .done ||
             (volume.stage != .sustain && volume.remaining < frames) { return false }
         if modulation.stage != .sustain && modulation.stage != .done && modulation.remaining < frames { return false }
@@ -26,7 +69,14 @@ extension Voice {
         volume.level = amplitude
         if volume.remaining != 0 { volume.remaining -= frames }
         if let modulationLevel {
-            modulation.commitModulation(frames, modulationLevel)
+            if modulation.remaining != 0 {
+                modulation.commitModulation(frames, modulationLevel)
+            } else {
+                // interior accepted only a sustained or finished envelope.
+                // A full control period includes its first settled tick.
+                envelopeHeld = true
+                steady = true
+            }
         } else {
             modulation.move(frames)
         }
@@ -39,11 +89,24 @@ extension Voice {
 
     // Input is either a prepared bank or the two mapped SF2 windows
     // decoded below. Preserve sample and filter evaluation order.
-    @inline(__always)
+    @inline(never)
     private static func processPair(_ a: inout Voice, _ b: inout Voice,
                                     _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
                                     _ frames: Int, _ pcmA: UnsafePointer<Float>, _ pcmB: UnsafePointer<Float>,
                                     _ originA: Int, _ originB: Int) {
+        let source = PairInput(a: a.resampler, b: b.resampler, pcmA: pcmA, pcmB: pcmB,
+                               originA: originA, originB: originB)
+        switch source.layout(a, b) {
+        case .separate: renderPair(&a, &b, outA, outB, frames, source, .separate)
+        case .aligned: renderPair(&a, &b, outA, outB, frames, source, .aligned)
+        case .identical: renderPair(&a, &b, outA, outB, frames, source, .identical)
+        }
+    }
+
+    @inline(__always)
+    private static func renderPair(_ a: inout Voice, _ b: inout Voice,
+                                   _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                   _ frames: Int, _ source: PairInput, _ layout: PairInput.Layout) {
         var x1 = SIMD2(a.filter.x1, b.filter.x1), x2 = SIMD2(a.filter.x2, b.filter.x2)
         var y1 = SIMD2(a.filter.y1, b.filter.y1), y2 = SIMD2(a.filter.y2, b.filter.y2)
         let a1 = SIMD2(a.filter.a1, b.filter.a1), a2 = SIMD2(a.filter.a2, b.filter.a2)
@@ -51,23 +114,19 @@ extension Voice {
         var amp = SIMD2(a.volume.level, b.volume.level)
         let delta = SIMD2(a.volume.delta, b.volume.delta)
         let multiplier = SIMD2(a.volume.multiplier, b.volume.multiplier)
-        let gain = SIMD2(a.gain, b.gain), modGain = SIMD2(a.modGain, b.modGain)
+        let gain = SIMD2(a.gain, b.gain)
         var p = SIMD2(a.position, b.position)
         let step = SIMD2(a.stride, b.stride)
-        let r1 = a.resampler, r2 = b.resampler
         for i in 0..<frames {
-            let ids = simd_long(p * 1024)
-            let u = simd_reduce_add(r1.interiorProducts(pcmA, ids.x, originA))
-            let v = simd_reduce_add(r2.interiorProducts(pcmB, ids.y, originB))
+            let samples = source.sample(simd_long(p * 1024), layout)
             p += step
-            let samples = SIMD2<Double>(SIMD2(u, v))
             let input = samples.addingProduct(.init(repeating: 2), x1) + x2
             let next = (-(a1 * y1)).addingProduct(b0, input).addingProduct(-a2, y2)
             x2 = x1
             x1 = samples
             y2 = y1
             y1 = next
-            let y = SIMD2<Float>(next) * gain * amp * modGain
+            let y = scaled(next, gain, amp)
             amp = delta.addingProduct(amp, multiplier)
             outA[i] = y.x
             outB[i] = y.y
@@ -130,21 +189,32 @@ extension Voice {
     @inline(__always)
     private static func movingReady(_ a: borrowing Voice, _ b: borrowing Voice, _ frames: Int) -> Bool {
         guard !a.steady, !b.steady, a.filterEnvelopeOnly, b.filterEnvelopeOnly,
-              (a.age ^ b.age) & 15 == 0, a.modulation.remaining >= frames,
-              b.modulation.remaining >= frames else { return false }
+              (a.age ^ b.age) & 15 == 0, frames >= 16 else { return false }
         return true
     }
 
-    @inline(__always)
+    @inline(never)
     private static func processMoving(_ a: inout Voice, _ b: inout Voice, _ outA: UnsafeMutablePointer<Float>,
                                       _ outB: UnsafeMutablePointer<Float>, _ frames: Int, _ rate: Double,
                                       _ pcmA: UnsafePointer<Float>, _ pcmB: UnsafePointer<Float>,
                                       _ originA: Int, _ originB: Int) -> Bool {
+        let source = PairInput(a: a.resampler, b: b.resampler, pcmA: pcmA, pcmB: pcmB,
+                               originA: originA, originB: originB)
+        switch source.layout(a, b) {
+        case .separate: return renderMoving(&a, &b, outA, outB, frames, rate, source, .separate)
+        case .aligned: return renderMoving(&a, &b, outA, outB, frames, rate, source, .aligned)
+        case .identical: return renderMoving(&a, &b, outA, outB, frames, rate, source, .identical)
+        }
+    }
+
+    @inline(__always)
+    private static func renderMoving(_ a: inout Voice, _ b: inout Voice,
+                                     _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                     _ frames: Int, _ rate: Double, _ source: PairInput, _ layout: PairInput.Layout) -> Bool {
         var x1 = SIMD2(a.filter.x1, b.filter.x1), x2 = SIMD2(a.filter.x2, b.filter.x2)
         var y1 = SIMD2(a.filter.y1, b.filter.y1), y2 = SIMD2(a.filter.y2, b.filter.y2)
         var f1 = a.filter, f2 = b.filter
         var c1 = a.controlCutoff, c2 = b.controlCutoff
-        let r1 = a.resampler, r2 = b.resampler
         let gain = SIMD2(a.gain, b.gain), step = SIMD2(a.stride, b.stride)
         var p = SIMD2(a.position, b.position)
         var amp = SIMD4(a.volume.level, b.volume.level, a.modulation.level, b.modulation.level)
@@ -163,24 +233,24 @@ extension Voice {
                 c1 = a.cutoff.plusProduct(a.filterEnv, a.modulationValue(m1))
                 c2 = b.cutoff.plusProduct(b.filterEnv, b.modulationValue(m2))
                 f1.configure(rate, c1, a.q)
-                f2.configure(rate, c2, b.q)
+                // Only coefficients are shared. finishPair commits each
+                // lane's own input and filter history.
+                if c1 == c2 && a.q == b.q { f2 = f1 }
+                else { f2.configure(rate, c2, b.q) }
                 if f1.bypass || f2.bypass { return false }
             }
             let a1 = SIMD2(f1.a1, f2.a1), a2 = SIMD2(f1.a2, f2.a2), b0 = SIMD2(f1.b0, f2.b0)
             let end = min(frames, i + (16 - phase))
             while i < end {
-                let ids = simd_long(p * 1024)
-                let u = simd_reduce_add(r1.interiorProducts(pcmA, ids.x, originA))
-                let v = simd_reduce_add(r2.interiorProducts(pcmB, ids.y, originB))
+                let samples = source.sample(simd_long(p * 1024), layout)
                 p += step
-                let samples = SIMD2<Double>(SIMD2(u, v))
                 let input = samples.addingProduct(.init(repeating: 2), x1) + x2
                 let next = (-(a1 * y1)).addingProduct(b0, input).addingProduct(-a2, y2)
                 x2 = x1
                 x1 = samples
                 y2 = y1
                 y1 = next
-                let y = SIMD2<Float>(next) * gain * amp.lowHalf
+                let y = scaled(next, gain, amp.lowHalf)
                 amp = delta.addingProduct(amp, multiplier)
                 outA[i] = y.x
                 outB[i] = y.y

@@ -296,6 +296,7 @@ enum VoiceChecks {
         CombinedLFOChecks.run(bank, tone, storage)
         #if arch(arm64)
         MovingPairChecks.run(bank, tone, storage)
+        SettledPairChecks.run(bank, tone, storage)
         #endif
         // Rate edits on a held key must preserve the oscillator phase.
         var oscillator = LFO()

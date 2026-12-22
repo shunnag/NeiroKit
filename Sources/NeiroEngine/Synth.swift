@@ -243,7 +243,7 @@ struct Synth: BitwiseCopyable {
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch)
                             : Voice.pair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count)
-                    } else if count >= 24 && v.pointee.filterEnvelopeOnly {
+                    } else if count >= 16 && v.pointee.filterEnvelopeOnly {
                         ready = mapped
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch, movingAt: rate)

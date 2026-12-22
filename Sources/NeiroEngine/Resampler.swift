@@ -100,6 +100,9 @@ struct Resampler {
     }
 
     @inline(__always)
+    func sharesBand(with other: Resampler) -> Bool { band == other.band }
+
+    @inline(__always)
     private func products(_ samples: UnsafePointer<Float>, _ kernel: UnsafePointer<Float>) -> SIMD4<Float> {
         var sum = SIMD4<Float>.zero
         var k = 0

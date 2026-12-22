@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 34
+#define NEIRO_VERSION_MINOR 35
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
