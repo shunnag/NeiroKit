@@ -134,6 +134,9 @@ func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) t
 func live(_ font: SoundFont) throws -> AVAudioSourceNode {
     let instrument = try LiveInstrument(soundFont: font, preset: .init(bank: 0, program: 0), sampleRate: 48_000)
     instrument.send(0x90, 69, 100)
+    let chord: [UInt8] = [0xc0, 1, 0x90, 60, 100, 0x90, 64, 100]
+    precondition(instrument.sendChannelMessages(chord, port: .b))
+    precondition(chord.withUnsafeBufferPointer { instrument.sendChannelMessages($0) })
     return instrument.makeSourceNode()
 }
 SWIFT
@@ -150,6 +153,8 @@ int main(void) {
     if (neiro_bank_decoded_bytes(NULL)) return 1;
     if (neiro_live_create(NULL, NULL, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_live_send(NULL, 0, 0x90, 69, 100, 0)) return 1;
+    const uint8_t chord[] = {0x90, 60, 100, 0x90, 64, 100};
+    if (neiro_live_send_channels(NULL, 0, chord, sizeof(chord), 0)) return 1;
     neiro_live_render_planar(NULL, NULL, NULL, 0, 0);
     if (neiro_synth_create_ex(NULL, 48000, 64, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_synth_configure_ex(NULL, NEIRO_XG, 0, NULL, 0, &info)) return 1;

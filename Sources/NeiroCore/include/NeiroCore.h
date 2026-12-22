@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 32
+#define NEIRO_VERSION_MINOR 33
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -307,6 +307,14 @@ void neiro_live_free(NeiroLive *live);
  * On overflow pending notes are silenced to avoid a lost Note Off. */
 int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,
                     uint8_t data2, uint64_t host_time) NEIRO_REALTIME;
+/* One indivisible batch of 1..1024 MIDI 1.0 channel voice messages
+ * on a single port at one host time. Include every status byte, 80..EF.
+ * Cn and Dn use one data byte. Other messages use two. No running status
+ * or system bytes. count is a byte count. The bytes are copied before
+ * return. Returns 1 on success, 0 on invalid input (no effect) or queue
+ * overflow (drops the entire batch and triggers one panic). */
+int neiro_live_send_channels(NeiroLive *live, unsigned port, const uint8_t *bytes,
+                             size_t count, uint64_t host_time) NEIRO_REALTIME;
 /* One complete F0 ... F7 message (1..2048 seven-bit payload bytes).
  * Copied synchronously. Uses one queue entry per six payload bytes, all
  * or none. Returns 0 for a fixed preset, invalid framing or overflow. */

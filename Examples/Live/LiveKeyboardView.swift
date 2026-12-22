@@ -117,10 +117,10 @@ public struct LiveKeyboardView: View {
             HStack {
                 HStack(spacing: 7) {
                     Button { base -= 12 } label: { Image(systemName: "minus").frame(width: 16, height: 16) }
-                        .disabled(base <= 12).accessibilityLabel("1 オクターブ下げる")
+                        .disabled(base <= ScreenSamples.bases.lowerBound).accessibilityLabel("1 オクターブ下げる")
                     Text("C\(base / 12 - 1)").font(.callout.monospacedDigit())
                     Button { base += 12 } label: { Image(systemName: "plus").frame(width: 16, height: 16) }
-                        .disabled(base >= 96).accessibilityLabel("1 オクターブ上げる")
+                        .disabled(base >= ScreenSamples.bases.upperBound).accessibilityLabel("1 オクターブ上げる")
                 }
                 Spacer()
                 if let live = session.live {
@@ -142,7 +142,7 @@ public struct LiveKeyboardView: View {
             }
             ZStack {
                 if let live = session.live {
-                    Keys(live: live, base: base).id(revision)
+                    Keys(live: live, samples: session.samples, base: $base).id(revision)
                 } else {
                     RoundedRectangle(cornerRadius: 6).fill(.secondary.opacity(0.1))
                         .overlay(Text(session.loading ? "音色を準備中…" : "停止中").foregroundStyle(.secondary))

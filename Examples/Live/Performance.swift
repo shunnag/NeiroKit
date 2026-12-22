@@ -5,6 +5,48 @@ import Foundation
 import NeiroKit
 import SwiftUI
 
+// On-screen notes always use the same velocity. Check their SF2 layers
+// once when preparing a patch, outside the MIDI and audio callbacks.
+struct ScreenSamples: Sendable {
+    static let velocity: UInt8 = 106
+    static let bases = 12...96
+    private let notes: IndexSet
+
+    init(_ notes: IndexSet = []) { self.notes = notes }
+
+    init(font: SoundFont, preset: SoundFontAddress) {
+        var available = IndexSet()
+        for key in 0...127 where font.hasRegion(at: preset, key: UInt8(key), velocity: Self.velocity) {
+            available.insert(key)
+        }
+        notes = available
+    }
+
+    func contains(_ note: Int) -> Bool { notes.contains(note) }
+
+    func count(base: Int, width: Int) -> Int {
+        notes.count(in: base..<(base + width))
+    }
+
+    // Prefer more mapped keys, then the nearest octave. Leave the choice
+    // to the player. MIDI input and the original SF2 map never change.
+    func suggestion(from base: Int, width: Int) -> Int? {
+        guard count(base: base, width: width) == 0 else { return nil }
+        var best: Int?, most = 0, distance = Int.max
+        for candidate in stride(from: Self.bases.lowerBound, through: Self.bases.upperBound, by: 12) {
+            let hits = count(base: candidate, width: width)
+            guard hits > 0 else { continue }
+            let shift = abs(candidate - base)
+            if hits > most || (hits == most && shift < distance) {
+                best = candidate
+                most = hits
+                distance = shift
+            }
+        }
+        return best
+    }
+}
+
 // Keep the process's Core MIDI client alive when the last keyboard closes.
 // Releasing the last client can stop the server and prevent reopening.
 @MainActor
@@ -45,6 +87,7 @@ final class Performance: ObservableObject {
     @Published private(set) var inputs: [Input] = []
     @Published private(set) var inputID = MIDIEndpointRef()
     @Published private(set) var live: LiveInstrument?
+    private(set) var samples = ScreenSamples()
     @Published private(set) var loading = false
     @Published private(set) var message: String?
     @Published var volume: Float = 0.5 {
@@ -129,8 +172,9 @@ final class Performance: ObservableObject {
         task = Task {
             do {
                 let address = SoundFontAddress(bank: preset.bank, program: preset.program)
-                let prepared = try await Task.detached(priority: .userInitiated) {
-                    try font.preparing([address])
+                let (prepared, samples) = try await Task.detached(priority: .userInitiated) {
+                    let bank = try font.preparing([address])
+                    return (bank, ScreenSamples(font: bank, preset: address))
                 }.value
                 try Task.checkCancellation()
                 try buffer.request(frames)
@@ -166,6 +210,7 @@ final class Performance: ObservableObject {
                 guard graph.isRunning else {
                     throw NeiroError.output("音声出力が変わりました。演奏を再開してください。")
                 }
+                self.samples = samples
                 live = instrument
                 loading = false
                 try connect(instrument)

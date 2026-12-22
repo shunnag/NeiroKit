@@ -73,6 +73,24 @@ public final class LiveInstrument: @unchecked Sendable {
         neiro_live_send(handle, UInt32(port.rawValue), status, data1, data2, hostTime) != 0
     }
 
+    /// Queue one or more complete MIDI 1.0 channel voice messages at the
+    /// same host time. Include each status byte, even for repeated notes.
+    /// The input is borrowed for this call. The renderer cannot see a
+    /// partial batch. Valid batches contain 1...1,024 messages on one port.
+    /// Malformed input changes nothing. If a valid batch will not fit,
+    /// it is rejected and triggers the same panic as a single lost message.
+    @discardableResult
+    public func sendChannelMessages(_ bytes: UnsafeBufferPointer<UInt8>, port: MIDIPort = .a,
+                                    at hostTime: UInt64 = 0) -> Bool {
+        neiro_live_send_channels(handle, UInt32(port.rawValue), bytes.baseAddress, bytes.count, hostTime) != 0
+    }
+
+    /// Array convenience for app controls outside realtime callbacks.
+    @discardableResult
+    public func sendChannelMessages(_ bytes: [UInt8], port: MIDIPort = .a, at hostTime: UInt64 = 0) -> Bool {
+        bytes.withUnsafeBufferPointer { sendChannelMessages($0, port: port, at: hostTime) }
+    }
+
     /// Submit one F0 ... F7 message, including its framing. Payloads of
     /// 1...2048 seven-bit bytes are copied before this call returns.
     /// Fixed-preset instruments reject SysEx. True indicates admission,

@@ -473,3 +473,61 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
         #expect(live.overruns == 0)
     }
 }
+
+@Test func liveBatchesRespectPortOrderAndTheFirstFrameAcrossRingWrap() throws {
+    let ready = try Fixture.bank().preparing([piano, high])
+    for port: MIDIPort in [.a, .b] {
+        let live = try LiveInstrument(prepared: ready, sampleRate: 48_000)
+        let separate = try LiveInstrument(prepared: ready, sampleRate: 48_000)
+        for _ in 0..<1021 { try #require(live.send(0xd5, 0)) }
+        #expect(block(live, frames: 1) == block(separate, frames: 1))
+        let events: [[UInt8]] = [
+            [0xc0, 1], [0xb0, 7, 93], [0xd0, 12], [0x90, 60, 113], [0x90, 64, 77],
+            [0x90, 67, 97], [0x80, 60, 0], [0xa0, 67, 80], [0xe0, 0, 65]
+        ]
+        // A later timestamp enters first, switching the scheduler to a heap.
+        for synth in [live, separate] {
+            try #require(synth.send(0xb0, 120, 0, port: port, at: time(192)))
+        }
+        var bytes = events.flatMap { $0 }
+        let ok = bytes.withUnsafeMutableBufferPointer { buffer in
+            let accepted = live.sendChannelMessages(UnsafeBufferPointer(buffer), port: port, at: time(64))
+            buffer.update(repeating: 0xff) // Reuse the exact storage before rendering.
+            return accepted
+        }
+        try #require(ok)
+        for e in events {
+            try #require(separate.send(e[0], e[1], e.count == 2 ? 0 : e[2], port: port, at: time(64)))
+        }
+        for (offset, n) in [(0,64), (64,1), (65,127), (192,32)] {
+            let out = block(live, frames: n, start: time(offset))
+            #expect(out == block(separate, frames: n, start: time(offset)))
+            if offset == 65 { #expect(peak(out) > 0) }
+            if offset == 0 || offset == 192 { #expect(peak(out) == 0) }
+        }
+        #expect(live.overruns == 0)
+    }
+}
+
+@Test func liveBatchesRejectAllBytesOnErrorAndRecoverAfterOverflow() throws {
+    let file = try Fixture.bank()
+    let live = try LiveInstrument(soundFont: file, preset: piano, sampleRate: 48_000)
+    try #require(live.send(0x90, 69, 120))
+    let bad: [[UInt8]] = [
+        [], [0x90], [0xc0, 0x80], [0x90, 60], [0x90, 69, 0x80], [0xd0, 1, 0],
+        [0x90, 60, 120, 64, 120], [0xb0, 120, 0, 0xfe], [0xf0, 1, 0xf7], [0xf8]
+    ]
+    for bytes in bad { #expect(!live.sendChannelMessages(bytes)) }
+    let full = Array<[UInt8]>(repeating: [0xd0, 0], count: 1024).flatMap { $0 }
+    #expect(!live.sendChannelMessages(full + [0xc0, 0]))
+    #expect(live.overruns == 0)
+    #expect(peak(block(live)) > 0) // The invalid batch did not silence the note.
+    try #require(live.sendChannelMessages(full))
+    #expect(!live.sendChannelMessages([0x80, 69, 0, 0x90, 70, 120]))
+    #expect(live.overruns == 1)
+    #expect(peak(block(live)) == 0)
+    let wide = Array<[UInt8]>(repeating: [0xb0, 11, 116], count: 1023).flatMap { $0 }
+    #expect(live.sendChannelMessages(wide + [0x90, 70, 100]))
+    #expect(peak(block(live)) > 0)
+    #expect(live.overruns == 1)
+}

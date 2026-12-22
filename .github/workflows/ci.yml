@@ -32,10 +32,12 @@ jobs:
       - run: swift run --package-path Benchmarks/Response -c release response --self-test
       - run: swift run --package-path Benchmarks/UMP -c release ump --self-test
       - run: swift run --package-path Benchmarks/UMP -c release --skip-build ump --boundary 500
+      - run: swift run --package-path Benchmarks/UMP -c release --skip-build ump --channel-boundary 500
       - run: Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
       - run: Scripts/benchmark.sh --loop-edges --compare > "$RUNNER_TEMP/loop-edges.csv"
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
+      - run: Scripts/benchmark-batches.sh --trials 128
       - name: Round-trip settings between two independent clients
         run: Scripts/test-snapshots.sh .build/NeiroKit.xcframework .build/NeiroKit.xcframework
 

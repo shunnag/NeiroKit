@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import NeiroKit
 import Testing
 #if !NEIRO_LIVE_EXAMPLE
 @testable import NeiroLiveExample
@@ -77,3 +78,55 @@ func keyboardReopensTheSameCoreMIDIClient() throws {
     }
 }
 #endif
+
+@Test func keyboardOffersAnOctaveOnlyIfNoVisibleKeyHasASample() {
+    let low = ScreenSamples(IndexSet(integersIn: 0...57))
+    #expect(low.count(base: 60, width: 25) == 0)
+    #expect(low.count(base: 36, width: 13) == 13)
+    #expect(low.suggestion(from: 60, width: 25) == 24)
+    #expect(low.suggestion(from: 60, width: 13) == 36)
+    #expect(low.suggestion(from: 36, width: 25) == nil)
+    #expect(low.contains(57))
+    #expect(!low.contains(58))
+    let holes = ScreenSamples(IndexSet([11, 13, 20, 51, 94, 96, 121, 127]))
+    #expect(holes.suggestion(from: 60, width: 13) == 84)
+    #expect(holes.suggestion(from: 60, width: 25) == 72)
+    #expect(holes.suggestion(from: 24, width: 13) == 12)
+    #expect(ScreenSamples().suggestion(from: 60, width: 13) == nil)
+    #expect(ScreenSamples(IndexSet([3, 122])).suggestion(from: 60, width: 25) == nil)
+    #expect(ScreenSamples.velocity == 106)
+}
+
+@Test func keyboardChecksSampleAvailabilityAtItsOwnVelocity() throws {
+    let v = Int(ScreenSamples.velocity)
+    let zones = [
+        Fixture.Zone(generators: [(43, 36 | (57 << 8)), (44, 1 | (v << 8))] + Fixture.base + [(53, 0)]),
+        Fixture.Zone(generators: [(43, 60 | (84 << 8)), (44, v + 1 | (127 << 8))] + Fixture.base + [(53, 1)])
+    ]
+    let file = try Fixture.bank(Fixture.sf2(zones: zones))
+    let patch = SoundFontAddress(bank: 0, program: 0)
+    let prepared = try file.preparing([patch])
+    let samples = ScreenSamples(font: prepared, preset: patch)
+    #expect(samples.count(base: 36, width: 25) == 22)
+    #expect(samples.count(base: 60, width: 25) == 0)
+    #expect(samples.suggestion(from: 60, width: 25) == 36)
+    #expect(prepared.hasRegion(at: patch, key: 60, velocity: UInt8(v + 1)))
+    #expect(!samples.contains(60))
+}
+
+@Test func keyboardKeepsSharedNotesDuringSimultaneousMoves() {
+    var held = PressedKeys()
+    var changes = [Int]()
+    func send(_ pitch: UInt8, _ on: Bool) { changes.append((on ? 1 : -1) * Int(pitch)) }
+
+    held.set([(.typing(1), 60), (.typing(2), 64), (.mouse, 60)], send: send)
+    #expect(changes == [60,64])
+    changes.removeAll()
+    held.set([(.typing(1), 64), (.typing(2), 60), (.mouse, nil)], send: send)
+    #expect(changes.isEmpty)
+    held.set([(.typing(1), 67), (.typing(2), 72)], send: send)
+    #expect(changes == [-60,-64,67,72])
+    changes.removeAll()
+    held.release(send: send)
+    #expect(changes == [-67,-72])
+}

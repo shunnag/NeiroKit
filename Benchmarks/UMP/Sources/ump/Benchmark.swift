@@ -124,9 +124,11 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     static let usage = """
     Usage: ump [--bank PATH] [--trials N] [--rounds N]
            ump --boundary N
+           ump --channel-boundary N
            ump --self-test
     Use --boundary N to race one time-stamped packet against a render callback.
-    Split chords are reported in the CSV and cause a nonzero exit status.
+    Use --channel-boundary N to race separate MIDI 1.0 sends and a single batch.
+    A split in one packet or one batch fails the command. Separate sends may split.
     By default, run 3 rounds of 4096 trials per input path with a generated sine.
     Supply an SF2 with an audible attack in the first 64 frames of bank 0, program 0.
     Times are in microseconds. No MIDI ports or audio devices are opened.
@@ -143,7 +145,8 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     static func run(_ args: [String]) throws {
         var path: String?
         var trials = 4096, rounds = 3
-        let boundary = args.first == "--boundary"
+        let channels = args.first == "--channel-boundary"
+        let boundary = channels || args.first == "--boundary"
         if args == ["--help"] { print(usage); return }
         if boundary {
             guard args.count == 2, let n = Int(args[1]), (1...1_000_000).contains(n) else { invalid() }
@@ -177,7 +180,7 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
 
         let bank = try SoundFont(url: url).preparing([.init(bank: 0, program: 0)])
         if boundary {
-            let split = try PacketBoundary.run(bank, trials: trials)
+            let split = try PacketBoundary.run(bank, trials: trials, channels: channels)
             if split > 0 { throw Failure("Split chords: \(split)") }
             return
         }

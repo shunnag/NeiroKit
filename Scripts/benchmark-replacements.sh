@@ -11,7 +11,7 @@ The default is 96000 64 500 wall 64,256 1,8 held,tails,mixed.
 Rates are 48000 or 96000. Frames are 16, 32 or 64. Use 1..5000 trials.
 Comma-separated lists select voice limits (1..1024), added keys (1..48)
 and cases (held,tails,parts,split,xg,gs,mixed). Use bank 0 program 0.
---compare checks the workload and PCM hashes against the local tag 0.31.0.
+--compare checks the workload and PCM hashes against the local tag 0.32.0.
 USAGE
 }
 if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
@@ -26,7 +26,7 @@ trap 'rm -rf "$work"' EXIT
 target="$(uname -m)-apple-macos15.0"
 if (( compare )); then
     mkdir "$work/source"
-    git -C "$root" archive refs/tags/0.31.0 Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh |
+    git -C "$root" archive refs/tags/0.32.0 Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh |
         tar -xf - -C "$work/source"
 fi
 xcrun swiftc -O -swift-version 6 -whole-module-optimization -parse-as-library -target "$target" \
@@ -54,5 +54,5 @@ if (( compare )); then
     }
 fi
 echo "build,$(head -n 1 "$work/current.csv")"
-if (( compare )); then sed '1d;s/^/0.31.0,/' "$work/previous.csv"; fi
+if (( compare )); then sed '1d;s/^/0.32.0,/' "$work/previous.csv"; fi
 sed '1d;s/^/current,/' "$work/current.csv"

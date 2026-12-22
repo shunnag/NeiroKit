@@ -81,6 +81,13 @@ enum PacketInputChecks {
 
         // Simultaneous producers fill the entire ring, in an unspecified
         // order. Every group must occupy consecutive tickets in source order.
+        let sample: [UInt8] = [0xc0, 1]
+        precondition(neiro_live_send_channels(nil, 0, sample, sample.count, time) == 0)
+        precondition(neiro_live_send_channels(handle, 2, sample, sample.count, time) == 0)
+        precondition(neiro_live_send_channels(handle, 0, nil, 2, time) == 0)
+        precondition(neiro_live_send_channels(handle, 1, sample, 0, time) == 0)
+        precondition(neiro_live_send_channels(handle, 0, sample, Int.max, time) == 0)
+        precondition(neiro_live_overruns(handle) == 0)
         let input = Input(handle: handle)
         for round in 0..<32 {
             _ = read([one[0]], false, false, 0, -1, 0) // vary the wrap point
@@ -89,6 +96,16 @@ enum PacketInputChecks {
             DispatchQueue.concurrentPerform(iterations: senders) { id in
                 let midi2 = (round + id) % 2 == 0
                 let velocity = UInt32(64 + id)
+                // Mix raw batches and both Core MIDI protocols in one ring.
+                if (round + id) % 3 == 0 {
+                    var bytes: [UInt8] = []
+                    for i in 0..<width { bytes += [0x90, UInt8(i), UInt8(velocity)] }
+                    let ok = bytes.withUnsafeBufferPointer {
+                        neiro_live_send_channels(input.handle, midi2 ? 1 : 0, $0.baseAddress, $0.count, time)
+                    }
+                    precondition(ok == 1)
+                    return
+                }
                 var words = [UInt32]()
                 for i in 0..<width {
                     let pitch = UInt32(i) << 8
