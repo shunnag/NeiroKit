@@ -67,6 +67,7 @@ enum HostChecks {
             neiro_live_render_planar(live, first, first + 128, 128, 1)
         }
         MIDI2InputChecks.run(live)
+        PacketInputChecks.run(live)
         precondition(Storage.rejectNextAllocation)
         Storage.rejectNextAllocation = false
     }

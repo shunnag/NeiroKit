@@ -104,14 +104,23 @@ public final class MIDIRenderer {
     }
 
     /// Renders the whole song as 16-bit PCM WAV without allocating the song in memory.
-    /// Existing output files are never replaced. Leaves the playhead at the end.
+    /// A successful export occupies 44 + 4 × totalFrames bytes and leaves the
+    /// playhead at the end. Existing output files are never replaced.
     public func writeWave(to url: URL) throws {
         guard url.isFileURL, totalFrames <= (Int(UInt32.max) - 36) / 4 else {
             throw NeiroError.output("Expected a local destination and a WAV file below 4 GiB.")
         }
+        try Task.checkCancellation()
+        // Avoid rendering a second copy of the whole song. Checking the entry
+        // itself also catches a dangling link. The final move can still fail
+        // if another writer adds the destination during rendering.
+        let manager = FileManager.default
+        if (try? manager.attributesOfItem(atPath: url.path)) != nil {
+            throw CocoaError(.fileWriteFileExists, userInfo: [NSFilePathErrorKey: url.path])
+        }
         let destination = url.deletingLastPathComponent()
         let temp = destination.appendingPathComponent(".neiro-\(UUID().uuidString).tmp")
-        defer { try? FileManager.default.removeItem(at: temp) }
+        defer { try? manager.removeItem(at: temp) }
         var header = Data("RIFF".utf8)
         let size = UInt32(totalFrames * 4), rate = UInt32(synthesizer.sampleRate)
         header.littleEndian(size + 36)
@@ -127,6 +136,18 @@ public final class MIDIRenderer {
         header.littleEndian(size)
         try header.write(to: temp, options: .withoutOverwriting)
         let output = try FileHandle(forWritingTo: temp)
+        do {
+            try writeSamples(to: output)
+            try output.close()
+        } catch {
+            try? output.close()
+            throw error
+        }
+        try Task.checkCancellation()
+        try manager.moveItem(at: temp, to: url)
+    }
+
+    private func writeSamples(to output: FileHandle) throws {
         try output.seekToEnd()
         rewind()
         var samples = [Float](repeating: 0, count: 8192)
@@ -145,8 +166,6 @@ public final class MIDIRenderer {
             }
             try pcm.withUnsafeBytes { try output.write(contentsOf: $0.prefix(frames * 4)) }
         }
-        try output.close()
-        try FileManager.default.moveItem(at: temp, to: url)
     }
 }
 

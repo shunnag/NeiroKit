@@ -55,8 +55,8 @@ of the 64 GS insertions and a bypass reference.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
 --breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
 It sends the same VL pressure and noise edits to each build.
---compare requires identical PCM with the local Git tag 0.30.0, including effects.
---compare-timing checks the workload and available onset frames against 0.30.0
+--compare requires identical PCM with the local Git tag 0.31.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.31.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -178,7 +178,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.30.0
+    tag=0.31.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -191,6 +191,7 @@ if [[ $compare == yes ]]; then
     if [[ $swiftpm == yes ]]; then sources=(.); fi
     git archive --format=tar --output="$work/reference.tar" "$revision" "${sources[@]}"
     tar -xf "$work/reference.tar" -C "$work"
+    rm -f "$work/reference.tar"
 fi
 addKit=no
 if [[ -z $bank && $drums == no ]]; then
@@ -248,6 +249,9 @@ build_engine() {
         echo 'No SwiftPM engine objects found.' >&2
         exit 1
     fi
+    # Only the copied engine objects are needed by the drivers below.
+    # Release the temporary SwiftPM cache before building the next engine.
+    rm -rf "$output/build"
 }
 if [[ $compare == yes ]]; then
     build_engine "$work" "$work/baseline"

@@ -28,11 +28,16 @@ extension Event {
             send(status, 38, UInt8(trailing & 127))
         }
     }
-}
 
-extension Live {
-    func submitMIDI2(_ time: UInt64, _ stream: UInt8, _ word: UInt32, _ value: UInt32) -> Bool {
+    @inline(__always)
+    static func channelVoice(_ time: UInt64, _ stream: UInt8, _ word: UInt32, _ value: UInt32,
+                             midi2: Bool) -> Event? {
         let status = UInt8(truncatingIfNeeded: word >> 16)
+        if !midi2 {
+            let a = UInt8(truncatingIfNeeded: word >> 8), b = UInt8(truncatingIfNeeded: word)
+            guard (0x80...0xef).contains(status), a < 128, b < 128 else { return nil }
+            return Event(time: time, route: stream, status: status, a: a, b: b)
+        }
         let channel = status & 15
         let index = UInt8((word >> 8) & 127)
         let high = UInt8(value >> 25)
@@ -43,30 +48,28 @@ extension Live {
         switch status & 0xf0 {
         case 0x20, 0x30:
             let select: UInt8 = status < 0x30 ? 101 : 99
-            return submit(.sequence(time, stream, channel, select, index, UInt8(word & 127), high, low))
+            return .sequence(time, stream, channel, select, index, UInt8(word & 127), high, low)
         case 0x80, 0xa0:
-            return submit(message(status, index, high))
+            return message(status, index, high)
         case 0x90:
             // Velocity zero is a real Note On in MIDI 2.0.
-            return submit(message(status, index, max(1, high)))
+            return message(status, index, max(1, high))
         case 0xb0:
             // Bank select and data entry have dedicated packet formats.
             switch index {
             case 0, 6, 32, 38, 98...101: break
-            default: return submit(message(status, index, high))
+            default: return message(status, index, high)
             }
         case 0xc0:
             let program = UInt8((value >> 24) & 127)
-            if word & 1 == 0 { return submit(message(status, program)) }
-            return submit(.sequence(time, stream, channel, 0, UInt8((value >> 8) & 127), UInt8(value & 127), program))
+            if word & 1 == 0 { return message(status, program) }
+            return .sequence(time, stream, channel, 0, UInt8((value >> 8) & 127), UInt8(value & 127), program)
         case 0xd0:
-            return submit(message(status, high))
+            return message(status, high)
         case 0xe0:
-            return submit(message(status, low, high))
+            return message(status, low, high)
         default: break
         }
-        // Unsupported channel messages still interrupt SysEx7 on this route.
-        cancelFragment(time, stream)
-        return false
+        return nil
     }
 }

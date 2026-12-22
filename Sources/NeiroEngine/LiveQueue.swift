@@ -191,11 +191,21 @@ struct Live: ~Copyable {
 
     @inline(__always)
     func reserve(_ count: UInt64) -> UInt64? {
+        guard let first = tryReserve(count) else {
+            overflow()
+            return nil
+        }
+        return first
+    }
+
+    // Callers that can still retry one message at a time have not lost
+    // input yet. Only report an overrun when a message cannot be queued.
+    @inline(__always)
+    func tryReserve(_ count: UInt64) -> UInt64? {
         // Reserve before taking tickets. Even a multi-packet submission
         // cannot leave a hole. No producer waits or spins on another sender.
         if occupied.wrappingAdd(count, ordering: .acquiring).oldValue > UInt64(Self.capacity) - count {
             occupied.wrappingSubtract(count, ordering: .releasing)
-            overflow()
             return nil
         }
         return write.wrappingAdd(count, ordering: .acquiringAndReleasing).oldValue

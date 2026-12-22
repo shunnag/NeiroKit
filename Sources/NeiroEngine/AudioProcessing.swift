@@ -23,6 +23,9 @@ private func receivePacket(_ handle: OpaquePointer?, _ port: UInt32, _ group: In
     let widths = SIMD16<UInt8>(1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4)
     guard let handle, port < 2, (-1...15).contains(group) else { return 0 }
     let live = UnsafeMutablePointer<Live>(handle)
+    if let n = live.pointee.submitChannelPacket(words, Int(count), time, UInt8(port), group, midi2: midi2) {
+        return n
+    }
     var i = 0
     var accepted: UInt32 = 0
     while i < count {
@@ -39,13 +42,9 @@ private func receivePacket(_ handle: OpaquePointer?, _ port: UInt32, _ group: In
         }
         if selected {
             let status = UInt8(truncatingIfNeeded: word >> 16)
-            if type == 4 && midi2 {
-                let second = words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self)
-                if live.pointee.submitMIDI2(time, stream, word, second) { accepted &+= 1 }
-            } else if type == 2 && !midi2 {
-                let a = UInt8(truncatingIfNeeded: word >> 8), b = UInt8(truncatingIfNeeded: word)
-                if (0x80...0xef).contains(status), a < 128, b < 128 {
-                    let event = Event(time: time, route: stream, status: status, a: a, b: b)
+            if type == (midi2 ? 4 : 2) {
+                let value = midi2 ? words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self) : 0
+                if let event = Event.channelVoice(time, stream, word, value, midi2: midi2) {
                     if live.pointee.submit(event) { accepted &+= 1 }
                 } else {
                     live.pointee.cancelFragment(time, stream)
@@ -72,6 +71,52 @@ private func receivePacket(_ handle: OpaquePointer?, _ port: UInt32, _ group: In
         i += size
     }
     return accepted
+}
+
+private extension Live {
+    // One MIDIEventPacket has a single timestamp. Check it before claiming
+    // tickets. Mixed UMP types, unsupported messages and full queues must
+    // still follow the original parser, including its SysEx cancellation.
+    @inline(__always)
+    func submitChannelPacket(_ words: UnsafeRawPointer, _ count: Int, _ time: UInt64, _ port: UInt8,
+                             _ group: Int32, midi2: Bool) -> UInt32? {
+        let width = midi2 ? 2 : 1
+        guard count >= 2 * width, count <= Self.capacity * width, count % width == 0 else { return nil }
+        var i = 0, n = 0
+        while i < count {
+            let word = words.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+            guard word >> 28 == (midi2 ? 4 : 2) else { return nil }
+            let source = UInt8((word >> 24) & 15)
+            if group < 0 || Int32(source) == group {
+                let value = midi2 ? words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self) : 0
+                let stream = 2 + 2 * source + port
+                guard Event.channelVoice(time, stream, word, value, midi2: midi2) != nil else { return nil }
+                n += 1
+            }
+            i += width
+        }
+        if n == 0 { return 0 }
+        let epoch = generation.load(ordering: .acquiring)
+        // A failed bulk reservation must not count as an extra overrun.
+        guard let first = tryReserve(UInt64(n)) else { return nil }
+        // Publish the first ticket last, just like a complete SysEx. The
+        // audio thread can defer this packet but never start half a chord.
+        var index = n
+        while i > 0 {
+            i -= width
+            let word = words.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self)
+            let source = UInt8((word >> 24) & 15)
+            if group >= 0 && Int32(source) != group { continue }
+            let value = midi2 ? words.loadUnaligned(fromByteOffset: (i + 1) * 4, as: UInt32.self) : 0
+            // Validated above. The packet is borrowed for the entire call.
+            var event = Event.channelVoice(time, 2 + 2 * source + port, word, value, midi2: midi2)!
+            index -= 1
+            event.order = first &+ UInt64(index)
+            event.generation = epoch
+            publish(event)
+        }
+        return UInt32(n)
+    }
 }
 
 // One gain for the stereo pair. Instant attack and 80 ms recovery add no

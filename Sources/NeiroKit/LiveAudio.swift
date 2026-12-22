@@ -39,6 +39,10 @@ public extension LiveInstrument {
     /// packets. Transport clocks can renew a monitored port. A fragmented
     /// SysEx can account for several packets. The
     /// list is borrowed. A fixed-preset instrument ignores SysEx.
+    ///
+    /// Supported channel voice messages in a single channel-only packet
+    /// (up to 1,024 messages) reach the renderer together if they fit in
+    /// the input queue. Separate packets can reach different callbacks.
     @discardableResult
     func receive(_ events: UnsafePointer<MIDIEventList>, port: MIDIPort = .a, group: UInt8? = nil) -> Int {
         Int(neiro_midi_receive(handle, UInt32(port.rawValue), group.map(Int32.init) ?? -1, events))
@@ -50,6 +54,7 @@ public extension LiveInstrument {
     /// A banked Program Change or absolute RPN/NRPN counts as one input.
     /// Note attributes, per-note controllers and bend, relative controls and SysEx8
     /// are not translated. The list is borrowed only during this call.
+    /// The same channel-only packet rule as receive(_:port:group:) applies.
     @discardableResult
     func receiveTranslatingMIDI2(_ events: UnsafePointer<MIDIEventList>,
                                  port: MIDIPort = .a, group: UInt8? = nil) -> Int {

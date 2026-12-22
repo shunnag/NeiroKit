@@ -250,3 +250,88 @@ private func receive(_ live: LiveInstrument, _ packets: [(Int, [UInt32])],
         #expect(result == sound(ref, 1024, from: changes))
     }
 }
+
+@Test func simultaneousChannelPacketsKeepTheAcceptedPrefixOnOverflowAndRecover() throws {
+    for midi2 in [false, true] {
+        let proto: MIDIProtocolID = midi2 ? ._2_0 : ._1_0
+        let chords = (60..<68).flatMap { key -> [UInt32] in
+            if midi2 { return packet([MIDI2NoteOn(0, 0, UInt8(key), 0, 0, 0xffff)]) }
+            return [0x2090_007f | (UInt32(key) << 8)]
+        }
+        for free in 0...9 {
+            let live = try readyInstrument()
+            for _ in 0..<(1024 - free) { try #require(live.send(0xb0, 11, 127)) }
+            #expect(receive(live, [(63, chords)], proto: proto) == min(free, 8))
+            #expect(live.overruns == UInt64(max(0, 8 - free)))
+            let first = sound(live, 256)
+            #expect((peak(first) > 0) == (free >= 8))
+            live.panic()
+            #expect(receive(live, [(319, chords)], proto: proto) == 8)
+            #expect(peak(sound(live, 63, from: 256)) == 0)
+            #expect(peak(sound(live, 128, from: 319)) > 0)
+            #expect(live.overruns == UInt64(max(0, 8 - free)))
+        }
+    }
+}
+
+@Test func channelPacketsCrossTheRingAndRetainNoteOrderAtTheBlockEdge() throws {
+    for midi2 in [false, true] {
+        let live = try readyInstrument(), ref = try readyInstrument()
+        let proto: MIDIProtocolID = midi2 ? ._2_0 : ._1_0
+        // The future release is in the queue before the wrapped chord.
+        for _ in 0..<1020 { try #require(live.send(0xb2, 11, 127)) }
+        _ = sound(live, 1)
+        _ = sound(ref, 1)
+        for instrument in [live, ref] { #expect(instrument.send(0x80, 60, 63, port: .b, at: timestamp(320))) }
+        let single: [[UInt8]] = [
+            [0xc0, 1, 0], [0x90, 60, 120], [0x90, 67, 90], [0xb0, 11, 107],
+            [0x80, 67, 49], [0x90, 67, 87], [0x90, 70, midi2 ? 1 : 0], [0x90, 72, 100]
+        ]
+        var words = [UInt32]()
+        for (index, m) in single.enumerated() {
+            // An unselected group must not consume a ticket.
+            if index == 3 { words += midi2 ? [0x4e90_4500, 0xffff_0000] : [0x2e90_457f] }
+            if midi2 {
+                let header = 0x4f00_0000 | (UInt32(m[0]) << 16)
+                if m[0] == 0xc0 { words += [header, UInt32(m[1]) << 24] }
+                else { words += [header | (UInt32(m[1]) << 8), m[1] == 70 ? 0 : UInt32(m[2]) << 25] }
+            } else {
+                let header = 0x2f00_0000 | (UInt32(m[0]) << 16)
+                words.append(header | (UInt32(m[1]) << 8) | UInt32(m[2]))
+            }
+            #expect(ref.send(m[0], m[1], m[2], port: .b, at: timestamp(64)))
+        }
+        #expect(receive(live, [(64, words)], port: .b, group: 15, proto: proto) == single.count)
+        var offset = 1
+        var heard = false
+        for frames in [63, 1, 32, 128, 95, 1, 257] {
+            let samples = sound(live, frames, from: offset)
+            #expect(samples == sound(ref, frames, from: offset))
+            if offset == 1 { #expect(peak(samples) == 0) }
+            heard = heard || peak(samples) > 0
+            offset += frames
+        }
+        #expect(heard && live.overruns == 0)
+    }
+}
+
+@Test func invalidChannelMessageInAPacketStillInterruptsSysExOnItsOwnGroup() throws {
+    for midi2 in [false, true] {
+        for sameGroup in [false, true] {
+            let live = try readyInstrument()
+            let proto: MIDIProtocolID = midi2 ? ._2_0 : ._1_0
+            // Master Volume zero in two SysEx7 fragments on group 3.
+            let start: [UInt32] = [0x3314_7f7f, 0x0401_0000]
+            let end: [UInt32] = [0x3332_0000, 0x0000_0000]
+            let group: UInt32 = sameGroup ? 3 : 4
+            let invalid: [UInt32] = midi2 ? [0x4050_0000 | (group << 24), 0x4390_457f]
+                                          : [0x2090_80ff | (group << 24)]
+            // Both valid controls use a third group, leaving group 3 untouched.
+            let valid: [UInt32] = midi2 ? [0x45b0_0b00, 0xfe00_0000] : [0x25b0_0b7f]
+            #expect(receive(live, [(1, start), (2, valid + invalid + valid), (3, end)], proto: proto) == 4)
+            #expect(live.send(0x90, 69, 127, at: timestamp(4)))
+            #expect((peak(sound(live, 256)) > 0) == sameGroup)
+            #expect(live.overruns == 0)
+        }
+    }
+}

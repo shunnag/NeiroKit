@@ -107,11 +107,14 @@ extension Fixture {
     #expect(r.synthesizer.activeVoices == 0)
 }
 
-@Test func waveOutputIsBoundedAndNeverOverwrites() throws {
+@Test func waveOutputIsBoundedAndNeverOverwrites() async throws {
     let r = try MIDIRenderer(file: MIDIFile(data: Fixture.song), soundFont: Fixture.bank(),
                              sampleRate: 44100, tail: 0.25)
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
-    defer { try? FileManager.default.removeItem(at: url) }
+    let manager = FileManager.default
+    let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("song.wav")
     try r.writeWave(to: url)
     let bytes = try Data(contentsOf: url)
     #expect(bytes.count == 44 + r.totalFrames * 4)
@@ -119,8 +122,30 @@ extension Fixture {
     #expect(bytes[8..<12] == Data("WAVE".utf8))
     #expect(bytes[36..<40] == Data("data".utf8))
     #expect(bytes.suffix(300).allSatisfy { $0 == 0 })
-    #expect(throws: (any Error).self) { try r.writeWave(to: url) }
+    #expect(r.isFinished)
+    r.rewind()
+    let start = r.advance(frames: 73)
+    #expect(throws: CocoaError.self) { try r.writeWave(to: url) }
+    #expect(r.position == start)
     #expect(try Data(contentsOf: url) == bytes)
+    #if os(macOS)
+    let link = directory.appendingPathComponent("dangling.wav")
+    let missing = directory.appendingPathComponent("missing.wav")
+    try manager.createSymbolicLink(at: link, withDestinationURL: missing)
+    #expect(throws: CocoaError.self) { try r.writeWave(to: link) }
+    #expect(r.position == start)
+    #expect(try manager.destinationOfSymbolicLink(atPath: link.path) == missing.path)
+    try manager.removeItem(at: link)
+    #endif
+    // Even a zero-frame export must respect cancellation before creating a file.
+    let cancelled = Task {
+        let empty = try MIDIFile(events: [], duration: 0)
+        let renderer = try MIDIRenderer(file: empty, soundFont: Fixture.bank(), tail: 0)
+        withUnsafeCurrentTask { $0?.cancel() }
+        try renderer.writeWave(to: directory.appendingPathComponent("cancelled.wav"))
+    }
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    #expect(try manager.contentsOfDirectory(atPath: directory.path) == ["song.wav"])
 }
 
 @Test func channelErrorsReportTheOffendingByteWithinTheSMF() throws {

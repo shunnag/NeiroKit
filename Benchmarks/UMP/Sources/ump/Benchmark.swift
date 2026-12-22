@@ -123,7 +123,10 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
 @main struct Benchmark {
     static let usage = """
     Usage: ump [--bank PATH] [--trials N] [--rounds N]
+           ump --boundary N
            ump --self-test
+    Use --boundary N to race one time-stamped packet against a render callback.
+    Split chords are reported in the CSV and cause a nonzero exit status.
     By default, run 3 rounds of 4096 trials per input path with a generated sine.
     Supply an SF2 with an audible attack in the first 64 frames of bank 0, program 0.
     Times are in microseconds. No MIDI ports or audio devices are opened.
@@ -140,8 +143,12 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     static func run(_ args: [String]) throws {
         var path: String?
         var trials = 4096, rounds = 3
+        let boundary = args.first == "--boundary"
         if args == ["--help"] { print(usage); return }
-        if args == ["--self-test"] {
+        if boundary {
+            guard args.count == 2, let n = Int(args[1]), (1...1_000_000).contains(n) else { invalid() }
+            trials = n
+        } else if args == ["--self-test"] {
             trials = 8
             rounds = 1
         } else {
@@ -169,6 +176,11 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
         defer { if path == nil { try? FileManager.default.removeItem(at: url) } }
 
         let bank = try SoundFont(url: url).preparing([.init(bank: 0, program: 0)])
+        if boundary {
+            let split = try PacketBoundary.run(bank, trials: trials)
+            if split > 0 { throw Failure("Split chords: \(split)") }
+            return
+        }
         var info = mach_timebase_info_data_t()
         precondition(mach_timebase_info(&info) == KERN_SUCCESS)
         let us = Double(info.numer) / Double(info.denom) / 1_000
