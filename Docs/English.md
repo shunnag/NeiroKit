@@ -1,4 +1,4 @@
-# NeiroKit
+# NeiroKit (音色Kit)
 
 [日本語](../README.md) · [SwiftUI for iOS](../Examples/iOS/) · [MIDI profile reference (Japanese)](MIDI.md) · [C header](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A adapter](../Examples/NP2A/)
 

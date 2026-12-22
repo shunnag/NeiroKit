@@ -1,4 +1,4 @@
-# NeiroKit 音色
+# NeiroKit (音色Kit)
 
 [![macOS and iOS](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml/badge.svg)](https://github.com/shunnag/NeiroKit/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
