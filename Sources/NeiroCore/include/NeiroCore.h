@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 33
+#define NEIRO_VERSION_MINOR 34
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -303,7 +303,7 @@ void neiro_live_free(NeiroLive *live);
  * for Program Change and Channel Pressure. Active Sensing (FE), Clock
  * (F8) and FA..FC use data1=data2=0. Only FE arms the input timeout.
  * host_time uses mach_absolute_time
- * ticks, or 0 for the next render. Returns 0 for invalid input or overflow.
+ * ticks, or 0 for the next input check. Returns 0 for invalid input or overflow.
  * On overflow pending notes are silenced to avoid a lost Note Off. */
 int neiro_live_send(NeiroLive *live, unsigned port, uint8_t status, uint8_t data1,
                     uint8_t data2, uint64_t host_time) NEIRO_REALTIME;
@@ -320,7 +320,15 @@ int neiro_live_send_channels(NeiroLive *live, unsigned port, const uint8_t *byte
  * or none. Returns 0 for a fixed preset, invalid framing or overflow. */
 int neiro_live_send_sysex(NeiroLive *live, unsigned port, const uint8_t *bytes,
                           size_t count, uint64_t host_time) NEIRO_REALTIME;
-/* Discard pending events, notes and tails at the next nonempty render.
+/* Opt in to checking for newly queued MIDI while producing a host buffer
+ * longer than 64 frames. The default is to take one snapshot on entry.
+ * Only frames still to be rendered can change. Input checks do not wait
+ * for a sender or increase the 1,024-slot consumption limit per callback.
+ * Settings apply at the start of the next render. */
+void neiro_live_set_input_refresh(NeiroLive *live, int enabled) NEIRO_REALTIME;
+int neiro_live_input_refresh(const NeiroLive *live) NEIRO_REALTIME;
+
+/* Discard pending events, notes and tails at the next input check.
  * New messages can be sent immediately after panic. */
 void neiro_live_panic(NeiroLive *live) NEIRO_REALTIME;
 uint64_t neiro_live_overruns(const NeiroLive *live) NEIRO_REALTIME;

@@ -38,6 +38,7 @@ jobs:
       - run: Scripts/build-player.sh
       - run: Scripts/build-xcframework.sh
       - run: Scripts/benchmark-batches.sh --trials 128
+      - run: Scripts/benchmark-refresh.sh --trials 48
       - name: Round-trip settings between two independent clients
         run: Scripts/test-snapshots.sh .build/NeiroKit.xcframework .build/NeiroKit.xcframework
 

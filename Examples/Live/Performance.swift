@@ -189,6 +189,9 @@ final class Performance: ObservableObject {
                                        fixedPreset: address, trimDefaultDelay: trim)
                 }.value
                 try Task.checkCancellation()
+                // Allow a key arriving during a long output request to
+                // join the part of the buffer that is still unwritten.
+                instrument.refreshesInputDuringRender = true
                 let node = instrument.makeSourceNode(limiting: true)
                 graph.attach(node)
                 #if compiler(>=6.4)

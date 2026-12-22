@@ -5,6 +5,29 @@ import Synchronization
 
 private typealias LiveHandle = UnsafeMutablePointer<Live>
 
+// Called only from the render consumer. Read the next slot's publication
+// flag, not just the producer counter. A partially published batch must
+// not keep waking the consumer. Check panic even with no new tickets.
+struct RenderStop {
+    let input: UnsafePointer<Live>
+
+    #if NEIRO_ENGINE_TESTS
+    // Only the single-threaded host harness can inject a sender here.
+    nonisolated(unsafe) static var beforePoll: (() -> Void)?
+    #endif
+
+    @inline(__always)
+    var requested: Bool {
+        #if NEIRO_ENGINE_TESTS
+        Self.beforePoll?()
+        #endif
+        let state = input.pointee.schedule
+        let head = Int(state.pointee.read % UInt64(Live.capacity))
+        return (input.pointee.inbox + head).pointee.ready.load(ordering: .acquiring)
+            || input.pointee.generation.load(ordering: .acquiring) != state.pointee.playing
+    }
+}
+
 private extension Live {
     // All layers of one key move together. Preserve explicit zero delay,
     // intentional longer delays and the relative timing between layers.
@@ -42,6 +65,64 @@ private extension Live {
         }
     }
 
+    // Check at synthesis boundaries. In the common case, render the
+    // entire span with a single call. Return true to inspect the updated
+    // schedule again before touching any more frames.
+    @inline(never)
+    func fillWithInput(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+                       _ stride: Int, _ frames: Int, _ start: UInt64, _ target: Int,
+                       _ cursor: inout Int, _ remaining: inout UInt64) -> Bool {
+        let written = withUnsafePointer(to: self) { source in
+            synth.pointee.render(left + cursor * stride, right + cursor * stride, target - cursor,
+                                 stride: stride, add: false, stop: RenderStop(input: source))
+        }
+        cursor += written
+        if cursor == frames { return false }
+        let first = schedule.pointee.read
+        let end = write.load(ordering: .acquiring)
+        if end == first && generation.load(ordering: .acquiring) == schedule.pointee.playing {
+            return cursor != target
+        }
+        // Stop polling for this callback if a snapshot could exhaust
+        // the budget partway through a single group of events.
+        if end &- first > remaining {
+            remaining = 0
+            // An explicit panic or an overflow does not consume slots.
+            // Acknowledge it now even when the new tickets must wait.
+            let epoch = generation.load(ordering: .acquiring)
+            if epoch != schedule.pointee.playing {
+                reset(epoch)
+                return true
+            }
+            return cursor != target
+        }
+        // Clamp to the first unwritten frame using the original host
+        // clock so repeated interruptions cannot accumulate rounding.
+        var time: UInt64 = 0
+        if start != 0 {
+            let ticks = (Double(cursor) / framesPerTick).rounded()
+            time = ticks >= Double(UInt64.max - start) ? .max : start &+ UInt64(ticks)
+        }
+        let playing = schedule.pointee.playing
+        collect(time, through: end)
+        let consumed = schedule.pointee.read &- first
+        remaining &-= consumed
+        return cursor != target || consumed != 0 || schedule.pointee.playing != playing
+    }
+
+    @inline(__always)
+    func fill(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
+              _ stride: Int, _ frames: Int, _ start: UInt64, _ target: Int,
+              _ cursor: inout Int, _ remaining: inout UInt64) -> Bool {
+        if remaining != 0 {
+            return fillWithInput(left, right, stride, frames, start, target, &cursor, &remaining)
+        }
+        synth.pointee.render(left + cursor * stride, right + cursor * stride, target - cursor,
+                             stride: stride, add: false)
+        cursor = target
+        return false
+    }
+
     func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
                 _ frames: Int, _ start: UInt64, stride: Int) {
         // Concurrent rendering is a host error. Silence the second request
@@ -51,67 +132,72 @@ private extension Live {
             if stride == 1 { right.update(repeating: 0, count: frames) }
             return
         }
+        let checkAgain = frames > Mix.blockSize && refresh.load(ordering: .acquiring)
+        let initial = schedule.pointee.read
         collect(start)
+        let used = schedule.pointee.read &- initial
+        var remaining = checkAgain ? UInt64(Self.capacity) &- used : 0
         var cursor = 0
         var changes = ControlChanges()
-        while schedule.pointee.count != 0 {
-            let next = schedule.pointee.pending[schedule.pointee.head]
-            if start != 0 && next.time > start {
-                let offset = 0.5.plusProduct(Double(next.time - start), framesPerTick)
-                if offset >= Double(frames) { break }
-                let frame = Int(offset)
-                // An unmonitored transport clock must not split a
-                // render, even when delivered in reverse time order.
-                if next.status >= 0xf8 && next.status != 0xfe && synth.pointee.sensing.elapsed[next.port] < 0 {
-                    schedule.pointee.pop()
-                    continue
-                }
-                if frame > cursor {
-                    flush(&changes)
-                    synth.pointee.render(left + cursor * stride, right + cursor * stride, frame - cursor,
-                                         stride: stride, add: false)
-                    cursor = frame
-                }
-            }
-            synth.pointee.sensing.receive(next.port, next.status)
-            if schedule.pointee.count >= 8 && next.continuous &&
-                schedule.pointee.foldControls(next, synth, &changes) { continue }
-            schedule.pointee.pop()
-            if next.status >= 0xf8 { continue }
-            if next.status >= 0xf0 {
-                let disconnected = synth.pointee.sensing.disconnected
-                if disconnected != 0 {
-                    schedule.pointee.exclusive.disconnect(disconnected)
-                    synth.pointee.sensing.disconnected = 0
-                }
-                if let data = schedule.pointee.exclusive.consume(next) {
-                    flush(&changes)
-                    synth.pointee.systemExclusive(next.port, data)
-                }
-                continue
-            }
-            if fixed != nil && next.status & 0xf0 == 0xc0 { continue }
-            if next.route >= 2 { schedule.pointee.exclusive.cancel(next.stream) }
-            let port = next.port, status = Int(next.status), a = Int(next.a), b = Int(next.b)
-            if next.continuous {
-                synth.pointee.message(port, status, a, b, &changes)
-            } else {
-                flush(&changes)
-                let previous = synth.pointee.noteSerial
-                // A Note Off can bring a previous mono VL key back.
-                if trimFrames != 0 && status & 0xe0 == 0x80 { synth.pointee.voices.trackAdditions() }
-                synth.pointee.message(port, status, a, b)
-                if next.trailing != 0 {
-                    next.finishSequence(fixed: fixed != nil) { command, first, second in
-                        synth.pointee.message(port, Int(command), Int(first), Int(second))
+        repeat {
+            while schedule.pointee.count != 0 {
+                let next = schedule.pointee.pending[schedule.pointee.head]
+                if start != 0 && next.time > start {
+                    let offset = 0.5.plusProduct(Double(next.time - start), framesPerTick)
+                    if offset >= Double(frames) { break }
+                    let frame = Int(offset)
+                    // An unmonitored transport clock must not split a
+                    // render, even when delivered in reverse time order.
+                    if next.status >= 0xf8 && next.status != 0xfe && synth.pointee.sensing.elapsed[next.port] < 0 {
+                        schedule.pointee.pop()
+                        continue
+                    }
+                    if frame > cursor {
+                        flush(&changes)
+                        if fill(left, right, stride, frames, start, frame, &cursor, &remaining) {
+                            // The heap may now have an earlier event or have been reset.
+                            continue
+                        }
                     }
                 }
-                if trimFrames != 0 && synth.pointee.noteSerial != previous { trimLeadIn(previous) }
+                synth.pointee.sensing.receive(next.port, next.status)
+                if schedule.pointee.count >= 8 && next.continuous &&
+                    schedule.pointee.foldControls(next, synth, &changes) { continue }
+                schedule.pointee.pop()
+                if next.status >= 0xf8 { continue }
+                if next.status >= 0xf0 {
+                    let disconnected = synth.pointee.sensing.disconnected
+                    if disconnected != 0 {
+                        schedule.pointee.exclusive.disconnect(disconnected)
+                        synth.pointee.sensing.disconnected = 0
+                    }
+                    if let data = schedule.pointee.exclusive.consume(next) {
+                        flush(&changes)
+                        synth.pointee.systemExclusive(next.port, data)
+                    }
+                    continue
+                }
+                if fixed != nil && next.status & 0xf0 == 0xc0 { continue }
+                if next.route >= 2 { schedule.pointee.exclusive.cancel(next.stream) }
+                let port = next.port, status = Int(next.status), a = Int(next.a), b = Int(next.b)
+                if next.continuous {
+                    synth.pointee.message(port, status, a, b, &changes)
+                } else {
+                    flush(&changes)
+                    let previous = synth.pointee.noteSerial
+                    // A Note Off can bring a previous mono VL key back.
+                    if trimFrames != 0 && status & 0xe0 == 0x80 { synth.pointee.voices.trackAdditions() }
+                    synth.pointee.message(port, status, a, b)
+                    if next.trailing != 0 {
+                        next.finishSequence(fixed: fixed != nil) { command, first, second in
+                            synth.pointee.message(port, Int(command), Int(first), Int(second))
+                        }
+                    }
+                    if trimFrames != 0 && synth.pointee.noteSerial != previous { trimLeadIn(previous) }
+                }
             }
-        }
-        flush(&changes)
-        synth.pointee.render(left + cursor * stride, right + cursor * stride, frames - cursor,
-                             stride: stride, add: false)
+            flush(&changes)
+        } while fill(left, right, stride, frames, start, frames, &cursor, &remaining)
         lastFrames.store(frames, ordering: .relaxed)
         rendering.store(false, ordering: .releasing)
     }
@@ -189,6 +275,18 @@ public func submitLive(_ handle: OpaquePointer?, _ port: UInt32, _ status: UInt8
     }
     let event = Event(time: time, route: UInt8(port), status: status, a: a, b: b)
     return LiveHandle(handle).pointee.submit(event) ? 1 : 0
+}
+
+@_cdecl("neiro_live_set_input_refresh")
+public func setLiveRefresh(_ handle: OpaquePointer?, _ enabled: Int32) {
+    guard let handle else { return }
+    LiveHandle(handle).pointee.refresh.store(enabled != 0, ordering: .releasing)
+}
+
+@_cdecl("neiro_live_input_refresh")
+public func liveRefresh(_ handle: OpaquePointer?) -> Int32 {
+    guard let handle else { return 0 }
+    return LiveHandle(handle).pointee.refresh.load(ordering: .acquiring) ? 1 : 0
 }
 
 @_cdecl("neiro_live_panic")

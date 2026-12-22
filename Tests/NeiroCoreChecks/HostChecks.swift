@@ -96,6 +96,7 @@ enum HostChecks {
         precondition(neiro_live_create(synth, nil, &info) == nil)
         precondition(info.code == NEIRO_ERROR_ARGUMENT)
         checkLive(bank)
+        InputRefreshChecks.run(bank)
         neiro_bank_free(bank)
 
         neiro_synth_send(synth, [0xb0, 7, 127, 0x90, 69, 127], 6)

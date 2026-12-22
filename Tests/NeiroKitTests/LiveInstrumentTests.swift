@@ -531,3 +531,36 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(peak(block(live)) > 0)
     #expect(live.overruns == 1)
 }
+
+@Test func liveInputRefreshPreservesScheduledFramesAndPlanarOutput() throws {
+    let bank = try Fixture.bank().preparing([piano, high])
+    let one = try LiveInstrument(prepared: bank, sampleRate: 48_000)
+    let repeated = try LiveInstrument(prepared: bank, sampleRate: 48_000)
+    #expect(!repeated.refreshesInputDuringRender)
+    repeated.refreshesInputDuringRender = true
+    #expect(repeated.refreshesInputDuringRender)
+    for p in [one, repeated] {
+        try #require(p.send(0xfe, 0))
+        try #require(p.send(0xb1, 120, 0, port: .b, at: time(119)))
+        try #require(p.send(0x90, 74, 100, at: time(77)))
+        try #require(p.send(0xb0, 11, 77, at: time(257)))
+        try #require(p.sendChannelMessages([0x91, 66, 96, 0x91, 71, 110], port: .b, at: time(19)))
+    }
+    var start = 0
+    for count in [65, 127, 512, 17, 2048, 12_345, 256] {
+        var left = [Float](repeating: .nan, count: count), right = left
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                repeated.render(left: l, right: r, at: time(start))
+            }
+        }
+        let expected = block(one, frames: count, start: time(start))
+        let actual = zip(left, right).flatMap { [$0.bitPattern, $1.bitPattern] }
+        #expect(actual == expected.map(\.bitPattern))
+        #expect(repeated.lastRenderFrameCount == count)
+        start += count
+    }
+    repeated.refreshesInputDuringRender = false
+    #expect(!repeated.refreshesInputDuringRender)
+    #expect(repeated.overruns == 0)
+}

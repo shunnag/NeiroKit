@@ -149,6 +149,7 @@ struct Live: ~Copyable {
     let references = Atomic<UInt64>(1)
     let lastFrames = Atomic<Int>(0)
     let rendering = Atomic<Bool>(false)
+    let refresh = Atomic<Bool>(false)
     // Producer hint only. Skip untimed clocks on inputs that
     // have never used Active Sensing. Only the consumer arms a timer.
     let sensingPorts = Atomic<UInt32>(0)
@@ -231,8 +232,11 @@ struct Live: ~Copyable {
     }
 
     func collect(_ start: UInt64) {
-        // Snapshot input once. New traffic cannot extend this quantum.
-        let end = write.load(ordering: .acquiring)
+        collect(start, through: write.load(ordering: .acquiring))
+    }
+
+    // Snapshot the ticket range. New traffic cannot extend this pass.
+    func collect(_ start: UInt64, through end: UInt64) {
         let epoch = generation.load(ordering: .acquiring)
         if schedule.pointee.playing != epoch { reset(epoch) }
         let first = schedule.pointee.read

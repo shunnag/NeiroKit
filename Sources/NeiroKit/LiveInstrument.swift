@@ -61,6 +61,15 @@ public final class LiveInstrument: @unchecked Sendable {
 
     deinit { neiro_live_free(handle) }
 
+    /// When enabled, also check for arriving MIDI between synthesis blocks
+    /// during output requests longer than 64 frames. A late event can affect
+    /// the unrendered tail. No previously rendered frame is changed.
+    /// Defaults to false. The option is sampled once per render call.
+    public var refreshesInputDuringRender: Bool {
+        get { neiro_live_input_refresh(handle) != 0 }
+        set { neiro_live_set_input_refresh(handle, newValue ? 1 : 0) }
+    }
+
     /// Submit a MIDI 1.0 channel voice event, Active Sensing (FE), or
     /// transport traffic (F8, FA, FB, FC). Use zero data bytes for the
     /// latter messages. Only FE starts link monitoring. Transport events
@@ -108,7 +117,7 @@ public final class LiveInstrument: @unchecked Sendable {
         bytes.withUnsafeBufferPointer { sendSystemExclusive($0, port: port, at: hostTime) }
     }
 
-    /// Cancel pending events, voices and effects at the next render boundary.
+    /// Cancel pending events, voices and effects at the next input check.
     public func panic() { neiro_live_panic(handle) }
 
     /// Queue overruns automatically trigger panic to prevent stuck notes.

@@ -158,20 +158,32 @@ struct Synth: BitwiseCopyable {
 
     // All destinations use the same voice, effects and timing path. Stride
     // is one for separate channels and two for interleaved samples.
+    // A live host can stop at an existing block boundary. With no
+    // interruption all callers synthesize exactly the same spans.
+    @discardableResult
     mutating func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
-                         _ frames: Int, stride: Int, add: Bool) {
-        if frames <= 0 { return }
-        if !sensing.enabled { return synthesize(left, right, frames, stride: stride, add: add) }
+                         _ frames: Int, stride: Int, add: Bool, stop: RenderStop? = nil) -> Int {
+        if frames <= 0 { return 0 }
+        if !sensing.enabled { return synthesize(left, right, frames, stride: stride, add: add, stop: stop) }
         var offset = 0
         while offset < frames {
             let n = linkSpan(frames - offset)
-            synthesize(left + offset * stride, right + offset * stride, n, stride: stride, add: add)
-            offset += n
+            let used = synthesize(left + offset * stride, right + offset * stride, n,
+                                  stride: stride, add: add, stop: stop)
+            offset += used
+            if used != n {
+                // linkSpan advanced the entire interval. Keep timers at
+                // the first unrendered frame before accepting input.
+                sensing.move(used - n)
+                break
+            }
+            if offset < frames && stop?.requested == true { break }
         }
+        return offset
     }
 
     private mutating func synthesize(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
-                                     _ frames: Int, stride: Int, add: Bool) {
+                                     _ frames: Int, stride: Int, add: Bool, stop: RenderStop?) -> Int {
         skipping = false
         let assigned = modules[0].effects.insertion.mask
         let mono = modules[0].effects.insertion.mono
@@ -199,7 +211,7 @@ struct Synth: BitwiseCopyable {
                     outL.update(repeating: 0, count: (frames - offset) * stride)
                     if stride == 1 { outR.update(repeating: 0, count: frames - offset) }
                 }
-                return
+                return frames
             }
             let count = min(Mix.blockSize, frames - offset)
             modules[0].mix.clear(equalize: eqActive && !modules[0].effects.eq.master)
@@ -317,7 +329,9 @@ struct Synth: BitwiseCopyable {
                 }
             }
             offset += count
+            if offset < frames && stop?.requested == true { break }
         }
+        return offset
     }
 
     mutating func mix(_ pcm: UnsafeMutablePointer<Int32>, _ frames: Int) {
