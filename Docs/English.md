@@ -426,7 +426,7 @@ Compare the open hat (`open`) with a closed hat or pedal played over it (`close`
 
 ### Tuning a held chord
 
-`LiveInstrument` applies consecutive RPN edits to a channel’s bend range, fine tuning and coarse tuning in the order received. When the input is already ordered and the timestamp, port, group and channel match, NeiroKit can update the sounding voices once for the entire run. It completes that work before the next note, pedal or program change. It keeps individual updates for custom SoundFont routes that read pitch wheel sensitivity and for parts with custom control assignments. MIDI 1.0 CC sequences and MIDI 2.0 Registered Controllers use the same path.
+`LiveInstrument` applies consecutive RPN edits to a channel’s bend range, fine tuning and coarse tuning in the order received. When the input is already ordered and the timestamp, port, group and channel match, NeiroKit can update the sounding voices once for the entire run. It completes that work before the next note, pedal or program change. It keeps individual updates for custom SoundFont routes that read pitch wheel sensitivity and for part controls assigned to the RPN selector or data bytes. Other assignments, such as an XG wheel controlling tremolo, can stay active during the grouped update. MIDI 1.0 CC sequences and MIDI 2.0 Registered Controllers use the same path.
 
 ```sh
 swift run -c release --package-path Benchmarks/UMP ump --held-tuning \

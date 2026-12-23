@@ -44,6 +44,30 @@ enum TuningChecks {
             precondition(left.a == stop.a && left.b == stop.b && left.trailing == stop.trailing)
             queue.pointee.pop()
         }
+        // The XG wheel-to-amplitude assignment is independent of the
+        // RPN. Exercise both XG ACs and both GS CCs, including a value
+        // outside the run, to check the actual dispatch decision.
+        let saved = ch.pointee
+        for slot in 0..<4 {
+            for cc in [6, 38, 1, 16, 64, 94] {
+                ch.pointee.xgControls = XGControls()
+                ch.pointee.gsControls = GSControls()
+                if slot < 2 {
+                    ch.pointee.xgControls.set(5, 32)
+                    ch.pointee.xgControls.set(slot == 0 ? 24 : 31, cc)
+                } else {
+                    ch.pointee.gsControls.assign(slot == 2, cc)
+                    ch.pointee.gsControls[4] = 23
+                    ch.pointee.gsControls.refresh()
+                }
+                precondition(ch.pointee.hasPartControls)
+                var result = ControlChanges()
+                let canGroup = cc != 6 && cc != 38
+                precondition(queue.pointee.applyTuning(first, synth, &result) == canGroup)
+                precondition(result.pending == (canGroup ? 1 : 0))
+            }
+        }
+        ch.pointee = saved
         ch.pointee.nrpn = true
         var changes = ControlChanges()
         precondition(!queue.pointee.applyTuning(first, synth, &changes))

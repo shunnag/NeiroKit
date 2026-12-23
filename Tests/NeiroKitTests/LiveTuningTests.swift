@@ -112,6 +112,36 @@ private final class TuningPair {
     p.check()
 }
 
+@Test func heldTuningRetainsWheelDepthAndPedalAssignmentsDuringLiveEdits() throws {
+    for profile: MIDIProfile in [.xg, .sc88Pro] {
+        let p = try TuningPair(profile)
+        if profile == .xg {
+            p.parameter(Wire.xg([8, 0, 0x22, 32]))
+            p.parameter(Wire.xg([8, 0, 0x59, 64]))
+            p.parameter(Wire.xg([8, 0, 0x5a, 69]))
+        } else {
+            p.parameter(Wire.gs([0x40, 0x21, 3, 73]))
+            p.parameter(Wire.gs([0x40, 0x11, 0x1f, 64]))
+            p.parameter(Wire.gs([0x40, 0x21, 0x40, 59]))
+        }
+        p.edits([1, 96, 64, 127])
+        p.send(0xe0, 0, 96)
+        for key: UInt8 in 56...68 { p.send(0x90, key, 102) }
+        p.advance(6_143)
+        for i: UInt8 in 0..<8 {
+            p.edits([101, 0, 100, 0, 6, i + 2, 38, 41, 100, 1, 6, 68, 38, 11,
+                     100, 2, 6, 62, 100, 0, 6, 4, 38, 97, 100, 1, 6, 63, 38, 82,
+                     100, 2, 6, 65, 101, 127, 100, 127])
+            p.send(0x91, i + 60, 112)
+            p.advance(113)
+            p.edits([64, i % 2 == 0 ? 0 : 127, 1, i * 13])
+            p.advance(17)
+        }
+        p.advance(2_048)
+        p.check()
+    }
+}
+
 @Test func heldTuningKeepsCustomSF2SourcesAfterRPNNull() throws {
     // A custom route can read a controller that is stored immediately
     // but does not force a voice update by itself. The first valid RPN

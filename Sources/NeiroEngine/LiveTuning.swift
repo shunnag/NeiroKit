@@ -23,13 +23,31 @@ extension Modulator {
     }
 }
 
+@inline(__always)
+private func tuningController(_ number: Int) -> Bool {
+    switch number {
+    case 6, 38, 96, 97, 100, 101: true
+    default: false
+    }
+}
+
+private extension Channel {
+    var routesTuningControllers: Bool {
+        // A wheel, pressure or pedal assignment can remain active while
+        // tuning. Only aliases of the CCs in this run can change the
+        // modulation between edits. Voice.update still applies all the
+        // part's modulation when it computes the final pitch.
+        if xgControls.changed && (tuningController(xgControls.ac1) || tuningController(xgControls.ac2)) {
+            return true
+        }
+        return gsControls.changed && (tuningController(gsControls.firstCC) || tuningController(gsControls.secondCC))
+    }
+}
+
 private extension Event {
     func continuesTuning(_ first: Event) -> Bool {
         guard status == first.status, time == first.time, route == first.route else { return false }
-        switch a {
-        case 6, 38, 96, 97, 100, 101: return true
-        default: return false
-        }
+        return tuningController(Int(a))
     }
 
     @inline(__always)
@@ -57,12 +75,8 @@ extension Schedule {
     // every MIDI operation (including increments, nulls and receive filters)
     // and postpone only the traversal of sounding voices until the last one.
     mutating func applyTuning(_ first: Event, _ synth: Instrument, _ changes: inout ControlChanges) -> Bool {
-        guard ordered else { return false }
-        switch first.a {
-        case 6, 38, 96, 97, 100, 101:
-            guard first.trailing != 0 || (count > 0 && pending[head].continuesTuning(first)) else { return false }
-        default: return false
-        }
+        guard ordered, tuningController(Int(first.a)),
+              first.trailing != 0 || (count > 0 && pending[head].continuesTuning(first)) else { return false }
         guard !synth.pointee.bank.layout.usesTuningData,
               !synth.pointee.modules[0].effects.insertion.controlled else { return false }
         var targets = synth.pointee.receivers[(first.port << 4) | Int(first.status & 15)]
@@ -71,7 +85,7 @@ extension Schedule {
         while targets != 0 {
             let part = targets.trailingZeroBitCount
             let ch = synth.pointee.channels + part
-            if ch.pointee.nrpn || ch.pointee.hasPartControls || ch.pointee.vlControls.changed {
+            if ch.pointee.nrpn || ch.pointee.vlControls.changed || ch.pointee.routesTuningControllers {
                 return false
             }
             // RPN edits do not change the receiver map or these switches.
