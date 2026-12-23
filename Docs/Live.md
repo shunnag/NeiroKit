@@ -1118,7 +1118,7 @@ swift run -c release --package-path Benchmarks/UMP --skip-build ump --held-tunin
   --rate 48000 --frames 64 --bank "/path/to/piano.sf2" --trials 200 --rounds 2
 ```
 
-[測定コード](../Benchmarks/UMP/Sources/ump/HeldTuning.swift) は 0・1・8・32・96 鍵を押した状態で、1・3・48 回の RPN 変更と別チャンネルの打鍵を 1 個の UMP パケットにまとめます。ピッチベンドは中心から上に半分動かし、RPN 0、1、2 の順で変更します。48 回は負荷を調べるための条件です。送信処理の開始から最初のブロックの合成が終わるまでを測り、準備と波形の確認は計測の外で行います。MIDI 機器や音声出力を開かずに実行できます。
+[測定コード](../Benchmarks/UMP/Sources/ump/HeldChord.swift) は 0・1・8・32・96 鍵を押した状態で、1・3・48 回の RPN 変更と別チャンネルの打鍵を 1 個の UMP パケットにまとめます。ピッチベンドは中心から上に半分動かし、RPN 0、1、2 の順で変更します。48 回は負荷を調べるための条件です。送信処理の開始から最初のブロックの合成が終わるまでを測り、準備と波形の確認は計測の外で行います。MIDI 機器や音声出力を開かずに実行できます。
 
 - `mean`、`p99`、`max` は経過時間、`cpu`、`cpu99`、`cpuMax` は同じスレッドの CPU 時間です。単位は µs です。CPU 時間の計測には時計を読む時間も含まれます。Apple Silicon では arm64 で実行してください。
 - `late`、`lateCPU`、`both` は 1 ブロック分の時間を経過時間、CPU 時間、両方で超えた試行数です。入力がホストに届くまでの時間や音声機器の遅延は含みません。

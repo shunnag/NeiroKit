@@ -452,7 +452,7 @@ swift run -c release --package-path Benchmarks/UMP ump --held-tuning \
   --rate 96000 --frames 64 --trials 200 --rounds 2
 ```
 
-[The benchmark](../Benchmarks/UMP/Sources/ump/HeldTuning.swift) holds up to 96 keys, then sends 1, 3 or 48 pitch parameter edits and a new note in one packet. It cycles through bend sensitivity, fine tuning and coarse tuning. The 48-edit burst is a stress test. Add `--bank "/path/to/piano.sf2"` to replace the generated sine. Use a bank whose preset 0 in bank 0 has an audible attack within the first block. Choose 48000 or 96000 Hz and a power of two from 16 to 512 frames.
+[The benchmark](../Benchmarks/UMP/Sources/ump/HeldChord.swift) holds up to 96 keys, then sends 1, 3 or 48 pitch parameter edits and a new note in one packet. It cycles through bend sensitivity, fine tuning and coarse tuning. The 48-edit burst is a stress test. Add `--bank "/path/to/piano.sf2"` to replace the generated sine. Use a bank whose preset 0 in bank 0 has an audible attack within the first block. Choose 48000 or 96000 Hz and a power of two from 16 to 512 frames.
 
 Times are in microseconds from packet submission through the first render. Compare elapsed time (`mean`, `p99`, `max`) and thread CPU time (`cpu`, `cpu99`, `cpuMax`) on native arm64. The latter includes reading the clocks. Counts of trials over one block are `late`, `lateCPU` and `both`. The first sample that differs from the retuned backing alone gives the zero-based `onset` frame. The command checks that MIDI 1.0 and 2.0 match in onset and PCM hash. It opens no ports or audio devices.
 
