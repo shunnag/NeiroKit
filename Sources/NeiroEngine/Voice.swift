@@ -210,7 +210,15 @@ struct Voice {
             cents += Double(Int(drumVelocity) * Int(drumKey.velocityPitch)) * (100 / (127 * 16))
         }
         if ch.detuneHz != 0 {
-            let hz = 440 * exp2(Double(pitchKey - 69) / 12)
+            // GS Pitch Offset Fine and XG Detune are in Hz. Use the
+            // transposed note before sample-specific tuning and modulation.
+            // Keep the original key as the reference for drum sounds.
+            var semitones = Double(pitchKey - 69)
+            if !percussion {
+                semitones += Double(ch.coarse - 64) + Double(ch.fine - 8192) / 8192
+                semitones += Double(tuning) / 100
+            }
+            let hz = 440 * exp2(semitones / 12)
             cents = cents.plusProduct(1200, log2(max(0.01, 1 + Double(ch.detuneHz) / hz)))
         }
     }

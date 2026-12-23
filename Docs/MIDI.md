@@ -551,6 +551,28 @@ XG モードでは [MU100 のドラム表](https://data.yamaha.com/files/downloa
 
 XG の効果音キット 1・2 は通常ドラムとは離鍵の扱いが異なります。XG Format 1.26 のキット別初期値（49〜50 ページ）と [P-515 の効果音表](https://download.yamaha.com/files/tcm%3A39-1204367#page=9) に合わせ、原則として Note Off を受けます。MU50 は仕様書に例外の記載があります。
 
+### GS と XG の音程を Hz 単位でずらす
+
+同じ音色を複数のパートで重ねるとき、片方だけを少しずらすと、うなりを作れます。GS の [Pitch Offset Fine](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=199) と XG の [Detune](https://data.yamaha.com/files/download/other_assets/9/321739/read_aoyama.pdf#page=167) は 0.1 Hz 単位です。RPN 1 の微調整はセント単位で、別に設定できます。
+
+| 設定 | アドレス（16 進） | 範囲 |
+| --- | --- | --- |
+| GS | `40 1x 17` | −12.0〜+12.0 Hz |
+| XG | [`08 pp 09`](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=45) | −12.8〜+12.7 Hz |
+
+値は上位・下位の順で各 4 ビットを 1 バイトずつ送ります。`08 00` は 0 Hz、`08 0A` は +1 Hz、`07 06` は −1 Hz です。XG の `pp` はパート番号です。受信チャンネルを変更した場合もこの番号を使います。
+
+たとえば XG のパート 1 で 440 Hz の音を 1 オクターブ上げ、そこから 1 Hz 高くするには、XG System On の後に次の 2 通を送ります。
+
+```swift
+synth.send([0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x08, 0x4C, 0xF7])
+synth.send([0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x09, 0x08, 0x0A, 0xF7])
+```
+
+NeiroKit では、旋律音の移調、マスターとパートの調律、RPN の粗調整と微調整を含めた鍵の周波数を基準にします。上の例で、基準の正弦波は 881 Hz になります。すでに鳴っている音にも反映します。SF2 自体の調律やビブラート、ピッチベンドによって、最終的に聴こえる周波数は変わります。打楽器は従来のキーを基準にします。
+
+[正弦波を使ったテスト](../Tests/NeiroKitTests/FrequencyOffsetTests.swift)では、打鍵後の再調律、受信先の変更、保存状態からの復元も確認できます。
+
 ### ポルタメントとノートの引き継ぎ
 
 CC84 は、次の打鍵に引き継ぐノート番号を指定します。同じパートと音色で該当の打鍵が押鍵中かペダルで保留中で、移動先に発音可能なレイヤーがあれば、直近の打鍵のレイヤーをまとめて新しい鍵に移します。サンプルの再生位置とエンベロープを維持し、以前の鍵の Note Off では新しい音を止めません。
