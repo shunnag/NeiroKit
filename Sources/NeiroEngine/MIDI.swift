@@ -67,7 +67,8 @@ extension Synth {
         let slots = voices.slots
         // Bank, data-entry and portamento controllers can also be the
         // source of XG AC1/AC2 or GS CC1/CC2. Refresh held notes too.
-        if ch.pointee.assignable(cc) {
+        let assigned = ch.pointee.assignable(cc)
+        if assigned {
             switch cc {
             case 0, 5, 6, 32, 38, 65, 84: update(part, changes)
             default: break
@@ -76,6 +77,10 @@ extension Synth {
         switch cc {
         case 0, 32: return // Latched by the next Program Change.
         case 64, 66:
+            // Default SF2 routes do not read the pedals. Visit each
+            // gate once and keep the control tick on a moving voice.
+            // A pedal assignment, VL or a custom SF2 route still needs
+            // the full update, including previously latched controllers.
             voices.forPart(part) { v in
                 // MU100 §1.2.10. A VL sound ignores the pedal even
                 // if the part has since selected an ordinary instrument.
@@ -86,7 +91,16 @@ extension Synth {
                 if !v.pointee.pressed && !v.pointee.sostenuto && ch.pointee.cc[64] < 64 {
                     v.pointee.off(ch.pointee, rate)
                 }
+                if changes == nil {
+                    if assigned || v.pointee.vl || !v.pointee.region!.pointee.modulators.isEmpty {
+                        v.pointee.update(ch.pointee, rate, initial: false)
+                    } else if !v.pointee.steady {
+                        v.pointee.dirtied = true
+                    }
+                }
             }
+            if changes != nil { update(part, changes) }
+            return
         case 5, 65: return
         case 84:
             // MU100, MIDI Data Format 1.2.16. CC84 is independent of
@@ -120,6 +134,9 @@ extension Synth {
         case 91, 93, 94:
             update(part, changes, ControlChanges.sends)
             return
+        case 67:
+            update(part, changes, ControlChanges.tone | ControlChanges.level)
+            return
         case 71...74:
             if Profile.isXG(mode(part)) {
                 let target: Modify = switch cc {
@@ -129,6 +146,10 @@ extension Synth {
                 default: .brightness
                 }
                 ch.pointee[target] = value - 64
+            }
+            if cc == 71 || cc == 74 {
+                update(part, changes, ControlChanges.tone)
+                return
             }
         case 126, 127:
             // XG 1.35 p.15, SC-88 p.127 and SC-88Pro p.192 clear

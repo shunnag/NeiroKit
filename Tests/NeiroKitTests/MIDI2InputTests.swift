@@ -378,3 +378,33 @@ private func receive(_ live: LiveInstrument, _ packets: [(Int, [UInt32])],
     #expect(try play(62, midi2: true) == dry)
     #expect(try play(63, midi2: true) == wet)
 }
+
+@Test func pedalUpdatesInMIDI2PacketsRespectEveryNoteBoundary() throws {
+    let bank = try Fixture.bank().preparing([.init(bank: 0, program: 0)])
+    let live = try LiveInstrument(prepared: bank, sampleRate: 48_000, configuration: .init(profile: .xg))
+    let ref = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    var position = 0
+    var expected = [Float]()
+    func group(_ frames: Int, _ messages: [(UInt8, UInt8, UInt8)]) {
+        let words = packet(messages.map { status, a, b in
+            switch status {
+            case 0xb0: MIDI2ControlChange(5, 0, a, UInt32(b) << 25)
+            case 0x90: MIDI2NoteOn(5, 0, a, 0, 0, UInt16(b) << 9)
+            default: MIDI2NoteOff(5, 0, a, 0, 0, 0)
+            }
+        })
+        #expect(receive(live, [(position, words)], port: .a, group: 5) == messages.count)
+        for (status, a, b) in messages { #expect(ref.sendChannelMessage(status, a, b)) }
+        #expect(ref.sendChannelMessage(0xb0, 80, 0))
+        expected += ref.render(frames: frames)
+        position += frames
+    }
+    group(101, [(0x90, 69, 112)])
+    group(97, [(0xb0, 66, 127), (0x90, 72, 94), (0xb0, 64, 127)])
+    group(161, [(0x80, 69, 0), (0x80, 72, 0), (0xb0, 71, 88), (0xb0, 74, 37), (0xb0, 11, 113)])
+    group(257, [(0xb0, 64, 0), (0x90, 70, 91), (0xb0, 67, 127)])
+    group(163, [(0xb0, 66, 0), (0xb0, 67, 0), (0x80, 70, 0)])
+    let actual = sound(live, 197) + sound(live, position - 197, from: 197)
+    #expect(actual.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
+    #expect(live.overruns == 0)
+}

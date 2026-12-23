@@ -4,19 +4,41 @@ import Darwin
 import Foundation
 import NeiroKit
 
-// Compare physical CC sequences with one MIDI 2.0 Registered Controller
-// per edit. All controllers and the final note share one packet timestamp.
-struct HeldTuning {
+// Each trial starts with the same held chord. Compare the attack with a
+// control run that sends the same edits but omits only the final key.
+struct HeldChord {
     let rate: Double
     let frames: Int
     var report = true
     private static let group: UInt8 = 6
 
+    private enum Action {
+        case tuning(Int), hold, lift, capture, release, soft, brightness, resonance, sweep, expression
+
+        static let controls: [Self] = [.hold, .lift, .capture, .release, .soft,
+                                       .brightness, .resonance, .sweep, .expression]
+
+        var label: String {
+            if case .tuning(let count) = self { return String(count) }
+            return String(describing: self)
+        }
+
+        // Press the pedal while the keys are still down. Release the
+        // keys before starting the clock for a pedal-up measurement.
+        var heldBy: UInt8? {
+            switch self {
+            case .lift: 64
+            case .release: 66
+            default: nil
+            }
+        }
+    }
+
     private struct Packet {
         var words: [UInt32] = []
         var count = 0
 
-        init(midi2: Bool, edits: Int, hit: Bool) {
+        init(midi2: Bool, action: Action, hit: Bool) {
             func append(_ bytes: [UInt32], _ pair: MIDIMessage_64) {
                 if midi2 {
                     words.append(pair.word0)
@@ -27,18 +49,37 @@ struct HeldTuning {
                     count += bytes.count
                 }
             }
-            for i in 0..<edits {
-                let index = UInt32(i % 3)
-                let high = UInt32([2, 65, 62][i % 3] + (i / 3) % 7)
-                let low = UInt32((i * 17 + 31) % 96)
-                let value = high << 25 | low << 18
-                append([0xb06500, 0xb06400 | index, 0xb00600 | high, 0xb02600 | low],
-                       MIDI2RegisteredControl(HeldTuning.group, 0, 0, UInt8(index), value))
+            func control(_ number: UInt8, _ value: UInt8) {
+                let message = 0xb00000 | UInt32(number) << 8 | UInt32(value)
+                append([message], MIDI2ControlChange(HeldChord.group, 0, number, UInt32(value) << 25))
+            }
+            switch action {
+            case .hold: control(64, 127)
+            case .lift: control(64, 0)
+            case .capture: control(66, 127)
+            case .release: control(66, 0)
+            case .soft: control(67, 127)
+            case .brightness: control(74, 40)
+            case .resonance: control(71, 89)
+            case .sweep:
+                control(71, 89)
+                control(74, 40)
+                control(11, 106)
+            case .expression: control(11, 106)
+            case .tuning(let edits):
+                for i in 0..<edits {
+                    let index = UInt32(i % 3)
+                    let high = UInt32([2, 65, 62][i % 3] + (i / 3) % 7)
+                    let low = UInt32((i * 17 + 31) % 96)
+                    let value = high << 25 | low << 18
+                    append([0xb06500, 0xb06400 | index, 0xb00600 | high, 0xb02600 | low],
+                           MIDI2RegisteredControl(HeldChord.group, 0, 0, UInt8(index), value))
+                }
             }
             // Use a separate channel so a repeated key on the first
             // channel cannot terminate a held note.
             if hit {
-                append([0x91456f], MIDI2NoteOn(HeldTuning.group, 1, 69, 0, 0, 0xdfff))
+                append([0x91456f], MIDI2NoteOn(HeldChord.group, 1, 69, 0, 0, 0xdfff))
             }
         }
 
@@ -55,7 +96,8 @@ struct HeldTuning {
         }
     }
 
-    private func prepare(_ live: LiveInstrument, _ keys: Int, _ pcm: UnsafeMutableBufferPointer<Float>) {
+    private func prepare(_ live: LiveInstrument, _ keys: Int, _ action: Action,
+                         _ pcm: UnsafeMutableBufferPointer<Float>) {
         live.panic()
         for channel: UInt8 in 0...1 {
             precondition(live.send(0xb0 | channel, 91, 0) && live.send(0xb0 | channel, 93, 0))
@@ -65,25 +107,35 @@ struct HeldTuning {
         for i in 0..<keys {
             precondition(live.send(0x90, UInt8(60 + i - keys / 2), 96))
         }
-        // Hold the same notes for 256 samples at 96 kHz or 128 at
-        // 48 kHz, even when the measured block is larger than that.
-        var left = Int(rate) / 375
+        // Preserve the same sample age in every trial. Allow one frame
+        // for the pedal and key releases if we are timing a pedal lift.
+        var left = Int(rate) / 375 - (action.heldBy == nil ? 0 : 1)
         while left > 0 {
             let n = min(frames, left)
             live.render(into: .init(start: pcm.baseAddress, count: 2 * n))
             left -= n
         }
+        if let pedal = action.heldBy {
+            precondition(live.send(0xb0, pedal, 127))
+            for i in 0..<keys {
+                precondition(live.send(0x80, UInt8(60 + i - keys / 2), 0))
+            }
+            live.render(into: .init(start: pcm.baseAddress, count: 2))
+        }
     }
 
-    private func measure(_ bank: SoundFont, _ keys: Int, _ edits: Int, _ midi2: Bool,
+    private func measure(_ bank: SoundFont, _ keys: Int, _ action: Action, _ midi2: Bool,
                          _ trials: Int, _ iteration: Int, _ us: Double) throws -> (UInt64, Int) {
-        let live = try LiveInstrument(prepared: bank, sampleRate: rate, polyphony: 256, trimDefaultDelay: true)
-        let backing = Packet(midi2: midi2, edits: edits, hit: false)
-        let attack = Packet(midi2: midi2, edits: edits, hit: true)
+        let profile: MIDIProfile
+        if case .tuning = action { profile = .automatic } else { profile = .xg }
+        let live = try LiveInstrument(prepared: bank, sampleRate: rate, polyphony: 256,
+                                      trimDefaultDelay: true, configuration: .init(profile: profile))
+        let backing = Packet(midi2: midi2, action: action, hit: false)
+        let attack = Packet(midi2: midi2, action: action, hit: true)
         var reference = [Float](repeating: .nan, count: 2 * frames)
         backing.withList(midi2: midi2) { events in
             reference.withUnsafeMutableBufferPointer { pcm in
-                prepare(live, keys, pcm)
+                prepare(live, keys, action, pcm)
                 precondition(live.receiveTranslatingMIDI2(events, group: Self.group) == backing.count)
                 live.render(into: pcm)
             }
@@ -101,7 +153,7 @@ struct HeldTuning {
         try attack.withList(midi2: midi2) { events in
             try output.withUnsafeMutableBufferPointer { pcm in
                 for trial in -8..<trials {
-                    prepare(live, keys, pcm)
+                    prepare(live, keys, action, pcm)
                     let charged = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                     let start = mach_absolute_time()
                     let accepted = live.receiveTranslatingMIDI2(events, group: Self.group)
@@ -125,7 +177,7 @@ struct HeldTuning {
                         hash = (hash ^ UInt64(sample.bitPattern)) &* 1099511628211
                     }
                     guard let first, onset == nil || onset == first else {
-                        throw Failure("Missing or variable attack at \(keys) keys, \(edits) edits. Try the generated bank.")
+                        throw Failure("Missing or variable attack at \(keys) keys, \(action.label). Try the generated bank.")
                     }
                     onset = first
                 }
@@ -141,22 +193,26 @@ struct HeldTuning {
         }
         if report {
             let time = describe(times, us), charge = describe(cpu, 0.001)
-            print("\(iteration),\(Int(rate)),\(frames),\(keys),\(edits),\(midi2 ? 2 : 1),\(attack.count),\(trials),\(time),\(charge),\(late),\(lateCPU),\(both),\(onset!),\(String(hash, radix: 16))")
+            print("\(iteration),\(Int(rate)),\(frames),\(keys),\(action.label),\(midi2 ? 2 : 1),\(attack.count),\(trials),\(time),\(charge),\(late),\(lateCPU),\(both),\(onset!),\(String(hash, radix: 16))")
         }
         return (hash, onset!)
     }
 
-    func run(_ bank: SoundFont, _ trials: Int, _ rounds: Int, _ us: Double) throws {
+    func run(_ bank: SoundFont, _ trials: Int, _ rounds: Int, _ us: Double, controls: Bool = false) throws {
+        let actions: [Action] = controls ? Action.controls : [1, 3, 48].map(Action.tuning)
         if report {
-            print("round,rate,frames,keys,edits,midi,messages,trials,mean,p99,max,cpu,cpu99,cpuMax,late,lateCPU,both,onset,hash")
+            let field = controls ? "control" : "edits"
+            print("round,rate,frames,keys,\(field),midi,messages,trials,mean,p99,max,cpu,cpu99,cpuMax,late,lateCPU,both,onset,hash")
         }
         for iteration in 0..<rounds {
             for keys in [0, 1, 8, 32, 96] {
-                for edits in [1, 3, 48] {
-                    let reverse = (iteration + keys + edits) % 2 == 1
-                    let a = try measure(bank, keys, edits, reverse, trials, iteration, us)
-                    let b = try measure(bank, keys, edits, !reverse, trials, iteration, us)
-                    if a != b { throw Failure("PCM or onset mismatch at \(keys) keys, \(edits) edits") }
+                for (index, action) in actions.enumerated() {
+                    let order: Int
+                    if case .tuning(let edits) = action { order = edits } else { order = index }
+                    let reverse = (iteration + keys + order) % 2 == 1
+                    let a = try measure(bank, keys, action, reverse, trials, iteration, us)
+                    let b = try measure(bank, keys, action, !reverse, trials, iteration, us)
+                    if a != b { throw Failure("PCM or onset mismatch at \(keys) keys, \(action.label)") }
                 }
             }
         }

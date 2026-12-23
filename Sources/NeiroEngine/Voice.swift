@@ -15,7 +15,16 @@ struct Voice {
     var percussion: Bool { drumPreset != nil }
     var age: UInt64 = 0
     var pitchKey = 0, velocity = 0
-    var pressed = false, sostenuto = false, dirtied = false, wrapped = false, steady = false
+    var pressed = false, sostenuto = false
+    // A new pitch source supersedes a pending filter-only tick. A
+    // later cutoff edit must never downgrade a full tick to a filter.
+    private enum Refresh: UInt8 { case none, filter, all }
+    private var refresh = Refresh.none
+    var dirtied: Bool {
+        get { refresh != .none }
+        set { refresh = newValue ? .all : .none }
+    }
+    var wrapped = false, steady = false
     // Set at a control tick. Merely entering sustain between two ticks
     // does not mean the final value has reached the filter yet.
     var envelopeHeld = false
@@ -275,6 +284,15 @@ struct Voice {
             let volume = applying(.volume, to: velocity, mask, ch)
             setLevel(ch, applying(.expression, to: volume, mask, ch))
         }
+        if fields & ControlChanges.filter != 0 {
+            var base = layer.pointee.gen[.filterCutoff]
+            if velocity <= layer.pointee.filterVelocityLimit {
+                base = applying(.cutoff, to: base, mask, ch)
+            }
+            let edits = ch.modify &+ userEdits
+            cutoff = editedCutoff(base, ch, edits[.brightness])
+            q = editedResonance(layer.pointee.gen[.filterQ], edits[.resonance])
+        }
         if fields & ControlChanges.pan != 0 {
             setPan(ch, applying(.pan, to: layer.pointee.gen[.pan], mask, ch))
         }
@@ -283,6 +301,11 @@ struct Voice {
             let chorus = applying(.chorus, to: layer.pointee.gen[.chorus], mask, ch)
             setSends(ch, reverb, chorus)
         }
+    }
+
+    @inline(__always)
+    private func editedResonance(_ base: Float, _ resonance: Int) -> Float {
+        base.plusProduct(Float(resonance + Int(drumKey.resonance)), 2)
     }
 
     @inline(__always)
@@ -327,7 +350,16 @@ struct Voice {
                 // Level, pan and sends go straight to the mixer. A steady
                 // source needs no new pitch step or filter coefficients.
                 // Moving sources retain the event-aligned control tick.
-                if !steady || fields & (ControlChanges.pitch | ControlChanges.vibrato) != 0 { dirtied = true }
+                if fields & (ControlChanges.pitch | ControlChanges.vibrato) != 0 {
+                    dirtied = true
+                } else if fields & ControlChanges.filter != 0 {
+                    // Bypass transitions clear filter history. Apply the
+                    // final coefficients only when rendering the next sample.
+                    let fixed = filterEnvelopeOnly || (steady && expression == nil && pitchEnv == 0)
+                    if refresh != .all { refresh = fixed ? .filter : .all }
+                } else if !steady {
+                    dirtied = true
+                }
                 change(ch, layer, fields)
                 return
             }
@@ -352,7 +384,7 @@ struct Voice {
         pitchVibrato = g[.vibLFOPitch].plusProduct(Float(edits[.vibratoDepth]), 2)
         setLevel(ch, g[.attenuation])
         gain *= amplitude
-        g[.filterQ] = g[.filterQ].plusProduct(Float(edits[.resonance] + Int(drumKey.resonance)), 2)
+        g[.filterQ] = editedResonance(g[.filterQ], edits[.resonance])
         g[.vibLFOFrequency] = g[.vibLFOFrequency].plusProduct(Float(edits[.vibratoRate]), 25)
         func timeOffset(_ target: Generator, _ amount: Int, in g: inout Generators) {
             if amount > 0 && g[target] <= -32_768 { g[target] = -12_000 }
@@ -481,10 +513,11 @@ struct Voice {
             if audible && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
             return
         }
-        if filterEnvelopeOnly && !dirtied {
+        if refresh == .filter || (filterEnvelopeOnly && !dirtied) {
             controlCutoff = cutoff.plusProduct(filterEnv, modulationValue(level))
             envelopeHeld = modulation.stage == .sustain || modulation.stage == .done
-            steady = envelopeHeld
+            steady = filterEnv == 0 || envelopeHeld
+            refresh = .none
             if audible {
                 if fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
                 else { filter.configure(rate, controlCutoff, q) }
