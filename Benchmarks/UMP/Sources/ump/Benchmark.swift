@@ -5,7 +5,7 @@ import Foundation
 import NeiroKit
 import NeiroTestSupport
 
-private struct Failure: LocalizedError {
+struct Failure: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
 }
@@ -123,6 +123,7 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
 @main struct Benchmark {
     static let usage = """
     Usage: ump [--bank PATH] [--trials N] [--rounds N]
+           ump --held-tuning [--bank PATH] [--rate HZ] [--frames N] [--trials N] [--rounds N]
            ump --boundary N
            ump --channel-boundary N
            ump --self-test
@@ -131,6 +132,9 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     A split in one packet or one batch fails the command. Separate sends may split.
     By default, run 3 rounds of 4096 trials per input path with a generated sine.
     Supply an SF2 with an audible attack in the first 64 frames of bank 0, program 0.
+    Use --held-tuning for 1, 3 and 48 tuning edits under a held chord.
+    Choose 48000 or 96000 Hz and a power of two from 16 to 512 frames.
+    Defaults are 96000 Hz, 64 frames, 256 trials, 3 rounds. Use native arm64 for CPU timing.
     Times are in microseconds. No MIDI ports or audio devices are opened.
     """
 
@@ -144,7 +148,9 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
 
     static func run(_ args: [String]) throws {
         var path: String?
-        var trials = 4096, rounds = 3
+        let heldTuning = args.first == "--held-tuning"
+        var tuning = HeldTuning(rate: 96_000, frames: 64)
+        var trials = heldTuning ? 256 : 4096, rounds = 3
         let channels = args.first == "--channel-boundary"
         let boundary = channels || args.first == "--boundary"
         if args == ["--help"] { print(usage); return }
@@ -155,7 +161,7 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
             trials = 8
             rounds = 1
         } else {
-            var remaining = args.makeIterator()
+            var remaining = args.dropFirst(heldTuning ? 1 : 0).makeIterator()
             var seen = Set<String>()
             while let flag = remaining.next() {
                 guard let value = remaining.next(), seen.insert(flag).inserted else { invalid() }
@@ -163,6 +169,12 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
                 case "--bank":
                     guard !value.isEmpty else { invalid() }
                     path = value
+                case "--rate" where heldTuning:
+                    guard let n = Int(value), n == 48_000 || n == 96_000 else { invalid() }
+                    tuning = HeldTuning(rate: Double(n), frames: tuning.frames)
+                case "--frames" where heldTuning:
+                    guard let n = Int(value), (16...512).contains(n), n.nonzeroBitCount == 1 else { invalid() }
+                    tuning = HeldTuning(rate: tuning.rate, frames: n)
                 case "--trials":
                     guard let n = Int(value), (1...1_000_000).contains(n) else { invalid() }
                     trials = n
@@ -187,6 +199,14 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
         var info = mach_timebase_info_data_t()
         precondition(mach_timebase_info(&info) == KERN_SUCCESS)
         let us = Double(info.numer) / Double(info.denom) / 1_000
+        if args == ["--self-test"] {
+            tuning.report = false
+            try tuning.run(bank, trials, rounds, us)
+        }
+        if heldTuning {
+            try tuning.run(bank, trials, rounds, us)
+            return
+        }
         print("round,rate,traffic,mode,messages,trials,send50,send99,send999,sendMax,total50,total99,total999,totalMax,late,first,last,hash")
         for iteration in 0..<rounds {
             for rate in [48_000.0, 96_000.0] {

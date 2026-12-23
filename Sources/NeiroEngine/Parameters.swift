@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 extension Synth {
-    func dataEntry(_ part: Int, _ cc: Int, _ value: Int) {
+    func dataEntry(_ part: Int, _ cc: Int, _ value: Int,
+                   _ changes: UnsafeMutablePointer<ControlChanges>? = nil) {
         let ch = channels + part
         let nrpn = ch.pointee.nrpn, msb = ch.pointee.paramMSB, lsb = ch.pointee.paramLSB
         if !ch.pointee.receive[nrpn ? .nonRegistered : .registered] { return }
@@ -42,7 +43,10 @@ extension Synth {
                 }
             default: return
             }
-            update(part)
+            // Live tuning defers only RPN changes with no assigned or
+            // custom data sources. A region with custom modulators
+            // still asks Voice.update for a full generator pass.
+            update(part, changes, changes == nil ? ControlChanges.all : ControlChanges.tuning)
             return
         }
 

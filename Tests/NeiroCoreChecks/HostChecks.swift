@@ -66,6 +66,7 @@ enum HostChecks {
             let first = $0.baseAddress!
             neiro_live_render_planar(live, first, first + 128, 128, 1)
         }
+        TuningChecks.run(live)
         MIDI2InputChecks.run(live)
         PacketInputChecks.run(live)
         precondition(Storage.rejectNextAllocation)

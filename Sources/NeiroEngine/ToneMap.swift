@@ -98,7 +98,7 @@ struct LabelHints {
 struct ToneLayout {
     let mixed, honky2, effectAtBass: Bool
     let sharedGSKit: Int?
-    let hasDanceKit: Bool
+    let hasDanceKit, usesTuningData: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
@@ -119,6 +119,9 @@ struct ToneLayout {
         gsKitKeys = PercussionMap.effectsKeys(presets)
         sharedGSKit = GSKitHints.source(presets)
         hasDanceKit = Bank.find(128, 26, in: presets) != nil
+        usesTuningData = presets.contains { p in
+            p.regions.contains { $0.modulators.contains(where: \.usesTuningData) }
+        }
     }
 }
 

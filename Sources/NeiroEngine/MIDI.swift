@@ -98,7 +98,7 @@ extension Synth {
             else { ch.pointee.paramLSB = value }
             return
         case 6, 38, 96, 97:
-            dataEntry(part, cc, value)
+            dataEntry(part, cc, value, changes)
             return
         case 2, 4, 13:
             // No default SF2 route reads breath, foot or CC13. Preserve

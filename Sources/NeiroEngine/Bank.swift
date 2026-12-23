@@ -117,7 +117,8 @@ struct Region {
     // the routes and the mask explicitly for mapped and prepared regions.
     mutating func setModulators(_ routes: UnsafeBufferPointer<Modulator>) {
         modulators = routes
-        fullUpdateFor = routes.reduce(0) { $0 | $1.affectedControls }
+        let initial: UInt8 = routes.isEmpty ? 0 : ControlChanges.latched
+        fullUpdateFor = routes.reduce(initial) { $0 | $1.affectedControls }
     }
 
     // A prepared buffer starts at the region's first sample.
