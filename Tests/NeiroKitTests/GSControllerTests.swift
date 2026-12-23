@@ -97,7 +97,8 @@ private let sources: [([UInt8], [UInt8])] = [
     s.send(Wire.gsReset + edit(0x10, 76) + note + [0xe0, 0, 0])
     #expect(abs(frequency(s.render(frames: 4096)) - 220) < 1)
     s.send([0xe0, 127, 127, 0xb0, 101, 0, 100, 0, 6, 0, 38, 50])
-    #expect(abs(frequency(s.render(frames: 4096)) - 452.89) < 1)
+    // SC-88Pro p. 192. Data Entry LSB does not add fractional semitones.
+    #expect(abs(frequency(s.render(frames: 4096)) - 440) < 1)
     s.send(edit(0x10, 88))
     #expect(abs(frequency(s.render(frames: 4096)) - 1760) < 1)
     s.send([0xe0, 0, 0])

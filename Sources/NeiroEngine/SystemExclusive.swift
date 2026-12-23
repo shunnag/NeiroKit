@@ -430,6 +430,7 @@ extension Synth {
         case 0x23:
             guard (40...88).contains(value) else { return }
             ch.pointee.bendSemitones = value - 64
+            ch.pointee.bendCents = 0
             ch.pointee.vl.setUpper(value - 64)
         case 0x1d...0x22, 0x24...0x28, 0x4d...0x66:
             ch.pointee.xgControls.set(XGControls.index(low), value)

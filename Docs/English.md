@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.40.0.** On Apple Silicon, [parts playing in unison](Live.md#同じ鍵を複数パートで鳴らす) can share the cost of interpolation while keeping their own volume and filters.
+**New in 0.41.0.** [Pitch bend range](#pitch-bend-range) now uses whole semitones in GS and XG. GM1 and an unspecified receiver still respond to cents.
 
-**Added in 0.39.0.** [GS and XG detune](#part-tuning-in-hertz) now keeps its range in hertz when you transpose a melodic part. A 1 Hz offset stays at 1 Hz when you go up an octave.
+**Added in 0.40.0.** On Apple Silicon, [parts playing in unison](Live.md#同じ鍵を複数パートで鳴らす) can share the cost of interpolation while keeping their own volume and filters.
 
 <details>
-<summary>Changes in 0.9.0 through 0.38.0</summary>
+<summary>Changes in 0.9.0 through 0.39.0</summary>
+
+**Added in 0.39.0.** [GS and XG detune](#part-tuning-in-hertz) now keeps its range in hertz when you transpose a melodic part. A 1 Hz offset stays at 1 Hz when you go up an octave.
 
 **Added in 0.38.0.** NeiroPlayer can [resume a song after an output change](#resume-after-an-output-change). Check the new output, then press Space to continue.
 
@@ -135,7 +137,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.40.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.41.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -191,6 +193,18 @@ When the output changes, `play` stays suspended. A paused player with `isWaiting
 The player handles [engine configuration changes](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange), a change of the Mac’s default output, and [device removal on iOS](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes). Sound may already be playing on the new route before notification. iOS session interruptions and media service loss still end playback.
 
 The player keeps the synthesis and effect state, up to two seconds of audio for device latency, and up to about 0.43 seconds for scheduling and clock checks. It estimates the last presented frame from render completions and the output latency. You may hear a brief repeat. The option defaults to `false`, so existing clients still receive an error if a change stops the engine. The player leaves the system route and buffer size unchanged.
+
+### Pitch bend range
+
+For RPN 0, 0, an unspecified receiver and GM1 use CC6 in semitones and CC38 in cents, up to 99 cents. After a GS or XG reset, the receiving module uses whole semitones. This also applies to a MIDI 2.0 Registered Controller after translation. The low byte still works for fine tuning and can independently drive an assignable part control.
+
+- GS accepts 0–24 semitones for pitch bend and −24 to +24 semitones for coarse tuning. NeiroKit keeps the previous setting on out-of-range CC6 values. This edge case is unverified on hardware.
+- XG follows the [XG specification](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=14) for bend ranges through 127 semitones. Individual instruments can have lower limits. Both XGlite profiles follow XG here because their receiver charts list RPN support without specifying fractional values.
+- To select a one-octave bend on channel 1, send `B0 65 00 64 00 06 0C 26 00` in hex. Send `B0 65 7F 64 7F` to deselect the parameter. The result also depends on the SoundFont's pitch modulators and any separate downward bend range in VL mode. Previous snapshots keep their stored settings until the next bend range edit.
+
+#### Fine tuning
+
+RPN 0, 1 uses [14-bit tuning](https://midi.org/midi-1-0-control-change-messages) at 100/8192 cent per step. CC6 set to 96 and CC38 set to 0 raise the pitch by 50 cents. Sending the same LSB twice leaves the pitch unchanged. After an NRPN edit, send both RPN selectors again. As in the [MU100 MIDI data format](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=32), CC121 centers the pitch wheel and clears the selection while retaining the bend range and tuning.
 
 ### Part tuning in hertz
 
@@ -313,7 +327,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.40.0, `--compare` defaults to the local Git tag `0.39.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.41.0, `--compare` defaults to the local Git tag `0.40.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -343,7 +357,7 @@ On Apple Silicon, two voices at the same sample position, step and filter band c
 
 To check the difference under load, run `Scripts/benchmark-replacements.sh --compare --rounds 6 "/path/to/bank.sf2" 96000 16 160 trace 1024 1,32 held,tails,mixed`. Repeat with 32 and 64 frames. Choose an even number of rounds from 2 to 20. Each round reverses the order of the two builds. The first CSV column identifies the round. Match each workload within a round to compare CPU time, p99 and missed deadlines. The script requires matching events and PCM hashes across all runs. It measures the time to submit and render a block. Output hardware adds latency.
 
-To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.39.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
+To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.40.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
 
 For layered parts, compare `layered,detuned,staggered` as the last argument. All three cases use the same prepared piano and different volume, pan and brightness settings on each part. They start at the same pitch and time, with independent pitch bends, or in three groups a block apart, respectively. Compare `cpuMean`, `p99`, `late` and `lateCPU` for matching workloads. The benefit depends on how often the same samples occur at the same playback position and speed.
 
@@ -380,7 +394,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare-timing --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.39.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.40.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -414,7 +428,7 @@ Run `Scripts/benchmark.sh --breath-cpu --compare --seconds 4` at 48 and 96 kHz. 
 
 ### Measuring chords with vibrato
 
-Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.39.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
+Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.40.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
 
 - `plain` sets the wheel to zero. The SoundFont can still add its own modulation.
 - `pitch` raises CC1 to 96. `level` adds XG amplitude modulation at depth 32.

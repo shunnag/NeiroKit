@@ -551,6 +551,35 @@ XG モードでは [MU100 のドラム表](https://data.yamaha.com/files/downloa
 
 XG の効果音キット 1・2 は通常ドラムとは離鍵の扱いが異なります。XG Format 1.26 のキット別初期値（49〜50 ページ）と [P-515 の効果音表](https://download.yamaha.com/files/tcm%3A39-1204367#page=9) に合わせ、原則として Note Off を受けます。MU50 は仕様書に例外の記載があります。
 
+### ピッチベンドの幅を指定する
+
+RPN 0, 0 のデータエントリーで上下のピッチベンド幅を設定できます。チャンネル 1 を 12 半音に設定し、ラの音を 1 オクターブ上まで上げる例です。数値は MIDI ステータスを除き 10 進数です。
+
+```swift
+synth.send([0xb0, 101, 0, 100, 0, 6, 12, 38, 0])
+synth.send([0xb0, 101, 127, 100, 127])  // RPN の選択を解除
+synth.send([0x90, 69, 110, 0xe0, 127, 127])
+```
+
+| 受信中のモード | CC6 の単位と範囲 | CC38 を 50 にしたとき |
+| --- | --- | --- |
+| モード未指定・GM1 | 0〜127 半音 | 50 セント加算 |
+| SC-55・SC-55 マップ・SC-88・SC-88Pro | 0〜24 半音 | 変化なし |
+| XG・XGlite・XGlite 拡張 | 0〜127 半音 | 変化なし |
+| MT-32 | 0〜24 半音 | 変化なし |
+
+- [MIDI の RPN 一覧](https://midi.org/midi-1-0-control-change-messages)では、上位が半音、下位がセントです。モード未指定と GM1 では、これまでどおり下位を最大 99 セントとして扱います。初期設定が自動でも、GS Reset や XG System On を受信した後は対応するモードの規則を使います。GS Mode 2 ではポートごとに選びます。
+- [SC-55](https://cdn.roland.com/assets/media/pdf/SC-55_OM.pdf#page=75)、[SC-88](https://cdn.roland.com/assets/media/pdf/SC-88_OM.pdf#page=127)、[SC-88Pro](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=192) では半音単位です。GS で RPN 0, 2 の粗調整は 40〜88（−24〜+24 半音）を受け付けます。NeiroKit では範囲外の CC6 は前の設定を保ち、増減は上下限で止めます。実機で範囲外の挙動は確認していません。
+- [XG 仕様書 1.35](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=14) に合わせ、CC38 は幅に加算しません。[MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=31) は上限が 24 半音です。NeiroKit の XG モードでは仕様書の広い範囲を使います。XGlite 2 種は受信チャートに RPN の詳細がないため、この設定に XG と同じ規則を適用しています。
+- 通常の SF2 のベンド経路を使い、ほかに音程を変える指定がなければ、440 Hz に幅 12 半音、下位 50 で上端までベンドすると、GS・XG では 880 Hz、モード未指定・GM1 では約 905.8 Hz です。VL の下向きの幅を指定したときは[専用の設定](#vl-音色の演奏制御)も有効です。
+- CC38 は RPN 0, 1 の微調整や、XG の AC1 など別に割り当てた制御に引き続き使えます。MIDI 2.0 の Registered Controller を変換した後も同じ規則です。旧版で保存した端数のあるベンド幅は復元でき、次の幅の設定から新しい規則になります。
+
+#### 細かく調律するとき
+
+RPN 0, 1 は 14 ビットの値です。中心から 1 ステップで 100 / 8192 セント変わります。例えば CC6 を 96、CC38 を 0 にすると +50 セントです。同じ下位バイトを繰り返しても音程は変わりません。NRPN で別のパラメーターを操作した後は、RPN の MSB と LSB を両方送り直します。
+
+CC121 はベンドを中央に戻し、パラメーターの選択を解除します。設定済みのベンド幅と調律は保ちます。[MU100 の MIDI データ形式](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=32)も参照してください。
+
 ### GS と XG の音程を Hz 単位でずらす
 
 同じ音色を複数のパートで重ねるとき、片方だけを少しずらすと、うなりを作れます。GS の [Pitch Offset Fine](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=199) と XG の [Detune](https://data.yamaha.com/files/download/other_assets/9/321739/read_aoyama.pdf#page=167) は 0.1 Hz 単位です。RPN 1 の微調整はセント単位で、別に設定できます。

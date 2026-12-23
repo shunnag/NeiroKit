@@ -5,23 +5,41 @@ extension Synth {
         let ch = channels + part
         let nrpn = ch.pointee.nrpn, msb = ch.pointee.paramMSB, lsb = ch.pointee.paramLSB
         if !ch.pointee.receive[nrpn ? .nonRegistered : .registered] { return }
-        if mode(part) == Profile.mt32 && (nrpn || msb != 0 || lsb != 0 || cc != 6 || value > 24) { return }
+        let profile = mode(part)
+        if profile == Profile.mt32 && (nrpn || msb != 0 || lsb != 0 || cc != 6 || value > 24) { return }
         if !nrpn {
             if msb != 0 { return }
+            let gs = Profile.isGS(profile)
             let delta = cc == 96 ? 1 : cc == 97 ? -1 : 0
             switch lsb {
             case 0:
-                if delta != 0 { ch.pointee.bendSemitones = min(127, max(0, ch.pointee.bendSemitones + delta)) }
-                else if cc == 6 { ch.pointee.bendSemitones = value }
-                else { ch.pointee.bendCents = min(value, 99) }
-                if ch.pointee.xgPart && cc != 38 { ch.pointee.vl.setUpper(ch.pointee.bendSemitones) }
+                // GS and XG receivers specify pitch bend in whole semitones.
+                // CC38 still reaches assigned part controls in controllers().
+                let whole = gs || Profile.isXG(profile)
+                if cc == 38 {
+                    if whole { return }
+                    ch.pointee.bendCents = min(value, 99)
+                } else {
+                    let limit = gs ? 24 : 127
+                    if delta == 0 && value > limit { return }
+                    let width = delta == 0 ? value : min(limit, max(0, ch.pointee.bendSemitones + delta))
+                    ch.pointee.bendSemitones = width
+                    // A snapshot from an earlier version may still have cents.
+                    if whole { ch.pointee.bendCents = 0 }
+                    if ch.pointee.xgPart { ch.pointee.vl.setUpper(width) }
+                }
             case 1:
                 let fine = ch.pointee.fine
                 if delta != 0 { ch.pointee.fine = min(16_383, max(0, fine + delta)) }
                 else { ch.pointee.fine = cc == 6 ? (value << 7) | (fine & 127) : (fine & ~127) | value }
             case 2:
-                if delta != 0 { ch.pointee.coarse = min(127, max(0, ch.pointee.coarse + delta)) }
-                else if cc == 6 { ch.pointee.coarse = value }
+                let range = gs ? 40...88 : 0...127
+                if delta != 0 {
+                    ch.pointee.coarse = min(range.upperBound, max(range.lowerBound, ch.pointee.coarse + delta))
+                } else if cc == 6 {
+                    guard range.contains(value) else { return }
+                    ch.pointee.coarse = value
+                }
             default: return
             }
             update(part)
@@ -29,7 +47,7 @@ extension Synth {
         }
 
         if cc != 6 { return }
-        if mode(part) == Profile.xg {
+        if profile == Profile.xg {
             if msb == 1 {
                 if lsb == 34 {
                     ch.pointee.vl.depth = UInt8(value)

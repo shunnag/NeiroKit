@@ -400,8 +400,9 @@ private func nativeBlock(_ high: UInt8, _ mid: UInt8, _ low: UInt8, _ data: [UIn
         }
         #expect(different == 0, "Equivalent bend range of \(width) semitones, additional edits: \(withEdits)")
         // Changing the RPN later must leave the explicit low range in force.
-        automatic.send([0xb0, 38, 50, 0xe0, 0, 0])
-        explicit.send([0xb0, 38, 50, 0xe0, 0, 0])
+        let next: UInt8 = width == 24 ? 23 : width + 1
+        automatic.send([0xb0, 6, next, 38, 50, 0xe0, 0, 0])
+        explicit.send([0xb0, 6, next, 38, 50, 0xe0, 0, 0])
         asymmetric.send([0xe0, 0, 0])
         let held = explicit.render(frames: 3_000)
         #expect(held == asymmetric.render(frames: 3_000))

@@ -128,6 +128,20 @@ private func receive(_ live: LiveInstrument, _ packets: [(Int, [UInt32])],
     #expect(pcm == sound(ref, 4096))
 }
 
+@Test func midi2BendRangeUsesTheActiveReceiverForFractionalValues() throws {
+    let bank = try Fixture.bank().preparing([.init(bank: 0, program: 0)])
+    for profile: MIDIProfile in [.gm, .sc88Pro, .xg, .xgLite] {
+        let live = try LiveInstrument(prepared: bank, sampleRate: 48_000, configuration: .init(profile: profile))
+        // The upper 14 bits contain zero semitones and 50 cents.
+        let changes = packet([MIDI2RegisteredControl(0, 0, 0, 0, 50 << 18),
+                              MIDI2PitchBend(0, 0, .max), MIDI2NoteOn(0, 0, 69, 0, 0, .max)])
+        #expect(receive(live, [(0, changes)]) == 3)
+        let hz = frequency(sound(live, 8192), rate: 48_000)
+        #expect(abs(hz - (profile == .gm ? 452.893 : 440)) < 1)
+        #expect(live.overruns == 0)
+    }
+}
+
 @Test func midi2SkipsUnsupportedMessagesWithoutPlayingContinuationWords() throws {
     let live = try readyInstrument()
     let invalid: [UInt32] = [
