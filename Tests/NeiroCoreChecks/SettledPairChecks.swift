@@ -19,6 +19,7 @@ enum SettledPairChecks {
         }
         let layers = try! storage.make(2) { tone.pointee.regions[0] }
         let output = try! GuardedPair(storage, width: 66)
+        var repeated = try! PairWindowChecks(storage, tone.pointee.regions[0])
         var checked = 0, rejected = 0
         for (depth, samePCM) in [(0, false), (0, true), (16, false), (24, false)] {
             var bank = original
@@ -86,6 +87,9 @@ enum SettledPairChecks {
                     return v
                 }
                 var a = make(0), b = make(1)
+                if depth == 0 {
+                    repeated.trial(a, b, frames: n, movingAt: rate, index: k)
+                }
                 var x = a, y = b
                 output.reset()
                 let ok = depth == 0
@@ -139,6 +143,7 @@ enum SettledPairChecks {
             }
         }
         precondition(checked == 327680 && rejected == 2048)
+        repeated.verify()
         print("Verified \(checked) paired samples across settled filter ticks and \(rejected) fallbacks")
     }
 }

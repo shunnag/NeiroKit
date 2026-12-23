@@ -2,6 +2,79 @@
 import simd
 
 #if arch(arm64)
+// Coincident parts may read the same two sample streams. Keep only the
+// interpolated values, before any gain, envelope or filter. A MIDI key
+// selects a slot, but never determines whether its data can be used.
+struct PairWindows: BitwiseCopyable {
+    static let threshold = 192
+
+    // A single hi-hat can occupy the last slot in a large voice pool.
+    // Exclude the unused gap between the two ranges without scanning
+    // for holes inside either range.
+    @inline(__always)
+    static func isDense(_ order: VoiceSlots) -> Bool {
+        order.lower &+ max(0, order.limit &- order.upper) >= threshold
+    }
+
+    private static let capacity = UInt64.bitWidth
+    private struct Entry: BitwiseCopyable {
+        var pcmA, pcmB, bandA, bandB: UnsafePointer<Float>?
+        var position = SIMD2<Double>.zero
+        var stride = SIMD2<Double>.zero
+    }
+
+    struct Window {
+        let samples: UnsafeMutablePointer<SIMD2<Float>>
+        let bit: UInt64
+        let hit: Bool
+    }
+
+    private let entries: UnsafeMutablePointer<Entry>
+    private let samples: UnsafeMutablePointer<SIMD2<Float>>
+    private var valid: UInt64 = 0
+
+    init(_ storage: Storage) throws {
+        entries = try storage.buffer(repeating: Entry(), count: Self.capacity).baseAddress!
+        samples = try storage.buffer(repeating: SIMD2<Float>.zero, count: Self.capacity * Mix.blockSize).baseAddress!
+    }
+
+    // Every voice in this block renders the same number of frames.
+    // Never carry samples across a block, a MIDI message or a restore.
+    @inline(__always)
+    mutating func beginBlock() {
+        valid = 0
+    }
+
+    @inline(__always)
+    mutating func window(_ a: borrowing Voice, _ b: borrowing Voice,
+                         _ pcmA: UnsafePointer<Float>, _ pcmB: UnsafePointer<Float>) -> Window? {
+        let index = a.pitchKey & (Self.capacity - 1)
+        let entry = entries + index
+        let dest = samples + (index &* Mix.blockSize)
+        let bit = UInt64(1) &<< index
+        let position = SIMD2(a.position, b.position)
+        let step = SIMD2(a.stride, b.stride)
+        let bandA = a.resampler.band, bandB = b.resampler.band
+        // Keep the first successful pair for each slot. When other
+        // parts are detuned or entered later, avoid repeatedly writing
+        // a whole window for inputs that will never be read again.
+        if valid & bit != 0 {
+            guard entry.pointee.pcmA == pcmA, entry.pointee.pcmB == pcmB,
+                  entry.pointee.position == position, entry.pointee.stride == step,
+                  entry.pointee.bandA == bandA, entry.pointee.bandB == bandB else { return nil }
+            return Window(samples: dest, bit: bit, hit: true)
+        }
+        entry.pointee = Entry(pcmA: pcmA, pcmB: pcmB, bandA: bandA, bandB: bandB,
+                              position: position, stride: step)
+        return Window(samples: dest, bit: bit, hit: false)
+    }
+
+    @inline(__always)
+    mutating func finish(_ window: Window) {
+        valid |= window.bit
+    }
+}
+
 extension Voice {
     // A pair always has two independent filters and volume envelopes. The
     // resamplers may also be able to read the same table row, or even the
@@ -35,6 +108,48 @@ extension Voice {
             }
             return SIMD2<Double>(SIMD2(left, right))
         }
+    }
+
+    @inline(__always)
+    private static func writeWindow(_ a: inout Voice, _ b: inout Voice,
+                                    _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                    _ frames: Int, _ rate: Double?, _ source: PairInput,
+                                    _ layout: PairInput.Layout, _ samples: UnsafeMutablePointer<SIMD2<Float>>) -> Bool {
+        if let rate {
+            return renderMoving(&a, &b, outA, outB, frames, rate, source, layout, write: samples)
+        }
+        renderPair(&a, &b, outA, outB, frames, source, layout, write: samples)
+        return true
+    }
+
+    // Only prepared, fixed-pitch pairs entirely inside their sample or
+    // loop qualify. A filter envelope may still change during the block.
+    @inline(never)
+    private static func renderWindow(_ a: inout Voice, _ b: inout Voice,
+                                     _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                     _ frames: Int, _ pcmA: UnsafePointer<Float>, _ pcmB: UnsafePointer<Float>,
+                                     _ windows: UnsafeMutablePointer<PairWindows>, _ window: PairWindows.Window,
+                                     _ rate: Double?) -> Bool {
+        let source = PairInput(a: a.resampler, b: b.resampler, pcmA: pcmA, pcmB: pcmB, originA: 15, originB: 15)
+        if window.hit {
+            if let rate {
+                return renderMoving(&a, &b, outA, outB, frames, rate, source, .separate, read: window.samples)
+            }
+            renderPair(&a, &b, outA, outB, frames, source, .separate, read: window.samples)
+            return true
+        }
+        // A filter may switch to bypass partway through a block. Only
+        // expose the new data after the entire pair rendered successfully.
+        switch source.layout(a, b) {
+        case .separate:
+            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .separate, window.samples) else { return false }
+        case .aligned:
+            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .aligned, window.samples) else { return false }
+        case .identical:
+            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .identical, window.samples) else { return false }
+        }
+        windows.pointee.finish(window)
+        return true
     }
 
     // Keep the two Float lanes together through both multiplies. A negative
@@ -107,7 +222,9 @@ extension Voice {
     @inline(__always)
     private static func renderPair(_ a: inout Voice, _ b: inout Voice,
                                    _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
-                                   _ frames: Int, _ source: PairInput, _ layout: PairInput.Layout) {
+                                   _ frames: Int, _ source: PairInput, _ layout: PairInput.Layout,
+                                   read: UnsafePointer<SIMD2<Float>>? = nil,
+                                   write: UnsafeMutablePointer<SIMD2<Float>>? = nil) {
         var x1 = SIMD2(a.filter.x1, b.filter.x1), x2 = SIMD2(a.filter.x2, b.filter.x2)
         var y1 = SIMD2(a.filter.y1, b.filter.y1), y2 = SIMD2(a.filter.y2, b.filter.y2)
         let a1 = SIMD2(a.filter.a1, b.filter.a1), a2 = SIMD2(a.filter.a2, b.filter.a2)
@@ -119,7 +236,8 @@ extension Voice {
         var p = SIMD2(a.position, b.position)
         let step = SIMD2(a.stride, b.stride)
         for i in 0..<frames {
-            let samples = source.sample(simd_long(p * 1024), layout)
+            let samples = read.map { SIMD2<Double>($0[i]) } ?? source.sample(simd_long(p * 1024), layout)
+            write?[i] = SIMD2<Float>(samples)
             p += step
             let input = samples.addingProduct(.init(repeating: 2), x1) + x2
             let next = (-(a1 * y1)).addingProduct(b0, input).addingProduct(-a2, y2)
@@ -140,9 +258,14 @@ extension Voice {
     // the single-voice path. Both voices stay untouched on failure.
     @inline(never)
     static func pair(_ a: inout Voice, _ b: inout Voice, _ outA: UnsafeMutablePointer<Float>,
-                     _ outB: UnsafeMutablePointer<Float>, _ frames: Int) -> Bool {
+                     _ outB: UnsafeMutablePointer<Float>, _ frames: Int,
+                     _ windows: UnsafeMutablePointer<PairWindows>? = nil) -> Bool {
         guard let la = a.region, let lb = b.region, let pcmA = la.pointee.pcm, let pcmB = lb.pointee.pcm,
               a.interior(la, frames), b.interior(lb, frames) else { return false }
+        if let windows, frames <= Mix.blockSize,
+           let entry = windows.pointee.window(a, b, pcmA, pcmB) {
+            return renderWindow(&a, &b, outA, outB, frames, pcmA, pcmB, windows, entry, nil)
+        }
         processPair(&a, &b, outA, outB, frames, pcmA, pcmB, 15, 15)
         return true
     }
@@ -180,10 +303,15 @@ extension Voice {
     // rejection render both scratch arrays on the single-voice path.
     @inline(never)
     static func movingPair(_ a: inout Voice, _ b: inout Voice, _ outA: UnsafeMutablePointer<Float>,
-                           _ outB: UnsafeMutablePointer<Float>, _ frames: Int, _ rate: Double) -> Bool {
+                           _ outB: UnsafeMutablePointer<Float>, _ frames: Int, _ rate: Double,
+                           _ windows: UnsafeMutablePointer<PairWindows>? = nil) -> Bool {
         guard movingReady(a, b, frames), let la = a.region, let lb = b.region,
               let pcmA = la.pointee.pcm, let pcmB = lb.pointee.pcm,
               a.interior(la, frames, moving: true), b.interior(lb, frames, moving: true) else { return false }
+        if let windows, frames <= Mix.blockSize,
+           let entry = windows.pointee.window(a, b, pcmA, pcmB) {
+            return renderWindow(&a, &b, outA, outB, frames, pcmA, pcmB, windows, entry, rate)
+        }
         return processMoving(&a, &b, outA, outB, frames, rate, pcmA, pcmB, 15, 15)
     }
 
@@ -258,7 +386,9 @@ extension Voice {
     private static func renderMoving(_ a: inout Voice, _ b: inout Voice,
                                      _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
                                      _ frames: Int, _ rate: Double, _ input: PairInput, _ layout: PairInput.Layout,
-                                     pitchLimits: SIMD2<Double>? = nil, modulateVolume: Bool = false) -> Bool {
+                                     pitchLimits: SIMD2<Double>? = nil, modulateVolume: Bool = false,
+                                     read: UnsafePointer<SIMD2<Float>>? = nil,
+                                     write: UnsafeMutablePointer<SIMD2<Float>>? = nil) -> Bool {
         let updateFilter = pitchLimits == nil || (a.filterEnv != 0 && !a.envelopeHeld) ||
             (b.filterEnv != 0 && !b.envelopeHeld)
         var source = input
@@ -323,7 +453,8 @@ extension Voice {
                 guard last.x <= pitchLimits.x, last.y <= pitchLimits.y else { return false }
             }
             while i < end {
-                let samples = source.sample(simd_long(p * 1024), layout)
+                let samples = read.map { SIMD2<Double>($0[i]) } ?? source.sample(simd_long(p * 1024), layout)
+                write?[i] = SIMD2<Float>(samples)
                 p += step
                 let input = samples.addingProduct(.init(repeating: 2), x1) + x2
                 let next = (-(a1 * y1)).addingProduct(b0, input).addingProduct(-a2, y2)

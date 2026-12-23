@@ -52,6 +52,7 @@ enum PairChecks {
         let la = try! storage.make(2) { first }
         let lb = la + 1
         let output = try! GuardedPair(storage, width: 67)
+        var repeated = try! PairWindowChecks(storage, tone.pointee.regions[0])
         let left = output.left, right = output.right
         let decoded = try! storage.allocate(Float.self, count: 700)
         for i in 0..<700 { decoded[i] = Float((i * 2671 % 811) - 405) / 405 }
@@ -126,6 +127,9 @@ enum PairChecks {
                 return v
             }
             var a = make(0, la), b = make(1, lb)
+            if depth == 0 {
+                repeated.trial(a, b, frames: frames, movingAt: nil, index: k)
+            }
             var x = a, y = b
             output.reset()
             let success = depth == 0
@@ -159,6 +163,7 @@ enum PairChecks {
             compare(b, y)
         }
         let input = depth == 0 ? "prepared" : "\(depth)-bit"
+        if depth == 0 { repeated.verify() }
         print("Verified \(passed) paired voice samples and \(rejected) fallbacks (\(input))")
         precondition(passed > 190_000 && rejected >= 3_584)
         precondition(depth == 0 || tooWide == 4)

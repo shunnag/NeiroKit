@@ -10,8 +10,9 @@ Example: Scripts/benchmark-replacements.sh --compare piano.sf2 96000 64 500 trac
 The default is 96000 64 500 wall 64,256 1,8 held,tails,mixed.
 Rates are 48000 or 96000. Frames are 16, 32 or 64. Use 1..5000 trials.
 Comma-separated lists select voice limits (1..1024), added keys (1..48)
-and cases (held,tails,parts,split,xg,gs,mixed). Use bank 0 program 0.
---compare checks the workload and PCM hashes against the local tag 0.38.0.
+and cases (held,tails,parts,split,xg,gs,mixed,layered,detuned,staggered).
+Use bank 0 program 0.
+--compare checks the workload and PCM hashes against the local tag 0.39.0.
 --rounds takes an even N from 2 to 20, alternates build order, and adds
 a leading round column. Each build must match the first run.
 USAGE
@@ -36,7 +37,7 @@ if (( compare )); then
     mkdir "$work/source"
     # Finish writing before bsdtar reads the end marker. With pipefail,
     # closing the pipe before Git finishes its padding can abort a valid run.
-    git -C "$root" archive --format=tar --output="$work/reference.tar" refs/tags/0.38.0 \
+    git -C "$root" archive --format=tar --output="$work/reference.tar" refs/tags/0.39.0 \
         Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh
     tar -xf "$work/reference.tar" -C "$work/source"
     unlink "$work/reference.tar"
@@ -75,7 +76,7 @@ for ((round=1; round<=rounds; round++)); do
             exit 1
         fi
         label=current
-        if [[ $version == previous ]]; then label=0.38.0; fi
+        if [[ $version == previous ]]; then label=0.39.0; fi
         if (( rounds > 1 )); then label="$round,$label"; fi
         sed "1d;s/^/$label,/" "$work/run.csv" >> "$work/results"
     done

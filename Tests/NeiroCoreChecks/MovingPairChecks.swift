@@ -23,6 +23,7 @@ enum MovingPairChecks {
         let layers = try! storage.make(2) { tone.pointee.regions[0] }
         let pcm = try! storage.allocate(Float.self, count: 4096)
         let output = try! GuardedPair(storage, width: 66)
+        var repeated = try! PairWindowChecks(storage, tone.pointee.regions[0])
         let left = output.left, right = output.right
         for i in 0..<4096 { pcm[i] = Float((i * 541 % 1013) - 500) / 540 }
         var accepted = 0, rejected = 0, shared = 0
@@ -75,6 +76,9 @@ enum MovingPairChecks {
                 return x
             }
             var a = make(0), b = make(1)
+            if depth == 0 {
+                repeated.trial(a, b, frames: n, movingAt: rate, index: k)
+            }
             var x = a, y = b
             output.reset()
             let ok = depth == 0
@@ -106,6 +110,7 @@ enum MovingPairChecks {
             equal(a, x)
             equal(b, y)
         }
+        if depth == 0 { repeated.verify() }
         print("Verified \(accepted) samples with moving filters at depth \(depth), \(shared) shared updates, \(rejected) fallbacks")
         precondition(accepted > 50_000 && shared > 200 && rejected > 600)
     }

@@ -14,6 +14,7 @@ private func check(_ ok: Bool, _ detail: StaticString) {
 
 private enum Load: String {
     case held, tails, parts, split, xg, gs, mixed
+    case layered, detuned, staggered
     var profile: NeiroProfile {
         switch self {
         case .xg, .mixed: NEIRO_XG
@@ -21,7 +22,8 @@ private enum Load: String {
         default: NEIRO_AUTO
         }
     }
-    var spread: Bool { self == .parts || self == .split || self == .mixed }
+    var layers: Bool { self == .layered || self == .detuned || self == .staggered }
+    var spread: Bool { self == .parts || self == .split || self == .mixed || layers }
     func channels(_ voices: Int) -> [Int] {
         if self == .xg || self == .gs {
             // A key repeated in the attack delay would choke an earlier
@@ -79,6 +81,16 @@ private func measure(_ bank: OpaquePointer, _ load: Load, _ queued: Bool, _ rate
     }
 
     for channel in channels {
+        if load.layers {
+            // The three cases have identical controller settings. Parts
+            // can share a source sample without sharing gain or history.
+            ReplacementMessage(channel, 0xb0, 7, UInt8(47 + channel * 2)).post(synth, live)
+            ReplacementMessage(channel, 0xb0, 10, UInt8(2 + channel * 4)).post(synth, live)
+            ReplacementMessage(channel, 0xb0, 74, UInt8(32 + channel * 2)).post(synth, live)
+            if load == .detuned {
+                ReplacementMessage(channel, 0xe0, 0, UInt8(33 + channel * 2)).post(synth, live)
+            }
+        }
         ReplacementMessage(channel, 0xb0, 91, 0).post(synth, live)
         ReplacementMessage(channel, 0xb0, 93, 0).post(synth, live)
     }
@@ -130,7 +142,18 @@ private func measure(_ bank: OpaquePointer, _ load: Load, _ queued: Bool, _ rate
     for trial in -10..<trials {
         for e in clear { e.post(synth, live) }
         render()
-        for e in previous { e.post(synth, live) }
+        if load == .staggered {
+            // Three starts one block apart. Keep the usual preroll and
+            // the new attacks outside this setup loop.
+            for group in 0..<3 {
+                for (i, e) in previous.enumerated() where (i % channels.count) / 10 == group {
+                    e.post(synth, live)
+                }
+                if group < 2 { render() }
+            }
+        } else {
+            for e in previous { e.post(synth, live) }
+        }
         for _ in 0..<preroll { render() }
         if load == .tails {
             for e in lift { e.post(synth, live) }
@@ -151,6 +174,10 @@ private func measure(_ bank: OpaquePointer, _ load: Load, _ queued: Bool, _ rate
             let current = fingerprint(seed)
             if trial == -9 { check(current == control, "Unstable control without the added keys") }
             control = current
+            // A stereo preset can replace all 64 voices with 32 keys.
+            // Include the backing chord once in these three new cases
+            // so its pitch and onset differences are still checked.
+            if load.layers && trial == -9 { h = control }
             audible = false
             continue
         }

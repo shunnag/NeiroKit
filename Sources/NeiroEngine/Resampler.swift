@@ -86,7 +86,7 @@ struct Resampler {
     static let scratchCount = 224
 
     let kernels: UnsafePointer<Float>
-    private var band: UnsafePointer<Float>
+    private(set) var band: UnsafePointer<Float>
 
     init(_ kernels: UnsafePointer<Float>) {
         self.kernels = kernels

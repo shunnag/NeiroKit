@@ -66,6 +66,9 @@ struct Synth: BitwiseCopyable {
     var noteSerial: UInt64 = 0
     var sensing = ActiveSensing()
     let samples, scratch, integerMix: UnsafeMutablePointer<Float>
+    #if arch(arm64)
+    let pairWindows: UnsafeMutablePointer<PairWindows>?
+    #endif
 
     init(_ bank: Bank, _ rate: Double, _ polyphony: Int, storage: Storage) throws {
         self.storage = .passUnretained(storage)
@@ -89,6 +92,11 @@ struct Synth: BitwiseCopyable {
         samples = try storage.allocate(Float.self, count: Mix.blockSize * 2)
         #if arch(arm64)
         let lanes = bank.high == nil ? 1 : 2
+        if bank.decodedBytes > 0 && polyphony >= PairWindows.threshold {
+            pairWindows = try storage.make(1) { try PairWindows(storage) }
+        } else {
+            pairWindows = nil
+        }
         #else
         let lanes = 1
         #endif
@@ -219,10 +227,12 @@ struct Synth: BitwiseCopyable {
             if dual { modules[1].mix.clear() }
             if split { modules[0].mix.attack.update(repeating: .zero, count: count) }
             if xg != 0 { modules[0].effects.xg.clearMix() }
+            var order = voices.indices
             #if arch(arm64)
             var second = -1
+            let windows = count >= 32 && PairWindows.isDense(order) ? pairWindows : nil
+            windows?.pointee.beginBlock()
             #endif
-            var order = voices.indices
             var next = order.nextSounding(in: voices.slots)
             while let i = next {
                 next = order.nextSounding(in: voices.slots)
@@ -243,12 +253,12 @@ struct Synth: BitwiseCopyable {
                         ready = mapped
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch)
-                            : Voice.pair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count)
+                            : Voice.pair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count, windows)
                     } else if v.pointee.filterEnvelopeOnly {
                         ready = mapped
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch, movingAt: rate)
-                            : Voice.movingPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count, rate)
+                            : Voice.movingPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count, rate, windows)
                     } else if !mapped && v.pointee.pitchVibrato != 0 {
                         ready = Voice.vibratoPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                   count, rate)
