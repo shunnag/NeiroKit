@@ -105,7 +105,40 @@ private enum Gate: String, CaseIterable {
     }
 }
 
+// Keep the notes independent of the callback size. Use the same wheel
+// position for both kinds of modulation and vary only the XG depth.
+private enum Vibrato: String, CaseIterable {
+    case plain, pitch, level, offset, sweep
+
+    var depth: UInt8 {
+        switch self {
+        case .plain, .pitch: 0
+        case .level, .offset, .sweep: 32
+        }
+    }
+
+    func play(keys: Int, rate: Int, frames: Int, add: (Int, UInt8, UInt8, UInt8, Int) -> Void) {
+        if self == .sweep {
+            let step = rate / 200
+            for t in stride(from: 0, to: frames, by: step) {
+                add(t, 0xb0, 1, UInt8(32 + abs(64 - (t / step) % 128)), 0)
+            }
+        } else {
+            add(0, 0xb0, 1, self == .plain ? 0 : 96, 0)
+        }
+        for start in stride(from: 0, to: frames, by: rate) {
+            for i in 0..<keys {
+                let key = UInt8(60 - keys / 2 + i)
+                let t = start + (self == .offset ? 5 * i : 0)
+                add(t, 0x90, key, 102, 0)
+                add(t + rate * 9 / 10, 0x80, key, 0, 0)
+            }
+        }
+    }
+}
+
 private enum Mode: String {
+    case vibrato = "--vibrato"
     case gate = "--gate"
     case parts = "--parts"
     case breath = "--breath"
@@ -119,6 +152,13 @@ private enum Mode: String {
                     if count == 1 && (gesture == .staggered || gesture == .gaps) { return nil }
                     let score = Ensemble(parts: count, keys: keys, gesture: gesture)
                     return Performance(score.name, keys, ensemble: score)
+                }
+            }
+        case .vibrato:
+            return Vibrato.allCases.flatMap { mode in
+                [1, 8, 32].compactMap { n -> Performance? in
+                    if n == 1 && mode == .offset { return nil }
+                    return Performance("vibrato-\(mode.rawValue)-\(n)", n, room: 0, chorus: 0, vibrato: mode)
                 }
             }
         case .standard:
@@ -196,11 +236,12 @@ private struct Performance {
     let gate: Gate?
     let breath: Breath?
     let ensemble: Ensemble?
+    let vibrato: Vibrato?
 
     init(_ name: String, _ keys: Int, controls: Controls = .none, room: UInt8? = nil,
          chorus: UInt8? = nil, chain: Bool = false, motion: UInt8? = nil,
          mixer: Mixer? = nil, insertion: Int? = nil, gate: Gate? = nil,
-         breath: Breath? = nil, ensemble: Ensemble? = nil) {
+         breath: Breath? = nil, ensemble: Ensemble? = nil, vibrato: Vibrato? = nil) {
         self.name = name
         self.keys = keys
         self.controls = controls
@@ -213,6 +254,7 @@ private struct Performance {
         self.gate = gate
         self.breath = breath
         self.ensemble = ensemble
+        self.vibrato = vibrato
     }
 
     func setup(_ live: OpaquePointer) {
@@ -229,6 +271,10 @@ private struct Performance {
         }
         func parameter(_ body: [UInt8]) { send([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]) }
 
+        if let vibrato {
+            // XG part 1, modulation wheel amplitude modulation depth.
+            parameter([8, 0, 0x22, vibrato.depth])
+        }
         if let breath, breath.vl {
             // Only 0:0 is prepared. Bank 97 falls back to that same
             // program. Send edits explicitly so older builds can run
@@ -307,7 +353,9 @@ private struct Timeline {
         }
         if let room = part.room { add(0, 0xb0, 91, room) }
         if let chorus = part.chorus { add(0, 0xb0, 93, chorus) }
-        if let ensemble = part.ensemble {
+        if let vibrato = part.vibrato {
+            vibrato.play(keys: part.keys, rate: rate, frames: total, add: add)
+        } else if let ensemble = part.ensemble {
             ensemble.play(rate: rate, frames: total, add: add)
         } else if let breath = part.breath {
             // A wind controller at 200 Hz, then denser automation on

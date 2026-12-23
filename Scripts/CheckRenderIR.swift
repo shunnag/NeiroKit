@@ -26,6 +26,9 @@ private let allowed: Set<String> = [
     // The negative half of the WX lip curve can lower to saturating
     // subtraction (adds + csel on arm64). Allow just this integer width.
     "llvm.usub.sat.i64",
+    // simd_min caps the two Float envelopes independently. This is
+    // one FMINNM .2S instruction in the Apple Silicon vibrato loop.
+    "llvm.aarch64.neon.fminnm.v2f32",
     "llvm.trap", "llvm.experimental.noalias.scope.decl", "llvm.assume",
 ]
 
@@ -112,6 +115,10 @@ private func selfTest() {
     precondition(failures("%0 = call double @llvm.ceil.unknown(double %value)") == 1)
     precondition(failures("%0 = call i64 @llvm.usub.sat.i64(i64 %x, i64 -8192)") == 0)
     precondition(failures("%0 = call i64 @llvm.usub.sat.unknown(i64 %x, i64 -8192)") == 1)
+    let vmin = "%0 = call <2 x float> @llvm.aarch64.neon.fminnm.v2f32(<2 x float> %x, <2 x float> %y)"
+    precondition(failures(vmin) == 0)
+    precondition(failures(vmin.replacingOccurrences(of: "v2f32", with: "v4f32")) == 1)
+    precondition(failures(vmin.replacingOccurrences(of: "fminnm", with: "unknown")) == 1)
     precondition(failures("call void @entry()") == 0)
     precondition(failures(#"tail call void asm sideeffect "", "n"(i32 6) #18, !noalias !60"#) == 0)
     precondition(failures("call void @entry()", "missing") == 1)

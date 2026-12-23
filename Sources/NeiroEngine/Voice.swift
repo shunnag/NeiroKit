@@ -533,8 +533,22 @@ struct Voice {
 
     @inline(__always)
     mutating func applyTremolo() {
-        lfoCeiling = .greatestFiniteMagnitude
-        modGain = controlLevel
+        (modGain, lfoCeiling) = modulationGain(controlMod)
+    }
+
+    // A pair can cross a loop or enter filter bypass after a few
+    // control ticks. Keep its gain changes local until the pair succeeds.
+    @inline(__always)
+    mutating func commitTremolo(_ control: Float, gain: Float, ceiling: Float) {
+        controlMod = control
+        modGain = gain
+        lfoCeiling = ceiling
+    }
+
+    @inline(__always)
+    func modulationGain(_ controlMod: Float) -> (gain: Float, ceiling: Float) {
+        var lfoCeiling = Float.greatestFiniteMagnitude
+        var modGain = controlLevel
         // The SF2 amplifier can recover attenuation from the source and
         // envelope, but cannot amplify past its unattenuated level. Cap
         // only the audible copy so the envelope keeps its original slope.
@@ -549,5 +563,6 @@ struct Voice {
         if extraVolumeLFO != 0 {
             modGain *= powf(10, (controlMod * extraVolumeLFO).clamped(-960, 120) / 200)
         }
+        return (modGain, lfoCeiling)
     }
 }

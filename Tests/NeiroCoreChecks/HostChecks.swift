@@ -138,6 +138,7 @@ enum HostChecks {
         ReleaseChecks.run()
         #if arch(arm64)
         PairChecks.run()
+        VibratoPairChecks.run()
         #endif
     }
 }

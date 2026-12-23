@@ -5,11 +5,12 @@ import simd
 extension Voice {
     // A pair always has two independent filters and volume envelopes. The
     // resamplers may also be able to read the same table row, or even the
-    // same PCM. The test is exact and applies only to this constant-step span.
+    // same PCM. Check matching positions, steps and bands at entry. The
+    // vibrato path also checks every input to future pitch steps.
     private struct PairInput {
         enum Layout { case separate, aligned, identical }
 
-        let a, b: Resampler
+        var a, b: Resampler
         let pcmA, pcmB: UnsafePointer<Float>
         let originA, originB: Int
 
@@ -48,17 +49,16 @@ extension Voice {
     // Keep the same one-sample rounding margin as Resampler.span.
     // Each lane must stay in one contiguous window for the whole block.
     @inline(__always)
-    private func interior(_ layer: Layer, _ frames: Int, moving: Bool = false) -> Bool {
+    private func interior(_ layer: Layer, _ frames: Int, moving: Bool = false,
+                          modulateVolume: Bool = false) -> Bool {
         if (!moving && !steady) || dirtied || filter.bypass || roll.active || fadeLength != fadeFrame { return false }
-        if modGain != 1 { return false }
+        if !modulateVolume && modGain != 1 { return false }
         if volume.stage == .delay || volume.stage == .done ||
             (volume.stage != .sustain && volume.remaining < frames) { return false }
         if modulation.stage != .sustain && modulation.stage != .done && modulation.remaining < frames { return false }
-        let loop = sampleMode == 1 || (sampleMode == 3 && !releasing)
         let begin = wrapped ? layer.pointee.loopBegin : 0
-        let end = loop ? layer.pointee.loopEnd : layer.pointee.length
         let first = position - 15
-        return first >= Double(begin) && first.plusProduct(Double(frames - 1), stride) + 33 <= Double(end)
+        return first >= Double(begin) && first.plusProduct(Double(frames - 1), stride) + 33 <= sampleLimit(layer)
     }
 
     @inline(__always)
@@ -74,8 +74,9 @@ extension Voice {
             } else {
                 // interior accepted only a sustained or finished envelope.
                 // A full control period includes its first settled tick.
+                // Vibrato still runs when the filter settles.
                 envelopeHeld = true
-                steady = true
+                if filterEnvelopeOnly { steady = true }
             }
         } else {
             modulation.move(frames)
@@ -207,15 +208,69 @@ extension Voice {
         }
     }
 
+    // An edit, glide, pitch envelope or additional pitch source still
+    // takes the regular per-voice path. A moving filter is supported.
+    @inline(__always)
+    private var supportsPairedVibrato: Bool {
+        pitchVibrato != 0 && pitchLFO == 0 && pitchEnv == 0 && filterLFO == 0 &&
+        !gsWave.active && expression == nil && age >= glideEnd && pitchSweep.end == 0
+    }
+
+    @inline(__always)
+    private func sampleLimit(_ layer: Layer) -> Double {
+        let loop = sampleMode == 1 || (sampleMode == 3 && !releasing)
+        return Double(loop ? layer.pointee.loopEnd : layer.pointee.length)
+    }
+
+    @inline(never)
+    static func vibratoPair(_ a: inout Voice, _ b: inout Voice, _ outA: UnsafeMutablePointer<Float>,
+                            _ outB: UnsafeMutablePointer<Float>, _ frames: Int, _ rate: Double) -> Bool {
+        guard frames >= 16, (a.age ^ b.age) & 15 == 0, a.supportsPairedVibrato, b.supportsPairedVibrato,
+              let la = a.region, let lb = b.region, let x = la.pointee.pcm, let y = lb.pointee.pcm,
+              a.hasVolumeLFO == b.hasVolumeLFO,
+              a.interior(la, frames, moving: true, modulateVolume: a.hasVolumeLFO),
+              b.interior(lb, frames, moving: true, modulateVolume: b.hasVolumeLFO) else { return false }
+        let source = PairInput(a: a.resampler, b: b.resampler, pcmA: x, pcmB: y, originA: 15, originB: 15)
+        let limits = SIMD2(a.sampleLimit(la), b.sampleLimit(lb))
+        // Identical positions at entry alone cannot guarantee that the
+        // next tick will use the same resampling phase. Check every pitch
+        // input. The two volume oscillators always remain independent.
+        if a.age == b.age && a.cents == b.cents && a.pitchVibrato == b.pitchVibrato &&
+            a.vibrato.speed == b.vibrato.speed && a.vibrato.origin == b.vibrato.origin &&
+            a.vibrato.delayFrames == b.vibrato.delayFrames && la.pointee.sampleRate == lb.pointee.sampleRate &&
+            source.layout(a, b) != .separate {
+            if a.hasVolumeLFO {
+                return renderMoving(&a, &b, outA, outB, frames, rate, source, .aligned,
+                                    pitchLimits: limits, modulateVolume: true)
+            }
+            return renderMoving(&a, &b, outA, outB, frames, rate, source, .aligned, pitchLimits: limits)
+        }
+        if a.hasVolumeLFO {
+            return renderMoving(&a, &b, outA, outB, frames, rate, source, .separate,
+                                pitchLimits: limits, modulateVolume: true)
+        }
+        return renderMoving(&a, &b, outA, outB, frames, rate, source, .separate, pitchLimits: limits)
+    }
+
+    // Keep the existing fixed-pitch specializations. A pair with
+    // vibrato must recheck the sample windows after every pitch step.
     @inline(__always)
     private static func renderMoving(_ a: inout Voice, _ b: inout Voice,
                                      _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
-                                     _ frames: Int, _ rate: Double, _ source: PairInput, _ layout: PairInput.Layout) -> Bool {
+                                     _ frames: Int, _ rate: Double, _ input: PairInput, _ layout: PairInput.Layout,
+                                     pitchLimits: SIMD2<Double>? = nil, modulateVolume: Bool = false) -> Bool {
+        let updateFilter = pitchLimits == nil || (a.filterEnv != 0 && !a.envelopeHeld) ||
+            (b.filterEnv != 0 && !b.envelopeHeld)
+        var source = input
+        var level = SIMD2(a.modGain, b.modGain)
+        var ceiling = SIMD2(a.lfoCeiling, b.lfoCeiling)
+        var control = SIMD2(a.controlMod, b.controlMod)
         var x1 = SIMD2(a.filter.x1, b.filter.x1), x2 = SIMD2(a.filter.x2, b.filter.x2)
         var y1 = SIMD2(a.filter.y1, b.filter.y1), y2 = SIMD2(a.filter.y2, b.filter.y2)
         var f1 = a.filter, f2 = b.filter
         var c1 = a.controlCutoff, c2 = b.controlCutoff
-        let gain = SIMD2(a.gain, b.gain), step = SIMD2(a.stride, b.stride)
+        let gain = SIMD2(a.gain, b.gain)
+        var step = SIMD2(a.stride, b.stride)
         var p = SIMD2(a.position, b.position)
         var amp = SIMD4(a.volume.level, b.volume.level, a.modulation.level, b.modulation.level)
         let delta = SIMD4(a.volume.delta, b.volume.delta, a.modulation.delta, b.modulation.delta)
@@ -225,22 +280,48 @@ extension Voice {
         while i < frames {
             let phase = (Int(a.age & 15) &+ i) & 15
             if phase == 0 {
-                // Match the exact release height at this control tick.
-                let m1 = i > 0 && a.modulation.stage == .release
-                    ? a.modulation.releaseLevel(a.modulation.remaining - i) : amp.z
-                let m2 = i > 0 && b.modulation.stage == .release
-                    ? b.modulation.releaseLevel(b.modulation.remaining - i) : amp.w
-                c1 = a.cutoff.plusProduct(a.filterEnv, a.modulationValue(m1))
-                c2 = b.cutoff.plusProduct(b.filterEnv, b.modulationValue(m2))
-                f1.configure(rate, c1, a.q)
-                // Only coefficients are shared. finishPair commits each
-                // lane's own input and filter history.
-                if c1 == c2 && a.q == b.q { f2 = f1 }
-                else { f2.configure(rate, c2, b.q) }
-                if f1.bypass || f2.bypass { return false }
+                if pitchLimits != nil {
+                    let at = a.age &+ UInt64(i)
+                    if modulateVolume {
+                        control = SIMD2(a.lfo.value(at), b.lfo.value(b.age &+ UInt64(i)))
+                        (level.x, ceiling.x) = a.modulationGain(control.x)
+                        (level.y, ceiling.y) = b.modulationGain(control.y)
+                    }
+                    let pitch = a.cents + Double(a.pitchVibrato * a.vibrato.value(at))
+                    step.x = a.stepForPitch(rate, pitch)
+                    if layout == .separate {
+                        let other = b.cents + Double(b.pitchVibrato * b.vibrato.value(b.age &+ UInt64(i)))
+                        step.y = b.stepForPitch(rate, other)
+                    } else {
+                        step.y = step.x
+                    }
+                    source.a.setStride(step.x)
+                    source.b.setStride(step.y)
+                }
+                if updateFilter {
+                    // Match the exact release height at this control tick.
+                    let m1 = i > 0 && a.modulation.stage == .release
+                        ? a.modulation.releaseLevel(a.modulation.remaining - i) : amp.z
+                    let m2 = i > 0 && b.modulation.stage == .release
+                        ? b.modulation.releaseLevel(b.modulation.remaining - i) : amp.w
+                    c1 = a.cutoff.plusProduct(a.filterEnv, a.modulationValue(m1))
+                    c2 = b.cutoff.plusProduct(b.filterEnv, b.modulationValue(m2))
+                    f1.configure(rate, c1, a.q)
+                    // Only coefficients are shared. finishPair commits each
+                    // lane's own input and filter history.
+                    if c1 == c2 && a.q == b.q { f2 = f1 }
+                    else { f2.configure(rate, c2, b.q) }
+                    if f1.bypass || f2.bypass { return false }
+                }
             }
             let a1 = SIMD2(f1.a1, f2.a1), a2 = SIMD2(f1.a2, f2.a2), b0 = SIMD2(f1.b0, f2.b0)
             let end = min(frames, i + (16 - phase))
+            if let pitchLimits {
+                // The first position only advances. Match the one-point
+                // rounding margin used by Resampler.span at the far edge.
+                let last = (p - 15).addingProduct(.init(repeating: Double(end - i - 1)), step) + 33
+                guard last.x <= pitchLimits.x, last.y <= pitchLimits.y else { return false }
+            }
             while i < end {
                 let samples = source.sample(simd_long(p * 1024), layout)
                 p += step
@@ -250,11 +331,27 @@ extension Voice {
                 x1 = samples
                 y2 = y1
                 y1 = next
-                let y = scaled(next, gain, amp.lowHalf)
+                let y: SIMD2<Float>
+                if modulateVolume {
+                    let value = scaled(next, gain, simd_min(amp.lowHalf, ceiling))
+                    y = simd.fma(value, level, .init(repeating: -0.0))
+                } else {
+                    y = scaled(next, gain, amp.lowHalf)
+                }
                 amp = delta.addingProduct(amp, multiplier)
                 outA[i] = y.x
                 outB[i] = y.y
                 i += 1
+            }
+        }
+        if pitchLimits != nil {
+            a.stride = step.x
+            b.stride = step.y
+            a.resampler = source.a
+            b.resampler = source.b
+            if modulateVolume {
+                a.commitTremolo(control.x, gain: level.x, ceiling: ceiling.x)
+                b.commitTremolo(control.y, gain: level.y, ceiling: ceiling.y)
             }
         }
         a.filter = f1

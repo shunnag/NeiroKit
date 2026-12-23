@@ -244,11 +244,14 @@ struct Synth: BitwiseCopyable {
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch)
                             : Voice.pair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count)
-                    } else if count >= 16 && v.pointee.filterEnvelopeOnly {
+                    } else if v.pointee.filterEnvelopeOnly {
                         ready = mapped
                             ? Voice.pairMapped(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                count, bank, scratch, movingAt: rate)
                             : Voice.movingPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize, count, rate)
+                    } else if !mapped && v.pointee.pitchVibrato != 0 {
+                        ready = Voice.vibratoPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
+                                                  count, rate)
                     }
                     if ready { second = j }
                 }
