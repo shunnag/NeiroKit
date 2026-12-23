@@ -194,3 +194,52 @@ private let change: [UInt8] = [0xb0, 84, 69, 0x90, 81, 104]
     _ = s.render(frames: 1_024)
     #expect(s.activeVoices == 0)
 }
+
+// CC121 must clear the switch without erasing the saved time or
+// previous key. The pending source on XG would cause an instant jump.
+private func checkGlideReset(_ profile: MIDIProfile) throws {
+    for enabled in [false, true] {
+        let s = try instrument(profile)
+        s.send(start)
+        _ = s.render(frames: 1_111)
+        s.send([0x80, 69, 0, 0xb0, 65, 127])
+        if profile == .xg { s.send([0xb0, 84, 57]) }
+        s.send([0xb0, 121, 0])
+        _ = s.render(frames: 2_048)
+        if enabled { s.send([0xb0, 65, 127]) }
+        s.send([0x90, 81, 104])
+        let first = frequency(s.render(frames: 1_024))
+        if enabled { #expect(first > 439 && first < 455) }
+        else { #expect(abs(first - 880) < 1) }
+    }
+}
+
+@Test func xgReceptionKeepsGlideTimeAcrossCC121ButReleasesThePedalAndSource() throws {
+    try checkGlideReset(.xg)
+}
+
+@Test func gsReceptionKeepsGlideTimeButClearsThePedalOnControllerReset() throws {
+    for profile: MIDIProfile in [.sc55, .sc55Map, .sc88, .sc88Pro] { try checkGlideReset(profile) }
+}
+
+@Test func xgReceptionDoesNotLatchGlideControlsOnADrumPart() throws {
+    // A drum cannot slide. Switch the same part back to melodic before
+    // checking whether the controller wrote through to the next note.
+    for rhythm: UInt8 in 1...5 {
+        for pedal in [false, true] {
+            let s = try instrument(.xg)
+            s.send(Wire.xg([8, 0, 7, rhythm]))
+            s.send(pedal ? [0xb0, 5, 0] : [0xb0, 65, 127])
+            s.send(Wire.xg([8, 0, 7, 0]))
+            if pedal { s.send([0xb0, 65, 127]) }
+            s.send(start)
+            _ = s.render(frames: 1_111)
+            s.send([0x80, 69, 0])
+            _ = s.render(frames: 2_048)
+            s.send([0x90, 81, 104])
+            let first = frequency(s.render(frames: 1_024))
+            if pedal { #expect(first > 439 && first < 455) }
+            else { #expect(abs(first - 880) < 1) }
+        }
+    }
+}

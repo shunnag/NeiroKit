@@ -349,3 +349,32 @@ private func receive(_ live: LiveInstrument, _ packets: [(Int, [UInt32])],
         }
     }
 }
+
+@Test func xgReceptionUsesTheConnectionAtTheMIDI2ControllerTimestamp() throws {
+    func play(_ frame: Int?, midi2: Bool) throws -> [Float] {
+        let live = try readyInstrument()
+        #expect(live.sendSystemExclusive(Wire.xgOn, at: timestamp(0)))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x40, 6, 0]), at: timestamp(1)))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x42, 0, 100]), at: timestamp(2)))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x44, 0, 100]), at: timestamp(3)))
+        // Publish the connection change first. An earlier controller must
+        // still see Insertion. One at the same frame observes the new bus.
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x5a, 1]), at: timestamp(63)))
+        if let frame {
+            if midi2 {
+                let cc = packet([MIDI2ControlChange(2, 0, 94, UInt32.max)])
+                #expect(receive(live, [(frame, cc)], port: .b, group: 2) == 1)
+            } else {
+                #expect(live.send(0xb0, 94, 127, port: .b, at: timestamp(frame)))
+            }
+        }
+        #expect(live.send(0xb0, 91, 0, port: .b, at: timestamp(64)))
+        #expect(live.send(0x90, 69, 110, port: .b, at: timestamp(65)))
+        return sound(live, 63) + sound(live, 961, from: 63)
+    }
+    let dry = try play(nil, midi2: false)
+    let wet = try play(63, midi2: false)
+    #expect(dry != wet)
+    #expect(try play(62, midi2: true) == dry)
+    #expect(try play(63, midi2: true) == wet)
+}

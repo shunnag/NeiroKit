@@ -115,3 +115,83 @@ private let hit: [UInt8] = [0xb0, 91, 0, 94, 127, 0x90, 69, 127]
         #expect((peak(late) > 0.01) == second)
     }
 }
+
+private let systemBus = Wire.xg([2, 1, 0x5a, 1])
+private let insertBus = Wire.xg([2, 1, 0x5a, 0])
+private let sendMax: [UInt8] = [0xb0, 94, 127]
+private let sendZero: [UInt8] = [0xb0, 94, 0]
+private let dryHit: [UInt8] = [0xb0, 91, 0, 93, 0, 0x90, 69, 127]
+
+// A short non-looping source, followed by a stereo repeat at 10 ms.
+// Change the connection before playing so this checks the stored level.
+private func afterSwitch(_ commands: [UInt8], port: MIDIPort = .a, restore: Bool = false) throws -> [Float] {
+    let s = try burstSynth()
+    s.send(variation(6, [1: 100, 2: 100], part: 127))
+    s.send(commands, port: port)
+    if restore {
+        let image = try s.snapshot()
+        s.reset()
+        try s.restore(image)
+    }
+    s.send(systemBus)
+    s.send(dryHit, port: port)
+    #expect(peak(s.render(frames: 128)) > 0.01)
+    return s.render(frames: 512)
+}
+
+@Test func xgReceptionDoesNotDeferCC94UntilTheSystemBusIsConnected() throws {
+    for port: MIDIPort in [.a, .b] {
+        for restore in [false, true] {
+            let early = try afterSwitch(sendMax, port: port, restore: restore)
+            let accepted = try afterSwitch(systemBus + sendMax, port: port, restore: restore)
+            #expect(peak(early) == 0)
+            #expect(peak(accepted) > 0.01)
+            let edits = systemBus + sendMax + insertBus + sendZero
+            let retained = try afterSwitch(edits, port: port, restore: restore)
+            #expect(retained == accepted)
+        }
+    }
+}
+
+@Test func xgReceptionUsesTheConnectionEvenWithNoActiveProgramAndAllowsDirectEdits() throws {
+    let reference = try afterSwitch(systemBus + sendMax)
+    let direct = Wire.xg([8, 0, 0x14, 127])
+    #expect(try afterSwitch(direct + sendZero, restore: true) == reference)
+    // System can receive CC94 while the return is silent. A new type
+    // restores its time parameters, so set both taps to 10 ms again.
+    let clear = Wire.xg([2, 1, 0x40, 0, 0])
+    let stereo = Wire.xg([2, 1, 0x40, 6, 0])
+    let taps = Wire.xg([2, 1, 0x42, 0, 100]) + Wire.xg([2, 1, 0x44, 0, 100])
+    let edited = systemBus + clear + sendMax + stereo + taps
+    #expect(try afterSwitch(edited) == reference)
+}
+
+@Test func xgReceptionObservesLiveOrderAcrossConnectionChangesAtOneTimestamp() throws {
+    let zone = Fixture.Zone(generators: [(33, -32768), (34, -32768), (53, 0)])
+    let sf = try Fixture.bank(Fixture.sf2(zones: [zone])).preparing([.init(bank: 0, program: 0)])
+    func play(early: Bool, enabled: Bool, late: Bool) throws -> [Float] {
+        let live = try LiveInstrument(prepared: sf, sampleRate: 44_000)
+        #expect(live.sendSystemExclusive(Wire.xgOn))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x40, 6, 0])))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x42, 0, 100])))
+        #expect(live.sendSystemExclusive(Wire.xg([2, 1, 0x44, 0, 100])))
+        if early { #expect(live.send(0xb0, 94, 127)) }
+        #expect(live.sendSystemExclusive(systemBus))
+        if enabled { #expect(live.send(0xb0, 94, 127)) }
+        #expect(live.sendSystemExclusive(insertBus))
+        if late { #expect(live.send(0xb0, 94, 0)) }
+        #expect(live.sendSystemExclusive(systemBus))
+        #expect(live.send(0xb0, 91, 0))
+        #expect(live.send(0x90, 69, 127))
+        var y = [Float](repeating: .nan, count: 2 * 640)
+        y.withUnsafeMutableBufferPointer { live.render(into: $0, at: 0) }
+        #expect(peak(Array(y.prefix(256))) > 0.01)
+        return Array(y.dropFirst(256))
+    }
+    let dry = try play(early: true, enabled: false, late: false)
+    let wet = try play(early: false, enabled: true, late: false)
+    #expect(peak(dry) == 0)
+    #expect(peak(wet) > 0.01)
+    let retained = try play(early: false, enabled: true, late: true)
+    #expect(retained == wet)
+}

@@ -105,7 +105,8 @@ private func player(_ profile: MIDIProfile = .xg, layers: Int = 1, limit: Int = 
         _ = s.render(frames: 512)
         s.send([0xb0, cc, 127, 0x80, 57, 0])
         _ = s.render(frames: 1024)
-        #expect(s.activeVoices == 1)
+        // Hold 1 keeps the VL note down. Sostenuto does not.
+        #expect(s.activeVoices == (cc == 64 ? 1 : 0))
         s.send(mid)
         _ = s.render(frames: 512)
         #expect(s.activeVoices == 1)
@@ -329,4 +330,48 @@ private let endHigh: [UInt8] = [0x90, 81, 0]
     s.send(endHigh)
     _ = s.render(frames: 1024)
     #expect(s.activeVoices == 0)
+}
+
+@Test func xgReceptionAppliesSostenutoToTheSoundingVoiceAcrossProgramChanges() throws {
+    for useBoard in [false, true] {
+        for vlFirst in [false, true] {
+            let s = try player()
+            if useBoard { s.send(assign(0, 0)) }
+            if vlFirst { s.send(flute + low + Wire.select(0, 0, 0) + mid) }
+            else { s.send(mid + flute + low) }
+            _ = s.render(frames: 512)
+            #expect(s.activeVoices == 2)
+            s.send([0xb0, 66, 127, 0x80, 69, 0, 0x80, 57, 0])
+            _ = s.render(frames: 2_048)
+            #expect(s.activeVoices == 1)
+            #expect(abs(frequency(s.render(frames: 4_096)) - 440) < 1)
+            s.send([0xb0, 66, 0])
+            _ = s.render(frames: 2_048)
+            #expect(s.activeVoices == 0)
+        }
+    }
+}
+
+@Test func xgReceptionDoesNotRelatchSostenutoOrLoseItUnderHold1() throws {
+    for firstUp: UInt8 in [64, 66] {
+        let s = try player(layers: 2)
+        // The middle key is the only one pressed at the rising edge.
+        s.send(mid + [0xb0, 66, 64] + high + flute + low)
+        _ = s.render(frames: 512)
+        // A second nonzero value in the ON range is not a new press.
+        s.send([0xb0, 66, 127, 64, 64, 123, 0])
+        _ = s.render(frames: 2_048)
+        #expect(s.activeVoices == 6)
+        s.send([0xb0, firstUp, 63])
+        _ = s.render(frames: 2_048)
+        if firstUp == 64 {
+            #expect(s.activeVoices == 2)
+            #expect(abs(frequency(s.render(frames: 4_096)) - 440) < 1)
+        } else {
+            #expect(s.activeVoices == 6)
+        }
+        s.send([0xb0, 121, 0])
+        _ = s.render(frames: 2_048)
+        #expect(s.activeVoices == 0)
+    }
 }

@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.42.0.** When a tuning packet arrives over a held chord, NeiroKit can apply consecutive edits together. [Measure the time to the next attack](#tuning-a-held-chord) with MIDI 1.0 and 2.0.
+**New in 0.43.0.** XG now accepts [Variation sends](#vl-tuning-and-xg-effect-routing) only while the effect is connected as a system effect. GS and XG keep the glide time when you reset the controllers.
 
-**Added in 0.41.0.** [Pitch bend range](#pitch-bend-range) now uses whole semitones in GS and XG. GM1 and an unspecified receiver still respond to cents.
+**Added in 0.42.0.** When a tuning packet arrives over a held chord, NeiroKit can apply consecutive edits together. [Measure the time to the next attack](#tuning-a-held-chord) with MIDI 1.0 and 2.0.
 
 <details>
-<summary>Changes in 0.9.0 through 0.40.0</summary>
+<summary>Changes in 0.9.0 through 0.41.0</summary>
+
+**Added in 0.41.0.** [Pitch bend range](#pitch-bend-range) now uses whole semitones in GS and XG. GM1 and an unspecified receiver still respond to cents.
 
 **Added in 0.40.0.** On Apple Silicon, [parts playing in unison](Live.md#同じ鍵を複数パートで鳴らす) can share the cost of interpolation while keeping their own volume and filters.
 
@@ -139,7 +141,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.42.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.43.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -329,7 +331,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.42.0, `--compare` defaults to the local Git tag `0.41.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.43.0, `--compare` defaults to the local Git tag `0.42.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -359,7 +361,7 @@ On Apple Silicon, two voices at the same sample position, step and filter band c
 
 To check the difference under load, run `Scripts/benchmark-replacements.sh --compare --rounds 6 "/path/to/bank.sf2" 96000 16 160 trace 1024 1,32 held,tails,mixed`. Repeat with 32 and 64 frames. Choose an even number of rounds from 2 to 20. Each round reverses the order of the two builds. The first CSV column identifies the round. Match each workload within a round to compare CPU time, p99 and missed deadlines. The script requires matching events and PCM hashes across all runs. It measures the time to submit and render a block. Output hardware adds latency.
 
-To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.41.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
+To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.42.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
 
 For layered parts, compare `layered,detuned,staggered` as the last argument. All three cases use the same prepared piano and different volume, pan and brightness settings on each part. They start at the same pitch and time, with independent pitch bends, or in three groups a block apart, respectively. Compare `cpuMean`, `p99`, `late` and `lateCPU` for matching workloads. The benefit depends on how often the same samples occur at the same playback position and speed.
 
@@ -396,7 +398,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare-timing --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.41.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.42.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -443,7 +445,7 @@ Run `Scripts/benchmark.sh --breath-cpu --compare --seconds 4` at 48 and 96 kHz. 
 
 ### Measuring chords with vibrato
 
-Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.41.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
+Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.42.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
 
 - `plain` sets the wheel to zero. The SoundFont can still add its own modulation.
 - `pitch` raises CC1 to 96. `level` adds XG amplitude modulation at depth 32.
@@ -560,6 +562,10 @@ XG also accepts the ten [VL controller and depth pairs](https://data.yamaha.com/
 Full XG accepts native [model 57 system parameters](https://data.yamaha.com/files/download/other_assets/7/321047/PLG100VLE.pdf#page=38) at `00 00 0B` through `00 00 17`. For a VL control assigned to CC2, choose CC2 or CC11, velocity, or Touch EG to transition from attack velocity to channel pressure. WX lip expansion maps −16…+32 to the full bend range on VL voices. The curves, gain and timing are approximations. The two locks can preserve settings across XG System On.
 
 ### VL tuning and XG effect routing
+
+Send CC94 *after* selecting the System connection (`F0 43 10 4C 02 01 5A 01 F7`). Insertion ignores CC94 and leaves the last accepted send level in place. A direct part edit (`08 nn 14`) can still set that level. Events at one timestamp follow their input order.
+
+In full XG, a drum part ignores Portamento Time (CC5) and the portamento switch (CC65). On a melodic part, Reset All Controllers (CC121) turns the switch off. The next time you turn it on, both GS and XG reuse the previous time. Hold 1 (CC64) sustains a VL note. Sostenuto (CC66) leaves it free to release, even if the part has switched to a different program since Note On.
 
 In XG mode, [VL70-m native messages](https://data.yamaha.com/files/download/other_assets/7/314687/VL70mG2.pdf#page=35) of the form `F0 43 1n 57 08 0p aa dd … F7` edit VL tuning. Use the device number for `n`. All valid part numbers in `p` select the same VL settings. Addresses `41` through `4C` set the offsets for C through B in cents, centered at `40`. A held VL note also responds. Addresses `69` through `6C` specify the attack and release pitches and times. A message may carry consecutive values in one group. The 63-byte common part block at `08 0p 30` also loads those two groups. A standard XG part edit writes the same field for ordinary and VL sounds on that part only. These envelopes use the XG approximation. A GM instrument selected to cover a missing VL voice follows the VL edits.
 

@@ -26,6 +26,9 @@ private extension Channel {
         let previous = cc
         cc = Channel().cc
         cc[0] = previous[0]
+        // MU100 §1.3.2 and SC-88Pro p. 192 reset the portamento
+        // switch. Portamento Time is a separate, retained parameter.
+        if xgPart || gsPart { cc[5] = previous[5] }
         cc[7] = previous[7]
         cc[10] = previous[10]
         cc[32] = previous[32]
@@ -74,7 +77,11 @@ extension Synth {
         case 0, 32: return // Latched by the next Program Change.
         case 64, 66:
             voices.forPart(part) { v in
-                if cc == 66 && old < 64 && value >= 64 && v.pointee.pressed { v.pointee.sostenuto = true }
+                // MU100 §1.2.10. A VL sound ignores the pedal even
+                // if the part has since selected an ordinary instrument.
+                if cc == 66 && old < 64 && value >= 64 && v.pointee.pressed && !v.pointee.vl {
+                    v.pointee.sostenuto = true
+                }
                 if cc == 66 && value < 64 { v.pointee.sostenuto = false }
                 if !v.pointee.pressed && !v.pointee.sostenuto && ch.pointee.cc[64] < 64 {
                     v.pointee.off(ch.pointee, rate)
@@ -229,7 +236,11 @@ extension Synth {
                     continue
                 }
                 if profile == Profile.xg {
-                    if ch.pointee.drum != nil && (a == 67 || a == 84) { continue }
+                    // MU100 §§1.2.3, 1.2.9 and 1.2.19. Test reception
+                    // before storing the CC. A later change of part mode
+                    // or effect routing must not expose an earlier edit.
+                    if ch.pointee.drum != nil && (a == 5 || a == 65 || a == 67 || a == 84) { continue }
+                    if a == 94 && !modules[0].effects.xg.variation.system { continue }
                     if a == 0 || a == 32 {
                         if !mu.receiveBank { continue }
                         // XG 1.35 p. 6. A protected drum part can still

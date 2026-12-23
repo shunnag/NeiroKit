@@ -96,7 +96,11 @@ private let envelope: [UInt8] = [32, 104, 91, 83]
         let tail = a.render(frames: 8192)
         #expect(peak(tail) > 0)
         #expect(tail == b.render(frames: 8192))
-        #expect(tail != base.render(frames: 8192))
+        // CC66 did not hold a VL voice. Its release started before
+        // the parameter edit. Neither spelling can alter that tail.
+        let original = base.render(frames: 8192)
+        if controller == 66 { #expect(tail == original) }
+        else { #expect(tail != original) }
     }
 }
 

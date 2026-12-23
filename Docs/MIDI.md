@@ -40,6 +40,8 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 
 ### ペダルとモノ／ポリの切り替え
 
+XG では、サステイン（CC64）を踏むと VL 音色も伸びます。[MU100 のソステヌート（CC66）](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=29)は VL 音色を保留しません。同じパートに通常音と VL 音が重なっているときは、打鍵時の音色を 1 音ずつ確認し、踏んだ時点で押していた通常音だけを保留します。
+
 CC123〜125 は対象のパートに All Notes Off を行います。サステインやソステヌートで保留中の音はペダルを離すまで残ります。CC126 と CC127 の動きは音源によって異なります。
 
 | モード | CC126・127 の受信時 | 以後の演奏 |
@@ -608,7 +610,10 @@ CC84 は、次の打鍵に引き継ぐノート番号を指定します。同じ
 
 - [GS](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=191) は CC5 で設定した時間で移動します。
 - [XG](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=10) と XGlite は、CC84 による移動では CC5 と CC65 にかかわらず時間を 0 として扱います。[MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=30) に合わせて、XG では Rcv PORTAMENTO がオフでも CC84 を受け取り、VL 音色の演奏には適用しません。
+- [MU100 のドラムパート](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=28)では CC5 と CC65 を受け取りません。通常音色に戻しても、ドラムのときに送った値は反映されません。
 - XG のモノ演奏で CC65 をオンにすると、CC84 を送らずに前の鍵を押したまま弾いた場合も、CC5 の時間でつながります。
+
+[SC-88Pro](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=192) と [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=32) の CC121 の初期化項目を、ポルタメントのスイッチ（CC65）と解釈しています。GS と XG では CC121 でスイッチを切り、次の打鍵を待っていた CC84 を取り消します。移動時間（CC5）と前の鍵は残すので、CC65 を入れ直すと同じ時間で音程が移ります。
 
 ### GS で同じ鍵を弾き直したとき
 
@@ -787,6 +792,7 @@ synth.send([0x80, 60, 0])
 同じパートに重ねた場合は Insertion 1、Insertion 2、挿入接続の Variation の順で処理します。パート番号 `00`〜`1F` は A1〜B16、`7F` は未指定です。レイヤーを合成してから歪みやコンプレッサーをかけます。処理後の共有信号には、発音中の各レイヤーのゲインで重み付けした送り量を使用します。SF2 側で送りがある場合、CC91 や CC93 が 0 でも残響が生じます。
 
 - `02 01 5A` の `00` が挿入、`01` が System です。挿入では `02 01 5B` でパートを選び、対応するタイプではパラメーター 10 で原音とのバランスを変えます。System では CC94 の信号を処理し、リターン、パン、リバーブとコーラスへの送りを `02 01 56`〜`59` で調整します。Chorus から Reverb へは `02 01 2E` を使います。
+- [MU100 の CC94](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=30) は System のときだけ受け取ります。たとえば初期状態でパート 1 に `B0 5E 40` を送り、その後 `F0 43 10 4C 02 01 5A 01 F7` で System に切り替えても、送り量は 0 のままです。順番を逆にすれば 64 になります。同じ時刻でも受信順に処理します。挿入中の CC94 は以前の値を上書きしません。SysEx でパートの送り量（`08 nn 14`）を直接設定することはできます。
 - 挿入先を指定する [Variation](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=41) の `02 01 5B` と、[Insertion 1](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=42)・[Insertion 2](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=43) の `03 nn 0C` は、`00`〜`1F` が MIDI パート 1〜32、`40` と `41` が外部入力 AD1 と AD2、`7F` がオフです。外部入力に切り替えると、直前の MIDI パートからエフェクトが外れます。指定先を保存しますが、外部の音声は取り込みません。Variation が System のときは CC94 の送りが引き続き有効です。
 - タイプを指定するとパラメーターが初期化されます。未定義の LSB ではそのブロックの LSB 0 に戻ります。Variation で行全体が未定義の場合、MSB `00`〜`3F` は System では無音、挿入では通過です。`40`〜`7F` はどちらでも通過です。[MU100 の選択表](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=7) を参照してください。
 - Variation のパラメーター 1〜10 は `02 01 42`〜`54` の偶数アドレスに上位、下位の順で 7 ビットずつ送ります。挿入 1・2 ではディレイ 4 種（MSB `05`〜`08`）に `03 nn 30`〜`42` の偶数アドレスを使い、ほかのタイプには `03 nn 02`〜`0B` に各 1 バイトを送ります。パラメーター 11〜16 は Variation が `02 01 70`〜`75`、挿入が `03 nn 20`〜`25` です。
