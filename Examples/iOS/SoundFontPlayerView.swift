@@ -66,6 +66,9 @@ struct SoundFontPlayerView: View {
                 Section {
                     if loading { ProgressView("Opening file…") }
                     if let message { Text(message).foregroundStyle(.secondary) }
+                    if player.isWaitingForOutput {
+                        Text("Audio output changed. Tap Resume to continue.")
+                    }
                     if player.duration > 0 {
                         ProgressView(value: player.currentTime, total: player.duration)
                     }
@@ -149,6 +152,7 @@ struct SoundFontPlayerView: View {
         guard let font, let song else { return }
         stop()
         message = nil
+        player.pausesOnOutputChange = true
         playback = Task {
             do {
                 try await player.play(song, soundFont: font, polyphony: 64,

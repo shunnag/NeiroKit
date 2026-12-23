@@ -116,6 +116,14 @@ let options = MIDIConfiguration(profile: .sc88Pro, mappings: [
 let saved = try JSONEncoder().encode(options)
 let restored = try JSONDecoder().decode(MIDIConfiguration.self, from: saved)
 precondition(restored == options)
+@MainActor func play(_ player: MIDIPlayer, _ file: MIDIFile, _ font: SoundFont) async throws {
+    if player.isWaitingForOutput {
+        player.resume()
+    } else {
+        player.pausesOnOutputChange = true
+        try await player.play(file, soundFont: font)
+    }
+}
 func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) throws {
     let font = try reference.open(storage: .copy)
     _ = try font.requiredPresets(for: song, configuration: options)

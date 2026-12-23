@@ -250,6 +250,9 @@ private struct Transport: View {
                 HStack {
                     if library.previewing { Text("音色の試聴") }
                     else if library.loadingSong { Text("読み込み中…") }
+                    else if player.isWaitingForOutput {
+                        Text("出力先が変わりました。再生ボタンで続きから聴けます。")
+                    }
                     else if library.song != nil { Text(library.songName).lineLimit(1).truncationMode(.middle) }
                     else {
                         Button("MIDI ファイルを開く…") { library.chooseFiles(banks: false) }

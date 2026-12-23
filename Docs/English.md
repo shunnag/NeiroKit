@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.37.0.** Apple Silicon can process two prepared voices together during vibrato. [Measure CPU time and onset frames](#measuring-chords-with-vibrato) with a fixed or moving modulation wheel.
+**New in 0.38.0.** NeiroPlayer can [resume a song after an output change](#resume-after-an-output-change). Check the new output, then press Space to continue.
 
-**Added in 0.36.0.** Play a single melodic line on each [XG SG part](MIDI.md#sg-パートの旋律) with a SoundFont you choose. MIDI Part Assign controls which parts can play it. The synth does not pronounce lyrics.
+**Added in 0.37.0.** Apple Silicon can process two prepared voices together during vibrato. [Measure CPU time and onset frames](#measuring-chords-with-vibrato) with a fixed or moving modulation wheel.
 
 <details>
-<summary>Changes in 0.9.0 through 0.35.0</summary>
+<summary>Changes in 0.9.0 through 0.36.0</summary>
+
+**Added in 0.36.0.** Play a single melodic line on each [XG SG part](MIDI.md#sg-パートの旋律) with a SoundFont you choose. MIDI Part Assign controls which parts can play it. The synth does not pronounce lyrics.
 
 **Added in 0.35.0.** Apple Silicon can reuse interpolation and filter calculations across matching voices. [Compare CPU time](Live.md#短いバッファで同時発音の負荷を測る) with your SoundFont at the same buffer size.
 
@@ -129,7 +131,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.37.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.38.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -170,6 +172,21 @@ File synthesis and queue refills run independently of UI updates. The player [re
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
 The default `SoundFont(url:)` maps the source file read-only until the last user releases it. For small files that the provider may replace, use `try SoundFont(url: url, storage: .copy)` or `try entry.open(storage: .copy)`. This reads the entire bank into memory and releases file access after loading. Consider the device's memory budget before choosing this option.
+
+### Resume after an output change
+
+Keep the player in a view model and set the option before starting the song.
+
+```swift
+player.pausesOnOutputChange = true
+try await player.play(song, soundFont: bank)
+```
+
+When the output changes, `play` stays suspended. A paused player with `isWaitingForOutput == true` has released its old graph. Call `resume()` when the user chooses to continue. Stopping, cancelling the task or starting another song ends the wait.
+
+The player handles [engine configuration changes](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange), a change of the Mac’s default output, and [device removal on iOS](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes). Sound may already be playing on the new route before notification. iOS session interruptions and media service loss still end playback.
+
+The player keeps the synthesis and effect state, up to two seconds of audio for device latency, and up to about 0.43 seconds for scheduling and clock checks. It estimates the last presented frame from render completions and the output latency. You may hear a brief repeat. The option defaults to `false`, so existing clients still receive an error if a change stops the engine. The player leaves the system route and buffer size unchanged.
 
 ### Combine SoundFonts
 
@@ -288,7 +305,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.37.0, `--compare` defaults to the local Git tag `0.36.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.38.0, `--compare` defaults to the local Git tag `0.37.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -318,7 +335,7 @@ On Apple Silicon, two voices at the same sample position, step and filter band c
 
 To check the difference under load, run `Scripts/benchmark-replacements.sh --compare --rounds 6 "/path/to/bank.sf2" 96000 16 160 trace 1024 1,32 held,tails,mixed`. Repeat with 32 and 64 frames. Choose an even number of rounds from 2 to 20. Each round reverses the order of the two builds. The first CSV column identifies the round. Match each workload within a round to compare CPU time, p99 and missed deadlines. The script requires matching events and PCM hashes across all runs. It measures the time to submit and render a block. Output hardware adds latency.
 
-To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.36.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
+To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.37.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
 
 Use `--mixer-cpu` for five GS tests of held keys and continuous pan or effect sends, with the insertion bypassed. The 32-key cases hold a chord, automate CC10, automate CC91/93/94 together, or spread all four across each millisecond. The lighter eight-key case sends all four at 200 Hz. The engine checks primary inputs, secondary inputs and destinations when loading each SF2 region. Independent controllers can update only their own mix settings. The MIDI timestamps and audio buffer length are unchanged.
 
@@ -349,7 +366,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare-timing --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.36.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.37.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -383,7 +400,7 @@ Run `Scripts/benchmark.sh --breath-cpu --compare --seconds 4` at 48 and 96 kHz. 
 
 ### Measuring chords with vibrato
 
-Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.36.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
+Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.37.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
 
 - `plain` sets the wheel to zero. The SoundFont can still add its own modulation.
 - `pitch` raises CC1 to 96. `level` adds XG amplitude modulation at depth 32.
@@ -662,6 +679,8 @@ swift test -c release
 ```
 
 For a GM bank, `NEIRO_GM_SF2="/path/to/bank.sf2" swift test -c release --filter externalGeneralMIDISoundSet` also renders the 128 programs and 47 percussion keys at velocities 40, 100 and 127. Check unusual key ranges or intentionally silent layers separately.
+
+To test output loss alone, run `NEIRO_AUDIO_TEST=1 swift test -c release --filter PlaybackRouteTests`. The tests stop their own muted engine, resume across two changes, handle a notification after engine restart, stop, cancel or replace a waiting song and check the default error behavior. They leave the system output unchanged.
 
 The external bank test looks for finite, nonzero PCM from each preset at several velocities. It can flag intentionally silent patches. The audio test uses a muted player node on a real output device. The NP2A test compiles the checked-out MPU-98II and mixer sources in a temporary directory. To exercise the adapter with your own bank, run `Examples/NP2A/check.sh "$HOME/Github/NP2_mac" /path/to/bank.sf2`. Pass `.build/NeiroKit.xcframework` as the third argument to test the packaged framework.
 

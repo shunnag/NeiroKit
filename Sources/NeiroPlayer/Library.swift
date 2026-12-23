@@ -282,6 +282,7 @@ import UniformTypeIdentifiers
     private func play(_ file: MIDIFile, preset: SoundFont.Preset?) {
         guard let bank else { return }
         stop()
+        player.pausesOnOutputChange = preset == nil
         let settings = preset == nil ? configuration : MIDIConfiguration()
         previewing = preset != nil
         playback = Task {

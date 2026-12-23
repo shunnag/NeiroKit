@@ -17,12 +17,14 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
 
+**0.38.0 の変更**　NeiroPlayer で曲の途中に出力先が変わると、一時停止して再生位置を保ちます。出力先を確認してからスペースキーで再開できます。[アプリでの使い方と制約](#出力先が変わったときに曲の途中から再開する)
+
 **0.37.0 の変更**　Apple Silicon でビブラートをかけた和音を弾くとき、事前展開した音色の 2 ボイスを並行して処理できるようにしました。[ホイールを動かしながら CPU 負荷を比較する方法](Docs/Live.md#ビブラートをかけた和音の負荷を測る)を追加しました。
 
-**0.36.0 の変更**　XG の [SG パートの旋律](Docs/MIDI.md#sg-パートの旋律)に手元の SF2 を割り当てると、音が重なる箇所でも単音で演奏します。ボードを割り当てるパートも MIDI で指定できます。歌詞の発音には対応していません。
-
 <details>
-<summary>0.9.0〜0.35.0 の変更</summary>
+<summary>0.9.0〜0.36.0 の変更</summary>
+
+**0.36.0 の変更**　XG の [SG パートの旋律](Docs/MIDI.md#sg-パートの旋律)に手元の SF2 を割り当てると、音が重なる箇所でも単音で演奏します。ボードを割り当てるパートも MIDI で指定できます。歌詞の発音には対応していません。
 
 **0.35.0 の変更**　Apple Silicon で音を重ねたときの補間とフィルターの計算を減らしました。音声バッファの長さを保ったまま、[手元の SF2 で CPU 負荷を比較](Docs/Live.md#短いバッファで同時発音の負荷を測る)できます。
 
@@ -80,7 +82,7 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 </details>
 
-**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.37.0 でも従来の保存状態を読み込めます。SG のボード割り当てを保存した場合は、復元に 0.36.0 以降が必要です。VL の音域別の音量や明るさを変更した保存状態の復元には 0.31.0 以降が必要です。VL 独自の調律やピッチエンベロープ、AD1・AD2 へのエフェクトの割り当てを含む保存状態の復元には 0.23.0 以降が必要です。ほかの設定ごとの対応版は[保存形式と互換性](Docs/Host.md#保存形式と互換性)を参照してください。
+**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.38.0 でも従来の保存状態を読み込めます。SG のボード割り当てを保存した場合は、復元に 0.36.0 以降が必要です。VL の音域別の音量や明るさを変更した保存状態の復元には 0.31.0 以降が必要です。VL 独自の調律やピッチエンベロープ、AD1・AD2 へのエフェクトの割り当てを含む保存状態の復元には 0.23.0 以降が必要です。ほかの設定ごとの対応版は[保存形式と互換性](Docs/Host.md#保存形式と互換性)を参照してください。
 
 0.8 以前から更新し、公開 enum を `switch` で列挙するアプリでは新しいプロファイルと音色区分を追加してください。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
 
@@ -136,7 +138,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.37.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.38.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -194,6 +196,22 @@ func play(songURL: URL, bankURL: URL) async throws {
 `play` は曲の終了または停止まで待ちます。音量調整、一時停止、再開、停止には同じ `MIDIPlayer` を保持して `volume`、`pause()`、`resume()`、`stop()` を使います。`state`、`currentTime`、`duration` を SwiftUI から監視できます。大きなファイルの解析は UI スレッドの外で行うと、読み込み中も操作できます。
 
 ファイル再生では、音の合成と次のバッファの補充を画面更新とは別に行います。途中はプレーヤーが[バッファを処理した時点](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/datarendered)で補充するため、Bluetooth などで機器の出力に時間がかかっても次の補充を待たせません。曲末のみ[機器での再生完了](https://developer.apple.com/documentation/avfaudio/avaudioplayernodecompletioncallbacktype/dataplayedback)を待ちます。`currentTime` は出力経路の遅延を考慮した表示用の概算です。鍵盤入力は引き続き `LiveInstrument` を使います。
+
+### 出力先が変わったときに曲の途中から再開する
+
+NeiroPlayer で曲を再生中にヘッドホンを外したときは、出力先を確認してから再生ボタンかスペースキーで再開してください。音色の試聴とライブ演奏にはこの機能を使いません。
+
+アプリで使うには、ビューなどで保持している `MIDIPlayer` に、再生を始める前に次の設定を加えます。
+
+```swift
+player.pausesOnOutputChange = true
+try await player.play(song, soundFont: bank)
+```
+
+- 出力の変更で一時停止すると `state == .paused` かつ `isWaitingForOutput == true` になります。`play` はそのまま待機します。ユーザーが再生を選んだら同じプレーヤーの `resume()` を呼んでください。`stop()`、タスクのキャンセル、別の曲の再生で待機を終了できます。
+- [オーディオエンジンの構成変更](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange)に加え、Mac では既定の出力機器の変更、iOS では[出力機器の取り外し](https://developer.apple.com/documentation/avfaudio/responding-to-audio-route-changes)を監視します。通知が届く前の音を止めることはできません。iOS の割り込みやメディアサービスの停止では再生を終了します。
+- 合成済みの音声と楽器・ペダル・エフェクトの状態を保持します。再開位置には、最後に処理を確認したサンプルと機器が報告した遅延を使います。機器の遅延に対して最大2秒分、予約と再生時刻の確認のために合わせて最大約0.43秒分の音声を保持します。実際に聞こえた位置とのずれにより、短い区間が重なることがあります。
+- 初期値は `false` です。従来どおり、再生中のエンジンが出力変更で停止すると `play` がエラーを返します。音声の経路や機器のバッファサイズは変更しません。
 
 ### 複数の SF2 を組み合わせる
 
@@ -352,6 +370,8 @@ swift test -c release
 GM1 対応を想定した音源では `NEIRO_GM_SF2="/path/to/bank.sf2" swift test -c release --filter externalGeneralMIDISoundSet` で基本128音色と打楽器47キーをベロシティ 40・100・127 で発音させます。意図的な無音や特殊な鍵域の音色は個別に確認してください。
 
 `NEIRO_SF2` は各プリセットに代表的なキーとベロシティを送り、有限の音声が得られるか検査します。特殊な鍵域や意図的な無音のプリセットでは検査に失敗することがあります。`NEIRO_AUDIO_TEST` はアプリ側を消音して実際の出力デバイスで再生と停止を検証します。音色の主観的な評価は含みません。
+
+出力変更時の動作だけを試すには `NEIRO_AUDIO_TEST=1 swift test -c release --filter PlaybackRouteTests` を実行します。テストの再生エンジンだけを停止し、2 回の変更からの再開、エンジン再起動直後の構成変更通知、待機中の停止・キャンセル・曲の差し替え、初期設定でのエラーを確認します。システムの出力先は切り替えません。
 
 ## ライセンスと資料
 
