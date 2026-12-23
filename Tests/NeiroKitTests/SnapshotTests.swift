@@ -1075,3 +1075,27 @@ private func replaceChecksum(_ data: inout Data) {
     try b.restore(before)
     #expect(try b.snapshot() == before)
 }
+
+@Test func snapshotSGAndVLAssignmentsUseSeparateSlotsAndRejectInvalidPartNumbers() throws {
+    let a = try makeStateSynth(.xg), b = try makeStateSynth(.gm)
+    let base = try a.snapshot()
+    a.send(Wire.xg([0x70, 0, 0, 1]) + Wire.xg([0x70, 1, 0, 12]) + Wire.xg([0x70, 1, 7, 15]))
+    let saved = try a.snapshot()
+    let start = base.count + 38 + 4
+    try #require(saved.count == start + 16)
+    #expect(saved[start - 1] == 2)
+    #expect(saved[start] == 1)
+    #expect(Array(saved.suffix(8)) == [12, 127, 127, 127, 127, 127, 127, 15])
+    try b.restore(saved)
+    #expect(try b.snapshot() == saved)
+    b.send([0x90, 69, 96])
+    let playing = try b.snapshot()
+    for (i, v): (Int, UInt8) in [(start + 8, 16), (start + 9, 126), (start + 15, 128), (21, 0)] {
+        var bad = saved
+        bad[i] = v
+        replaceChecksum(&bad)
+        #expect(throws: Synthesizer.SnapshotError.self) { try b.restore(bad) }
+        #expect(try b.snapshot() == playing)
+        #expect(b.activeVoices > 0)
+    }
+}

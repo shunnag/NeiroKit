@@ -284,7 +284,7 @@ private struct RuleEditor: View {
                 Text("PC")
                 TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)
                 Group {
-                    if kind == .sg { Text("CC0 は 82、歌詞の発音なし") }
+                    if kind == .sg { Text("CC0 は 82。単音で演奏し、歌詞は発音しません") }
                     else if kind == .vl { Text("CC32 は 0〜3 または 112〜119") }
                     else { Text("0〜127、10 進数") }
                 }.foregroundStyle(.secondary)

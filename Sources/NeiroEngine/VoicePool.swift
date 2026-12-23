@@ -248,11 +248,11 @@ struct VoicePool {
                  sampleKey: Int, velocity: Int, serial: UInt64, time: Int, rate: Double) -> Bool {
         var held: UInt64 = 0
         // A fallback may use the same preset as a regular XG instrument.
-        // Its VL controls and board membership belong to the original strike.
-        let vl = ch.usesVL
+        // Board membership belongs to the original strike.
+        let vl = ch.usesVL, sg = ch.usesSG
         matching(part, source) { v in
             if v.pointee.preset == tone && !v.pointee.percussion && !v.pointee.releasing &&
-                v.pointee.userEdits == ch.user.modify && v.pointee.vl == vl {
+                v.pointee.userEdits == ch.user.modify && v.pointee.vl == vl && v.pointee.sg == sg {
                 held = max(held, v.pointee.note)
             }
         }
@@ -298,6 +298,7 @@ extension Synth {
     func noteTarget(_ ch: Channel, _ part: Int, _ key: Int, _ velocity: Int) -> (Tone, Int, Int)? {
         guard var tone = ch.preset, key >= ch.lowKey, key <= ch.highKey,
               velocity >= ch.lowVelocity, velocity <= ch.highVelocity else { return nil }
+        if ch.usesSG, let boards = sgBoards, boards.mask & (1 << part) == 0 { return nil }
         var sampleKey = key
         if let kit = ch.drum {
             if !kit.pointee.keys[key].noteOn { return nil }
@@ -360,7 +361,8 @@ extension Synth {
         let drum = ch.drum?.pointee.keys[key]
         let assigned = vlBoards.mask & (1 << part) != 0 && ch.usesVL
         let remember = ch.mono && ch.usesVL
-        if assigned || remember {
+        let sg = ch.usesSG
+        if assigned || remember || sg {
             // A gap in the SF2 cannot claim a board or cancel a held note.
             var playable = false
             tone.pointee.play(key: sampleKey, velocity: velocity) { _ in playable = true; return false }
@@ -388,9 +390,16 @@ extension Synth {
                 ch.portamentoSource = -1
             }
         }
-        if single && !mono && group == 0 {
+        if sg && !mono {
+            // PLG100-SG is monophonic. Keep every layer of a connected
+            // strike and any ordinary notes still using the same preset.
+            let frames = Int(rate * 0.005)
+            voices.forPart(part) { v in
+                if v.pointee.sg && v.pointee.note != serial { v.pointee.endSG(frames) }
+            }
+        } else if single && !mono && group == 0 {
             voices.matching(part, key) { v in
-                if v.pointee.note == serial { return }
+                if v.pointee.note == serial || v.pointee.sg { return }
                 v.pointee.pressed = false
                 v.pointee.sostenuto = false
                 v.pointee.volume.finish(Int(rate * 0.005))
@@ -399,6 +408,12 @@ extension Synth {
             voices.forPart(part) { v in
                 if v.pointee.note == serial { return }
                 if mono || (single && v.pointee.key == key) || (group != 0 && v.pointee.drumKey.group == group) {
+                    // Explicit part mono mode can also meet an SG fade.
+                    // A later strike must not reset its remaining time.
+                    if v.pointee.sg {
+                        v.pointee.endSG(Int(rate * 0.005))
+                        return
+                    }
                     v.pointee.pressed = false
                     v.pointee.sostenuto = false
                     v.pointee.volume.finish(Int(rate * 0.005))

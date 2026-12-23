@@ -140,7 +140,7 @@ private func player(_ profile: MIDIProfile = .xg, layers: Int = 1, limit: Int = 
         let before = try s.snapshot()
         for message in [
             assign(8, 0), assign(127, 0), assign(0, 16), assign(0, 126),
-            Wire.xg([0x70, 1, 0, 2]), Wire.xg([0x70, 0, 0, 0], id: 0x11),
+            Wire.xg([0x70, 2, 0, 2]), Wire.xg([0x70, 0, 0, 0], id: 0x11),
             Wire.xg([0x70, 0, 0]), Wire.xg([0x70, 0, 0, 0, 1])
         ] {
             s.send(message)

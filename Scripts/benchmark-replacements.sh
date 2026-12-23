@@ -11,7 +11,7 @@ The default is 96000 64 500 wall 64,256 1,8 held,tails,mixed.
 Rates are 48000 or 96000. Frames are 16, 32 or 64. Use 1..5000 trials.
 Comma-separated lists select voice limits (1..1024), added keys (1..48)
 and cases (held,tails,parts,split,xg,gs,mixed). Use bank 0 program 0.
---compare checks the workload and PCM hashes against the local tag 0.34.0.
+--compare checks the workload and PCM hashes against the local tag 0.35.0.
 --rounds takes an even N from 2 to 20, alternates build order, and adds
 a leading round column. Each build must match the first run.
 USAGE
@@ -34,8 +34,12 @@ trap 'rm -rf "$work"' EXIT
 target="$(uname -m)-apple-macos15.0"
 if (( compare )); then
     mkdir "$work/source"
-    git -C "$root" archive refs/tags/0.34.0 Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh |
-        tar -xf - -C "$work/source"
+    # Finish writing before bsdtar reads the end marker. With pipefail,
+    # closing the pipe before Git finishes its padding can abort a valid run.
+    git -C "$root" archive --format=tar --output="$work/reference.tar" refs/tags/0.35.0 \
+        Sources/NeiroCore Sources/NeiroEngine Scripts/compile-engine.sh
+    tar -xf "$work/reference.tar" -C "$work/source"
+    unlink "$work/reference.tar"
 fi
 xcrun swiftc -O -swift-version 6 -whole-module-optimization -parse-as-library -target "$target" \
     -I "$root/Sources/NeiroCore/include" -module-name Replacement -emit-object \
@@ -71,7 +75,7 @@ for ((round=1; round<=rounds; round++)); do
             exit 1
         fi
         label=current
-        if [[ $version == previous ]]; then label=0.34.0; fi
+        if [[ $version == previous ]]; then label=0.35.0; fi
         if (( rounds > 1 )); then label="$round,$label"; fi
         sed "1d;s/^/$label,/" "$work/run.csv" >> "$work/results"
     done

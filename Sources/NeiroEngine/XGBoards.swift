@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-// PLG100-VL pp. 6, 37, 41. A serial number identifies a board, not a
-// channel or a SoundFont layer. Allow up to eight explicit assignments,
-// as in Poly-VL sequences. A part without one keeps ordinary SF2 playback.
-struct VLBoards: Equatable {
+// MU128 MIDI Data Format table 1-12 and PLG100-VL pp. 6, 37, 41.
+// Each board family has its own serial numbers. Support up to eight
+// per family. The assigned part can listen to a different MIDI channel.
+struct XGBoards: Equatable {
     static let count = 8, off = 0x7f
     private(set) var parts = SIMD8<UInt8>(repeating: UInt8(off))
     private(set) var mask: UInt32 = 0
@@ -14,7 +14,7 @@ struct VLBoards: Equatable {
         return n
     }
 
-    static func valid(_ part: Int) -> Bool { part < 16 || part == off }
+    static func valid(_ part: Int) -> Bool { (0..<16).contains(part) || part == off }
 
     mutating func assign(_ slot: Int, to part: Int) {
         parts[slot] = UInt8(part)
@@ -24,15 +24,33 @@ struct VLBoards: Equatable {
 }
 
 extension Synth {
+    // Without Part Assign, a mapped SG melody can play on any part.
+    // After the first assignment only explicitly bound parts can play.
+    // An explicit all-off is therefore distinct from the initial state.
+    mutating func assignSG(_ slot: Int, _ part: Int) {
+        guard slot < XGBoards.count && XGBoards.valid(part) else { return }
+        var boards = sgBoards ?? XGBoards()
+        boards.assign(slot, to: part)
+        let lost = (sgBoards?.mask ?? UInt32.max) & ~boards.mask
+        sgBoards = boards
+        guard lost != 0 else { return }
+        let frames = Int(rate * 0.005)
+        for i in voices.indices where voices.slots[i].region != nil && voices.slots[i].sg {
+            if lost & (1 << voices.slots[i].channel) != 0 {
+                voices.editing(i).pointee.endSG(frames)
+            }
+        }
+    }
+
     mutating func assignVL(_ slot: Int, _ part: Int) {
-        guard slot < VLBoards.count && VLBoards.valid(part) else { return }
+        guard slot < XGBoards.count && XGBoards.valid(part) else { return }
         let old = Int(vlBoards.parts[slot])
         guard old != part else { return }
         vlBoards.assign(slot, to: part)
-        if old != VLBoards.off {
+        if old != XGBoards.off {
             voices.limitVL(old, to: vlBoards.capacity(old), rate: rate)
         }
-        if part != VLBoards.off {
+        if part != XGBoards.off {
             voices.limitVL(part, to: vlBoards.capacity(part), rate: rate)
         }
     }

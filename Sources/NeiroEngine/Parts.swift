@@ -28,7 +28,8 @@ extension Synth {
     mutating func initialize(_ port: Int, _ profile: Int, keepDefaults: Bool) {
         let start = dual ? port * 16 : 0, end = dual ? start + 16 : 32
         if !dual { noteSerial = 0 }
-        vlBoards = VLBoards()
+        vlBoards = XGBoards()
+        sgBoards = nil
         // An automatically detected GM1 stream can switch back to XG.
         // Keep the MU voice map across System On, even while GM is active.
         if !keepDefaults || dual || (profile != Profile.xg && profile != Profile.gm) {

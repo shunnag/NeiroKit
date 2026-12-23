@@ -42,7 +42,8 @@ private struct Snapshot {
     var reserve = VoiceReserve()
     var mu = MUSettings()
     var vlSlots = VLSlots()
-    var vlBoards = VLBoards()
+    var vlBoards = XGBoards()
+    var sgBoards: XGBoards?
     var users: GSUserTones
     var userKits: GSUserKits
     var userEffects: GSUserEffects
@@ -86,7 +87,7 @@ private struct Snapshot {
     private var sections: UInt32 {
         SnapshotCodec.sections(eq, streams, programs, system, channels, shared, filters,
                                reserve, returnsEdited, modules[0].midiTuning, mu, vlSlots,
-                               users.edited, userKits.edited, userEffects.edited, vlBoards.mask != 0)
+                               users.edited, userKits.edited, userEffects.edited, vlBoards.mask != 0, sgBoards != nil)
     }
 
     mutating func transfer(_ codec: inout SnapshotCodec) throws {
@@ -208,7 +209,7 @@ private struct Snapshot {
             }
             if mask & SnapshotCodec.vlAssignments != 0 {
                 try codec.require(!dual && profile == Profile.xg)
-                try codec.vlBoards(&vlBoards)
+                try codec.assignments(&vlBoards)
             }
             if mask & SnapshotCodec.vlIntonation != 0 {
                 try codec.require(!dual && profile == Profile.xg)
@@ -219,6 +220,12 @@ private struct Snapshot {
                 var scale = channels[0].vlControls.keyScaling
                 try codec.vlScaling(&scale)
                 for i in 0..<16 { channels[i].vlControls.keyScaling = scale }
+            }
+            if mask & SnapshotCodec.sgAssignments != 0 {
+                try codec.require(!dual && profile == Profile.xg)
+                var boards = sgBoards ?? XGBoards()
+                try codec.assignments(&boards)
+                sgBoards = boards
             }
             try codec.require(mask == sections)
             if insertion != GSInsertionSettings() {
@@ -249,6 +256,7 @@ private struct Snapshot {
         mu = s.mu
         vlSlots = s.mapping.vlSlots
         vlBoards = s.vlBoards
+        sgBoards = s.sgBoards
         users.copy(from: s.mapping.users)
         userKits.copy(from: s.mapping.userKits)
         userEffects.copy(from: s.userEffects)
@@ -332,6 +340,7 @@ private struct Snapshot {
         s.voices.reserve = reserve
         s.mu = mu
         s.vlBoards = vlBoards
+        s.sgBoards = sgBoards
         s.mapping.vlSlots = vlSlots
         s.mapping.users.copy(from: users)
         s.mapping.userKits.copy(from: userKits)
@@ -384,7 +393,8 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.mapping.users.edited,
                                       Instrument(handle).pointee.mapping.userKits.edited,
                                       Instrument(handle).pointee.userEffects.edited,
-                                      Instrument(handle).pointee.vlBoards.mask != 0)
+                                      Instrument(handle).pointee.vlBoards.mask != 0,
+                                      Instrument(handle).pointee.sgBoards != nil)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
     if Profile.isLite(module[0].profile) ||
         (module[0].profile == Profile.xg && Snapshot.usesBoard(Instrument(handle).pointee.channels)) {

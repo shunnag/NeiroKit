@@ -347,8 +347,10 @@ extension Synth {
             }
             return
         }
-        if high == 0x70 && mid == 0 && length == 1 {
-            assignVL(low, value)
+        // 0x71 addresses a part's Note Filter, not a board serial.
+        if high == 0x70 && length == 1 {
+            if mid == 0 { assignVL(low, value) }
+            if mid == 1 { assignSG(low, value) }
             return
         }
         if high == 9 && mid < 16 && length == 1 {

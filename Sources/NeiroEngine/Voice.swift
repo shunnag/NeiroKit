@@ -26,7 +26,7 @@ struct Voice {
     private(set) var hasVolumeLFO = false
     var sampleMode: UInt8 = 0
     var eqIndex: Int16 = -1
-    var vl = false
+    var vl = false, sg = false
     var expression: UnsafeMutablePointer<VLVoice>?
     var drumVelocity: UInt8 = 0
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
@@ -89,6 +89,13 @@ struct Voice {
         modulation.finish()
         envelopeHeld = false
         if pitchEnv != 0 || filterEnv != 0 { steady = false }
+    }
+
+    // A rapid run should never restart or lengthen an earlier fade.
+    mutating func endSG(_ frames: Int) {
+        pressed = false
+        sostenuto = false
+        if !releasing || volume.remaining > frames { volume.finish(frames) }
     }
 
     var releasing: Bool { volume.stage == .release || volume.stage == .done }
@@ -411,6 +418,7 @@ struct Voice {
         // Use the original drum key even for remapped SF2 percussion.
         if ch.xgPart {
             vl = ch.usesVL
+            sg = ch.usesSG
             if vl, let expression {
                 self.expression = expression
                 expression.pointee.start(rate, velocity, serial)

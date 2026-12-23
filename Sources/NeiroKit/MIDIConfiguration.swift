@@ -24,7 +24,8 @@ public enum MIDIToneKind: String, CaseIterable, Codable, Sendable {
     case melodic, drum, sfx, sfxKit
     /// VL-XG (CC32 112...119) or board (0...3) mapped to an SF2 preset.
     case vl
-    /// XG SG melody (CC0 82, CC32 0). Routes notes without singing the lyrics.
+    /// Monophonic XG SG melody (CC0 82, CC32 0). Uses a SoundFont without singing lyrics.
+    /// After SG Part Assign, only parts with an assigned board accept SG notes.
     case sg
 }
 

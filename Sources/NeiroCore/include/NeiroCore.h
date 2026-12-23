@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 35
+#define NEIRO_VERSION_MINOR 36
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -80,8 +80,8 @@ enum NeiroToneKind {
     /* XG VL addresses only. MSB 97 permits a basic melodic substitute.
      * MSB 81 or 33 requires a VL preset or rule by default. */
     NEIRO_VL = 4,
-    /* XG SG melody, MSB 82 and LSB 0. Needs a packed preset or
-     * a mapping rule. Does not synthesize lyrics. */
+    /* Monophonic XG SG melody, MSB 82 and LSB 0. Needs a packed
+     * preset or mapping rule. Honors SG Part Assign. No lyrics. */
     NEIRO_SG = 5
 };
 enum NeiroResolution {

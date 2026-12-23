@@ -52,7 +52,8 @@ struct Synth: BitwiseCopyable {
     var preferred = Profile.auto, device = 0
     var dual = false, skipping = false
     var mu = MUSettings()
-    var vlBoards = VLBoards()
+    var vlBoards = XGBoards()
+    var sgBoards: XGBoards?
     var userEffects: GSUserEffects
     let channels: UnsafeMutablePointer<Channel>
     let receivers: UnsafeMutablePointer<UInt32>
