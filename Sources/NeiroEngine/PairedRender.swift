@@ -101,6 +101,12 @@ struct PairWindows: BitwiseCopyable {
     private let filtered: UnsafeMutablePointer<Fixed>
     fileprivate var filteredValid: UInt64 = 0
 
+    // A slot that needed more than one volume last time is likely to
+    // need it again. This only chooses which values to store on a miss.
+    // Neither mask establishes a hit or keeps sample data valid.
+    fileprivate var preferUnscaled: UInt64 = 0
+    fileprivate var independentLevels: UInt64 = 0
+
     #if NEIRO_ENGINE_TESTS
     var completeHits = 0, filterHits = 0
     static var reservedBytes: Int {
@@ -142,6 +148,8 @@ struct PairWindows: BitwiseCopyable {
     // Never carry samples across a block, a MIDI message or a restore.
     @inline(__always)
     mutating func beginBlock() {
+        preferUnscaled = independentLevels
+        independentLevels = 0
         valid = 0
         filteredValid = 0
     }
@@ -223,6 +231,24 @@ extension Voice {
         return true
     }
 
+    // Keep this specialization out of the usual path where volume
+    // matches too. Both planes are fully overwritten by the new pair.
+    @inline(never)
+    private static func storeUnscaledPair(_ a: inout Voice, _ b: inout Voice,
+                                          _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                          _ frames: Int, _ source: PairInput,
+                                          _ samples: UnsafeMutablePointer<SIMD2<Float>>,
+                                          _ unscaled: UnsafeMutablePointer<Float>) {
+        switch source.layout(a, b) {
+        case .separate:
+            renderPair(&a, &b, outA, outB, frames, source, .separate, write: samples, capture: unscaled)
+        case .aligned:
+            renderPair(&a, &b, outA, outB, frames, source, .aligned, write: samples, capture: unscaled)
+        case .identical:
+            renderPair(&a, &b, outA, outB, frames, source, .identical, write: samples, capture: unscaled)
+        }
+    }
+
     // Only prepared, fixed-pitch pairs entirely inside their sample or
     // loop qualify. A filter envelope may still change during the block.
     @inline(never)
@@ -242,6 +268,9 @@ extension Voice {
                 let samples = saved.pointee.samples
                 let level: SIMD2<Float>
                 if saved.pointee.beforeVolume {
+                    if !saved.pointee.a.matchesVolume(a) || !saved.pointee.b.matchesVolume(b) {
+                        windows.pointee.independentLevels |= window.bit
+                    }
                     #if NEIRO_ENGINE_TESTS
                     windows.pointee.filterHits += 1
                     #endif
@@ -260,6 +289,7 @@ extension Voice {
                     renderPair(&a, &b, outA, outB, frames, source, .separate,
                                read: window.samples, capture: samples)
                     saved.pointee.beforeVolume = true
+                    windows.pointee.independentLevels |= window.bit
                     return true
                 }
                 a.finishPair(frames, x.position, level.x, x.x1, x.x2, x.y1, x.y2)
@@ -272,25 +302,32 @@ extension Voice {
         // Moving filters can still share interpolation, but never the
         // filtered samples. Keep the first successful pair in each slot.
         let save = rate == nil ? windows.pointee.fixed(window) : nil
+        let unscaled = windows.pointee.preferUnscaled & window.bit != 0 ? save?.pointee.samples : nil
         if let save {
-            save.pointee.beforeVolume = false
+            save.pointee.beforeVolume = unscaled != nil
             save.pointee.a = PairWindows.Fixed.Input(a)
             save.pointee.b = PairWindows.Fixed.Input(b)
         }
         // A filter may switch to bypass partway through a block. Only
         // expose the new data after the entire pair rendered successfully.
-        switch source.layout(a, b) {
-        case .separate:
-            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .separate, window.samples) else { return false }
-        case .aligned:
-            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .aligned, window.samples) else { return false }
-        case .identical:
-            guard writeWindow(&a, &b, outA, outB, frames, rate, source, .identical, window.samples) else { return false }
+        if let unscaled {
+            storeUnscaledPair(&a, &b, outA, outB, frames, source, window.samples, unscaled)
+        } else {
+            switch source.layout(a, b) {
+            case .separate:
+                guard writeWindow(&a, &b, outA, outB, frames, rate, source, .separate, window.samples) else { return false }
+            case .aligned:
+                guard writeWindow(&a, &b, outA, outB, frames, rate, source, .aligned, window.samples) else { return false }
+            case .identical:
+                guard writeWindow(&a, &b, outA, outB, frames, rate, source, .identical, window.samples) else { return false }
+            }
         }
         if let save {
-            let samples = save.pointee.samples
-            samples.update(from: outA, count: frames)
-            (samples + Mix.blockSize).update(from: outB, count: frames)
+            if unscaled == nil {
+                let samples = save.pointee.samples
+                samples.update(from: outA, count: frames)
+                (samples + Mix.blockSize).update(from: outB, count: frames)
+            }
             save.pointee.endA = PairWindows.Fixed.End(a)
             save.pointee.endB = PairWindows.Fixed.End(b)
             windows.pointee.filteredValid |= window.bit
@@ -365,12 +402,47 @@ extension Voice {
         let delta = SIMD2(a.volume.delta, b.volume.delta)
         let multiplier = SIMD2(a.volume.multiplier, b.volume.multiplier)
         let gain = SIMD2(a.gain, b.gain)
-        for i in 0..<frames {
+        typealias V = SIMD4<Float>
+        let zero = V(repeating: -0.0)
+        let gainA = V(repeating: gain.x), gainB = V(repeating: gain.y)
+
+        @inline(__always)
+        func write(_ i: Int, _ levelA: V, _ levelB: V) {
+            let x = zero.plusProduct(V.read(samples + i), gainA)
+            let y = zero.plusProduct(V.read(samples + Mix.blockSize + i), gainB)
+            UnsafeMutableRawPointer(outA + i).storeBytes(of: zero.plusProduct(x, levelA), as: V.self)
+            UnsafeMutableRawPointer(outB + i).storeBytes(of: zero.plusProduct(y, levelB), as: V.self)
+        }
+
+        // The recurrence is fixed for the entire span. Only skip it
+        // when even the sign of a zero level will stay the same.
+        var i = 0
+        let next = delta.addingProduct(amp, multiplier)
+        if amp.x.bitPattern == next.x.bitPattern, amp.y.bitPattern == next.y.bitPattern {
+            let levelA = V(repeating: amp.x), levelB = V(repeating: amp.y)
+            while i &+ 4 <= frames {
+                write(i, levelA, levelB)
+                i &+= 4
+            }
+        } else {
+            // Preserve each step's rounding before scaling four adjacent
+            // samples from each voice. Do not combine gain with level.
+            while i &+ 4 <= frames {
+                let t1 = delta.addingProduct(amp, multiplier)
+                let t2 = delta.addingProduct(t1, multiplier)
+                let t3 = delta.addingProduct(t2, multiplier)
+                write(i, V(amp.x, t1.x, t2.x, t3.x), V(amp.y, t1.y, t2.y, t3.y))
+                amp = delta.addingProduct(t3, multiplier)
+                i &+= 4
+            }
+        }
+        while i < frames {
             let input = SIMD2(samples[i], samples[Mix.blockSize + i])
             let output = scaled(input, gain, amp)
             amp = delta.addingProduct(amp, multiplier)
             outA[i] = output.x
             outB[i] = output.y
+            i &+= 1
         }
         return amp
     }

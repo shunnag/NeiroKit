@@ -9,6 +9,7 @@ struct PairWindowChecks {
     private let alternate: UnsafeMutablePointer<Region>
     private let pcm: UnsafeMutablePointer<Float>
     private var reused = 0, rejected = 0
+    private var verifiedWidths = Set<Int>()
 
     init(_ storage: Storage, _ first: Region) throws {
         windows = try storage.make(1) { try PairWindows(storage) }
@@ -126,6 +127,63 @@ struct PairWindowChecks {
             }
             precondition(check(first, second))
             precondition(windows.pointee.filterHits > previous)
+
+            // The next block should choose unscaled storage, with the
+            // same guards as a cold slot. Exercise separate sample streams,
+            // aligned streams with different PCM, and identical input.
+            let start = windows.pointee.filterHits
+            for layout in 0..<3 {
+                windows.pointee.beginBlock()
+                var leader = first, partner = layout == 0 ? second : first
+                if layout == 1 {
+                    alternate.pointee = first.region!.pointee
+                    precondition(alternate.pointee.length <= 2048)
+                    alternate.pointee.pcm = UnsafePointer(pcm)
+                    partner.region = UnsafePointer(alternate)
+                }
+                // Never carry interpolated data or a filter history over.
+                leader.filter.y1 += Double(1 + layout) / 16
+                partner.filter.x2 -= Double(1 + layout) / 32
+                precondition(!hit(leader, partner) && check(leader, partner))
+                precondition(check(leader, partner))
+                var x = leader, y = partner
+                x.gain = 0.731
+                y.gain = 0.281
+                x.volume.level = 0.817
+                y.volume.level = 0.153
+                x.volume.delta = 0
+                y.volume.delta = 0
+                x.volume.multiplier = 1
+                y.volume.multiplier = 1
+                precondition(check(x, y))
+                // Nonconstant, dissimilar recurrences, including a tail of
+                // one to three samples after the four-wide iterations.
+                x.volume.stage = .decay
+                y.volume.stage = .attack
+                x.volume.remaining = frames + 7
+                y.volume.remaining = frames
+                x.volume.multiplier = 0.996
+                y.volume.delta = 0.0071
+                precondition(check(x, y))
+                y.volume.level = -0.0
+                y.volume.delta = 0
+                precondition(check(x, y))
+                x.volume.level = -0.0
+                x.volume.delta = -0.0
+                y.volume.delta = -0.0
+                precondition(check(x, y))
+                precondition(windows.pointee.filterHits == start + 5 * (layout + 1))
+            }
+            // One block with matching volumes restores complete hits on
+            // the following block, including the one-frame case.
+            windows.pointee.beginBlock()
+            precondition(check(first, second) && check(first, second))
+            precondition(windows.pointee.filterHits == start + 16)
+            let complete = windows.pointee.completeHits
+            windows.pointee.beginBlock()
+            precondition(check(first, second) && check(first, second))
+            precondition(windows.pointee.completeHits == complete + 1)
+            verifiedWidths.insert(frames)
             // +0 and -0 gains must not be treated as a complete match.
             windows.pointee.beginBlock()
             var u = first, v = second
@@ -201,6 +259,8 @@ struct PairWindowChecks {
         precondition(reused > 8_000 && rejected > 10)
         if windows.pointee.completeHits > 0 {
             precondition(windows.pointee.filterHits > 1000)
+            precondition(verifiedWidths == Set(1...64))
+            print("Verified unscaled pairs across \(verifiedWidths.count) widths and three sample layouts")
             print("Shared \(windows.pointee.completeHits) complete and \(windows.pointee.filterHits) filtered pairs, \(PairWindows.reservedBytes) bytes")
         }
         print("Verified \(reused) samples from repeated pairs and \(rejected) fallbacks")

@@ -6,12 +6,14 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.48.0.** Apple Silicon can process two steady voices together when a MIDI event leaves fewer than 16 frames to render. [Time chord attacks from the app’s MIDI input](#measure-chord-latency-on-a-mac) with `--input-timing`.
+**New in 0.49.0.** When parts had different levels in the preceding block, Apple Silicon can now save filtered samples before applying gain on the first pass. Use [the offline test](#measure-chord-latency-on-a-mac) to check the CPU cost of a chord at a chosen rate and block size.
 
-**Added in 0.47.0.** [Measure stacked parts](#measuring-simultaneous-parts) with independent volume, pan and filter changes. Apple Silicon can reuse matching filter output within the current block.
+**Added in 0.48.0.** Apple Silicon can process two steady voices together when a MIDI event leaves fewer than 16 frames to render. [Time chord attacks from the app’s MIDI input](#measure-chord-latency-on-a-mac) with `--input-timing`.
 
 <details>
-<summary>Changes in 0.9.0 through 0.46.0</summary>
+<summary>Changes in 0.9.0 through 0.47.0</summary>
+
+**Added in 0.47.0.** [Measure stacked parts](#measuring-simultaneous-parts) with independent volume, pan and filter changes. Apple Silicon can reuse matching filter output within the current block.
 
 **Added in 0.46.0.** Apple Silicon can mix two consecutive voices in one pass. [Measure chord latency on a Mac](#measure-chord-latency-on-a-mac) with your own SF2 and compare the time to the first sample over a sustained accompaniment.
 
@@ -151,7 +153,7 @@ Add `--trace-cpu` to sample thread time immediately outside each wall-time inter
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.48.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.49.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -341,7 +343,7 @@ Use `Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32
 
 See [measurements by version](Measurements.md) for the 99th percentile from enqueueing MIDI to finishing the first audio block, CPU time over full songs, and counts of missed block deadlines on an M4 Max.
 
-To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.48.0, `--compare` defaults to the local Git tag `0.47.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
+To check CPU cost without changing the output buffer, run the same timestamped performance through two builds on a Mac. In 0.49.0, `--compare` defaults to the local Git tag `0.48.0` for both your SoundFont and the generated sine bank. Omit the comparison flag to test the current build alone. Omit `--bank` to generate the test bank.
 
 ```sh
 Scripts/benchmark.sh --live-cpu --compare-timing --frames 64 --seconds 8 --bank "/path/to/bank.sf2"
@@ -375,11 +377,11 @@ To check the difference under load, run `Scripts/benchmark-replacements.sh --com
 
 To measure the short spans offline, run `Scripts/benchmark.sh --xg-cpu --bank "$SF2" --frames 12 --seconds 2 --compare`. This setting affects only the test. It leaves the audio device alone.
 
-To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.47.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
+To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.48.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
 
 For layered parts, compare `layered,detuned,staggered` as the last argument. All three cases use the same prepared piano and different volume, pan and brightness settings on each part. They start at the same pitch and time, with independent pitch bends, or in three groups a block apart, respectively. Compare `cpuMean`, `p99`, `late` and `lateCPU` for matching workloads. The benefit depends on how often the same samples occur at the same playback position and speed.
 
-On Apple Silicon a prepared instrument with at least 192 voice slots reserves about 83.5 KiB at setup for block-local sample reuse, up from 36 KiB. The default 64-voice instrument needs none of this storage. MIDI timing and output buffering are unchanged.
+On Apple Silicon a prepared instrument with at least 192 voice slots reserves about 83.5 KiB at setup for block-local sample reuse. Two additional 64-bit masks guide how to store each pair. The masks cannot validate samples. Each block checks the current sample positions and filter states again. The default 64-voice instrument needs none of this storage. MIDI timing and output buffering are unchanged.
 
 Reuse is limited to synthesis spans of at least 32 frames, when the two occupied slot ranges span at least 192 positions in total. Each lane of a voice pair must match its PCM, position, step and resampling filter. With fixed pitch and a steady filter, NeiroKit also checks the filter coefficients and history. Matching output can then be reused before individual gains or after them when both gains and volume envelopes agree. Every voice advances its own state. Pan and effects sends are still applied separately. The shared data expires at the next synthesis boundary, at most 64 frames later.
 
@@ -414,7 +416,7 @@ advancing and the multiplier rounds to unity in single precision.
 
 Use `Scripts/benchmark.sh --controllers --compare-timing --trace-cpu --bank /path/to/bank.sf2` for the controller test alone. It measures 3,000 blocks per case. The worst frame includes the initial 64-frame setup block. The [offline, preset and controller tests](../Benchmarks/Offline.swift) now run in Swift.
 
-Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.47.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
+Run `Scripts/benchmark.sh` on a Mac to measure offline rendering and timestamped controller traffic. Use `--compare-timing --all-presets --bank /path/to/bank.sf2` with the local `0.48.0` tag to list the presets whose output changed under the same compiler. This comparison also checks controller traffic at 96 kHz and 64 frames, including 256 simultaneous messages per block. The optional `--metal` test measures 32-tap interpolation and synchronous GPU dispatch separately from the synthesizer.
 
 `Scripts/benchmark.sh --device --compare-trim --bank /path/to/bank.sf2` sends 500 private virtual MIDI notes per setting through the actual output callback. It silences every buffer before output. The onset estimate uses the host timestamp and the first sample with magnitude at least 0.000001. No microphone, physical keyboard or speaker latency is measured. Adding **`--built-in --quantum 64` or `--built-in --quantum 128` temporarily changes the shared built-in output buffer** and can interrupt other apps. Restoration is attempted on exit. Omit `--quantum` to leave it unchanged. See the [measurement guide](Live.md#測定を再現する).
 
@@ -443,6 +445,15 @@ Run `Scripts/benchmark.sh --drums --compare --frames 64 --notes 500` for the [Sw
 Compare the open hat (`open`) with a closed hat or pedal played over it (`close`, `pedal`). The `band` case adds an eight-note piano chord before the closed hat. These three overlapping cases start over sounding notes and report -1 as the onset. First-block wall times exclude MIDI enqueue. `incl_send99_us` includes it. `sustain_cpu_us` averages the thread time per block over the next 16 blocks. The driver hashes the first and last block of each trial and a final untimed pass. Run the test at 16 to 256 frames per block.
 
 ### Measure chord latency on a Mac
+
+To time synthesis without opening an output device or a MIDI port, use the offline mode. This example adds an eight-key chord over eight parts, each holding 32 keys with independent pan and volume.
+
+```sh
+swift run -c release --package-path Benchmarks/Latency latency --offline \
+    --bank "$SF2" --rate 96000 --frames 512 --trials 256 --held 256 --backing volume
+```
+
+The command compares the attack and next block against single-key messages at the same timestamp. It reports mean and p99 thread CPU time for the attack block in `cpuUs` and `cpu99Us`. Use `--raw` for per-packet costs and sample offsets. The offline test has no device presentation timestamp. Use the built-in test below for latency.
 
 With `--held 64` or `--held 256`, add `--backing pan` to vary only panning across parts. Use `--backing volume` to vary both panning and level. The default `varied` setup also changes filter and pitch. Match the backing settings when comparing versions.
 
@@ -507,7 +518,7 @@ Run `Scripts/benchmark.sh --breath-cpu --compare --seconds 4` at 48 and 96 kHz. 
 
 ### Measuring chords with vibrato
 
-Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.47.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
+Run `Scripts/benchmark.sh --vibrato-cpu --bank /path/to/bank.sf2 --compare --frames 64 --seconds 4` on a Mac. The test prepares bank 0, program 0 in XG mode with a limit of 64 voices. It strikes one, eight or 32 keys every second and releases each key after 900 ms. The 28 cases cover 48 and 96 kHz. The comparison checks onset frames, block and event counts and stereo PCM hashes against the local tag `0.48.0`. Add `--trace-cpu` for a separate run that reads the thread clock for each block.
 
 - `plain` sets the wheel to zero. The SoundFont can still add its own modulation.
 - `pitch` raises CC1 to 96. `level` adds XG amplitude modulation at depth 32.

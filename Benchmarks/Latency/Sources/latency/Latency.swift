@@ -9,6 +9,8 @@ struct Latency {
     static let usage = """
     Usage: latency --built-in [--bank PATH] [--keys 1|8] [--held 0|8|64|256] [--midi 1|2]
                              [--backing varied|pan|volume] [--trials N] [--raw] [--input-timing]
+           latency --offline [--rate HZ] [--frames N] [--bank PATH] [--keys 1|8] [--held 0|8|64|256]
+                             [--midi 1|2] [--backing varied|pan|volume] [--trials N] [--raw]
            latency --self-test
     --built-in runs a muted test on the Mac's built-in output at its current rate and buffer size.
     It requires 32 frames or a multiple of 64 through 1024. No device settings are changed.
@@ -19,6 +21,9 @@ struct Latency {
     --backing pan layers parts with different panning. volume also changes the level per part.
     Both require 64 or 256 held keys. The default varied setup also changes filters and pitch.
     N must be even (4 to 4000). Supply a bank with a short attack on bank 0, program 0.
+    --offline checks attack PCM and reports CPU cost without opening any MIDI or audio device.
+    Use 44100, 48000 or 96000 Hz, with 32 frames or a multiple of 64 through 1024.
+    Defaults to 48000 Hz and 64 frames. No device or transport latency is measured.
     --self-test checks packet timing offline. It opens no audio or MIDI devices.
     """
 
@@ -27,16 +32,18 @@ struct Latency {
         var backing: Score.Backing?
         var keys = 8, held = 64, midi = 2, trials = 250
         var raw = false, inputTiming = false
+        var offline = false, rate = 48000, frames = 64
 
         init(_ args: [String]) throws {
             let error = NeiroError.output(Latency.usage)
-            guard args.first == "--built-in" else { throw error }
+            offline = args.first == "--offline"
+            guard offline || args.first == "--built-in" else { throw error }
             var flags = Set<String>()
             var input = args.dropFirst().makeIterator()
             while let flag = input.next() {
                 guard flags.insert(flag).inserted else { throw error }
                 if flag == "--raw" { raw = true; continue }
-                if flag == "--input-timing" { inputTiming = true; continue }
+                if !offline && flag == "--input-timing" { inputTiming = true; continue }
                 guard let value = input.next(), !value.isEmpty else { throw error }
                 if flag == "--bank" { bank = value; continue }
                 if flag == "--backing" {
@@ -46,6 +53,9 @@ struct Latency {
                 }
                 guard let number = Int(value) else { throw error }
                 switch flag {
+                case "--rate" where offline && [44100, 48000, 96000].contains(number): rate = number
+                case "--frames" where offline && (number == 32 || ((64...1024).contains(number) && number.isMultiple(of: 64))):
+                    frames = number
                 case "--keys" where [1, 8].contains(number): keys = number
                 case "--held" where [0, 8, 64, 256].contains(number): held = number
                 case "--midi" where [1, 2].contains(number): midi = number
@@ -69,6 +79,10 @@ struct Latency {
         if args == ["--help"] || args.isEmpty { print(usage); return }
         if args == ["--self-test"] { try selfTest(bank(nil)); return }
         let options = try Options(args)
+        if options.offline {
+            print(try offlineReport(bank(options.bank), options))
+            return
+        }
         let output = try Output.current()
         let instrument = try bank(options.bank)
         let scores = [false, true].map { refresh in

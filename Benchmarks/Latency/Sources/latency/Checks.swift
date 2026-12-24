@@ -12,7 +12,11 @@ extension Latency {
             try require(reason == expected, "Incorrect timeout diagnosis")
         }
         try checkInputTiming(bank)
-        for input in [[], ["--midi", "3"], ["--built-in", "--trials", "3"],
+        try checkOfflineReport(bank)
+        for input in [[], ["--midi", "3"], ["--offline", "--input-timing"], ["--offline", "--rate", "0"],
+                      ["--offline", "--frames", "1025"], ["--offline", "--frames", "96"],
+                      ["--offline", "--frames", "0"], ["--offline", "--rate", "48000", "--rate", "48000"],
+                      ["--built-in", "--rate", "48000"], ["--built-in", "--frames", "64"], ["--built-in", "--trials", "3"],
                       ["--built-in", "--input-timing", "--input-timing"],
                       ["--built-in", "--raw", "--raw"], ["--built-in", "--held", "3"],
                       ["--built-in", "--backing", "missing"], ["--built-in", "--backing"],
@@ -61,6 +65,34 @@ extension Latency {
             }
         }
         print("Verified phase coverage, MIDI 1.0 and 2.0, splits and PCM at 32, 64, 128, 512 and 1024 frames")
+    }
+
+    private static func checkOfflineReport(_ bank: SoundFont) throws {
+        let defaults = try Options(["--offline"])
+        try require(defaults.offline && defaults.rate == 48000 && defaults.frames == 64, "Wrong offline defaults")
+        for (rate, frames, midi) in [(44100, 32, 1), (48000, 64, 2), (96000, 256, 2)] {
+            let args = ["--offline", "--rate", String(rate), "--frames", String(frames), "--midi", String(midi),
+                        "--backing", "volume", "--held", "256", "--trials", "4"]
+            for raw in [false, true] {
+                let opts = try Options(args + (raw ? ["--raw"] : []))
+                let rows = try offlineReport(bank, opts).split(separator: "\n").map { $0.split(separator: ",") }
+                let n = raw ? 4 : 1
+                try require(rows.count == 2 * n + 1 && rows.allSatisfy { $0.count == (raw ? 15 : 17) }, "Offline CSV")
+                for i in 0..<n {
+                    let first = rows[1 + i], second = rows[1 + i + n]
+                    try require(first[5] == "0" && second[5] == "1" && first[6] == "volume" &&
+                                first.last == second.last && UInt64(first.last!, radix: 16) != nil, "Offline modes disagree")
+                    if raw {
+                        let slot = i % ((frames + 63) / 64)
+                        let hit = Int(first[9]) ?? -1
+                        try require(Int(first[7]) == i && Int(first[8]) == slot && first[9] == second[9] &&
+                                    (slot * 64..<min(frames, (slot + 1) * 64)).contains(hit), "Offline offset")
+                    } else {
+                        try require(first[7] == "4" && Int(first[13]) == 4 * (warm + 2), "Offline counts")
+                    }
+                }
+            }
+        }
     }
 
     private static func checkInputTiming(_ bank: SoundFont) throws {
