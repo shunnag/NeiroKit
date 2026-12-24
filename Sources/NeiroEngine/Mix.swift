@@ -82,14 +82,28 @@ struct Mix {
     // would copy its envelopes, filter and playback state for every block.
     private struct Send {
         let left, right, dry, reverbSend, chorusSend, delaySend: Float
+
+        @inline(__always)
+        init(_ voice: UnsafePointer<Voice>) {
+            left = voice.pointee.left
+            right = voice.pointee.right
+            dry = voice.pointee.dry
+            reverbSend = voice.pointee.reverbSend
+            chorusSend = voice.pointee.chorusSend
+            delaySend = voice.pointee.delaySend
+        }
+
+        var last: Int {
+            if delaySend != 0 { return 3 }
+            if chorusSend != 0 { return 2 }
+            return reverbSend != 0 ? 1 : 0
+        }
     }
 
     @inline(__always)
     mutating func add(_ source: UnsafePointer<Voice>, _ samples: UnsafePointer<Float>, _ count: Int,
                       gs: Bool, equalize: Bool) {
-        let v = Send(left: source.pointee.left, right: source.pointee.right, dry: source.pointee.dry,
-                     reverbSend: source.pointee.reverbSend, chorusSend: source.pointee.chorusSend,
-                     delaySend: source.pointee.delaySend)
+        let v = Send(source)
         // Choose the last send once so dry voices avoid unused buses.
         // GS applies the system effect sends to the combined insertion return.
         let l = gs ? insertL : (equalize ? eqL : left)
@@ -128,4 +142,61 @@ struct Mix {
             i += 1
         }
     }
+
+    #if arch(arm64)
+    // Use one read and one write per bus for two consecutive voices.
+    // Per-sample multiplication and addition stay in the original order.
+    @inline(never)
+    mutating func addPair(_ first: UnsafePointer<Voice>, _ second: UnsafePointer<Voice>,
+                          _ samples: UnsafePointer<Float>, _ count: Int) -> Bool {
+        let a = Send(first), b = Send(second)
+        let last = a.last
+        guard b.last == last else { return false }
+        switch last {
+        case 0: mixPair(a, b, samples, count, last: 0)
+        case 1: mixPair(a, b, samples, count, last: 1)
+        case 2: mixPair(a, b, samples, count, last: 2)
+        case 3: mixPair(a, b, samples, count, last: 3)
+        default: return false
+        }
+        return true
+    }
+
+    @inline(__always)
+    private mutating func mixPair(_ a: Send, _ b: Send, _ samples: UnsafePointer<Float>,
+                                  _ count: Int, last: Int) {
+        sends = max(sends, last)
+        typealias V = SIMD4<Float>
+        let dryA = V(repeating: a.dry), dryB = V(repeating: b.dry)
+        var i = 0
+        while i + 4 <= count {
+            let x = V.read(samples + i)
+            let y = V.read(samples + Self.blockSize + i)
+            V.read(left + i).plusProduct(x * a.left, dryA).plusProduct(y * b.left, dryB).write(left + i)
+            V.read(right + i).plusProduct(x * a.right, dryA).plusProduct(y * b.right, dryB).write(right + i)
+            if last >= 1 {
+                V.read(room + i).plusProduct(x, .init(repeating: a.reverbSend))
+                    .plusProduct(y, .init(repeating: b.reverbSend)).write(room + i)
+            }
+            if last >= 2 {
+                V.read(chorus + i).plusProduct(x, .init(repeating: a.chorusSend))
+                    .plusProduct(y, .init(repeating: b.chorusSend)).write(chorus + i)
+            }
+            if last >= 3 {
+                V.read(delay + i).plusProduct(x, .init(repeating: a.delaySend))
+                    .plusProduct(y, .init(repeating: b.delaySend)).write(delay + i)
+            }
+            i &+= 4
+        }
+        while i < count {
+            let x = samples[i], y = samples[Self.blockSize + i]
+            left[i] = left[i].plusProduct(x * a.left, a.dry).plusProduct(y * b.left, b.dry)
+            right[i] = right[i].plusProduct(x * a.right, a.dry).plusProduct(y * b.right, b.dry)
+            if last >= 1 { room[i] = room[i].plusProduct(x, a.reverbSend).plusProduct(y, b.reverbSend) }
+            if last >= 2 { chorus[i] = chorus[i].plusProduct(x, a.chorusSend).plusProduct(y, b.chorusSend) }
+            if last >= 3 { delay[i] = delay[i].plusProduct(x, a.delaySend).plusProduct(y, b.delaySend) }
+            i += 1
+        }
+    }
+    #endif
 }

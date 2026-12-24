@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+import CoreMIDI
+import Darwin
+import NeiroKit
+
+extension Latency {
+    static func selfTest(_ bank: SoundFont) throws {
+        for (running, ready, received, expected) in [(false, 2, 1, Probe.Stall.engine),
+                                                     (false, 1, 1, .engine), (true, 1, 1, .warmup),
+                                                     (true, 2, 1, .input), (true, 2, 2, .render)] {
+            let reason = Probe.Stall.reason(running: running, trial: 2, ready: ready, received: received)
+            try require(reason == expected, "Incorrect timeout diagnosis")
+        }
+        for input in [[], ["--midi", "3"], ["--built-in", "--trials", "3"],
+                      ["--built-in", "--raw", "--raw"], ["--built-in", "--held", "3"],
+                      ["--built-in", "--midi", "2", "--midi", "1"]] {
+            try require((try? Options(input)) == nil, "Invalid arguments accepted")
+        }
+        for count in [2, 5, 73, 125, 292, 2000] {
+            let phases = (0...1).flatMap { parity in
+                (0..<count).map { DeviceRun.phase($0, count, parity) }
+            }
+            try require(phases.sorted() == Array(0..<(2 * count)), "Repeated target phase")
+        }
+        for (rate, frames, held, keys) in [(44100, 32, 0, 1), (48000, 64, 8, 8),
+                                          (48000, 128, 64, 8), (96000, 512, 64, 8),
+                                          (96000, 1024, 8, 8)] {
+            let standard = Score(bank: bank, rate: rate, frames: frames, keys: keys,
+                                 midi2: false, held: held, refresh: false)
+            let missing = try standard.indistinguishableKey(starting: standard.start)
+            try require(missing == nil, "Test chord lost a key")
+            // Force just the highest incoming key out of range on part 1.
+            let highest = standard.keys.max()!
+            let absent = try standard.indistinguishableKey { live in
+                try standard.start(live)
+                try require(live.sendSystemExclusive([0xf0, 0x43, 0x10, 0x4c, 8, 0, 0x10, highest - 1, 0xf7]),
+                            "Key limit refused")
+            }
+            try require(absent == highest, "A missing key passed the chord check")
+            let backing = try standard.backing()
+            let reference = try standard.reference(warm, backing: backing)
+            for midi2 in [false, true] {
+                for refresh in [false, true] {
+                    let s = Score(bank: bank, rate: rate, frames: frames, keys: keys,
+                                  midi2: midi2, held: held, refresh: refresh)
+                    try offline(s, warm, reference, backing: backing)
+                }
+            }
+        }
+        print("Verified phase coverage, MIDI 1.0 and 2.0, splits and PCM at 32, 64, 128, 512 and 1024 frames")
+    }
+
+    // Force a full chord at each eligible boundary, plus invalid partial
+    // deliveries inside one block and across two successive blocks.
+    private static func offline(_ s: Score, _ hitBlock: Int, _ ref: Score.Reference, backing: [Float]) throws {
+        let probe = try Probe(s, backing: backing)
+        var run = 0
+        for slot in 0..<s.slots {
+            let firstSplit = slot == 0 || slot == s.slots - 1 ? 1 : s.keys.count
+            for prefix in firstSplit...s.keys.count {
+                run += 1
+                try s.start(probe.live)
+                probe.command.store(run, ordering: .releasing)
+                for _ in 0..<hitBlock { probe.pull(mach_absolute_time(), 1) }
+                try require(probe.ready.load(ordering: .acquiring) == run, "No warmup")
+                let stamp = 1 + UInt64((Double(slot * 64) * s.ticks).rounded())
+                if prefix == s.keys.count {
+                    s.packet(stamp, 0..<prefix) { probe.receive($0) }
+                } else {
+                    let a = s.packet(stamp, 0..<prefix) { probe.live.receiveTranslatingMIDI2($0, group: 0) }
+                    let next = 1 + UInt64((Double(min(s.frames, (slot + 1) * 64)) * s.ticks).rounded())
+                    let b = s.packet(next, prefix..<s.keys.count) { probe.live.receiveTranslatingMIDI2($0, group: 0) }
+                    try require(a == prefix && b == s.keys.count - prefix, "Partial packet refused")
+                }
+                probe.pull(mach_absolute_time(), 1)
+                try require(probe.done.load(ordering: .acquiring) < run, "Missing second block")
+                probe.pull(mach_absolute_time(), 1 + UInt64((Double(s.frames) * s.ticks).rounded()))
+                let bits = probe.samples()
+                let match = ref.bits[bits]
+                try require(probe.done.load(ordering: .acquiring) == run && probe.hit.block == hitBlock &&
+                            probe.failure.load(ordering: .acquiring) == 0, "Missing chord")
+                try require(prefix == s.keys.count ? match == slot : match == nil, "Split validation failed")
+                var bad = bits
+                bad[37] ^= 1
+                try require(ref.bits[bad] == nil, "Corrupt sample accepted")
+            }
+        }
+        try require(probe.live.overruns == 0 && probe.count.load(ordering: .acquiring) == s.slots, "Offline queue failed")
+    }
+}

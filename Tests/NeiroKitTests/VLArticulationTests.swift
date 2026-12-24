@@ -113,6 +113,37 @@ private func vlPlayer(_ bank: SoundFont, _ profile: MIDIProfile = .xg, limit: In
     }
 }
 
+@Test func vlTonguingStaysIndependentOfRPNDataEntry() throws {
+    let bank = try vlBank()
+    let select: [UInt8] = [0xb0, 101, 0, 100, 0, 6, 12]
+    let clear: [UInt8] = [0xb0, 101, 127, 100, 127]
+    let wheel: [UInt8] = [0xe0, 127, 127]
+    let cases: [(UInt8, [UInt8])] = [(96, []), (127, []), (127, [38, 99])]
+    for (depth, lsb) in cases {
+        let a = try vlPlayer(bank)
+        let b = try vlPlayer(bank)
+        let setup = flute + edits(22, depth, address: 7) + select
+        // CC22 is the assigned VL controller. CC38 is the data LSB,
+        // ignored for XG bend range. Neither writes the data MSB.
+        a.send(setup + [0xb0, 22, 127] + lsb + clear)
+        b.send(setup + clear + [0xb0, 22, 127])
+        a.send(wheel + a4)
+        b.send(wheel + a4)
+        let open = a.render(frames: 4_096)
+        #expect(open == b.render(frames: 4_096))
+        #expect(abs(frequency(open) - 880) < 1)
+        a.send([0xb0, 22, 0])
+        _ = a.render(frames: 128)
+        let closed = peak(a.render(frames: 2_048))
+        #expect(closed > 0 && closed < peak(open) * 0.75)
+        a.send([0xb0, 22, 127])
+        _ = a.render(frames: 128)
+        let restored = a.render(frames: 4_096)
+        #expect(peak(restored) > closed)
+        #expect(abs(frequency(restored) - 880) < 1)
+    }
+}
+
 @Test func vlTimbreRespondsIndividuallyAndDoesNotGenerateSoundInSilence() throws {
     let bank = try vlBank()
     func output(_ route: [UInt8]) throws -> [Float] {

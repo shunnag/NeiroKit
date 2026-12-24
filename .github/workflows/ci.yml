@@ -31,6 +31,7 @@ jobs:
       - run: Scripts/test-core.sh
       - run: swift run --package-path Benchmarks/Response -c release response --self-test
       - run: swift run --package-path Benchmarks/UMP -c release ump --self-test
+      - run: swift run --package-path Benchmarks/Latency -c release latency --self-test
       - run: swift run --package-path Benchmarks/UMP -c release --skip-build ump --boundary 500
       - run: swift run --package-path Benchmarks/UMP -c release --skip-build ump --channel-boundary 500
       - run: Scripts/benchmark.sh --suite --compare --all-presets --seconds 1 --notes 32

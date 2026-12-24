@@ -210,6 +210,7 @@ struct Synth: BitwiseCopyable {
         #if arch(arm64)
         let mixed = bank.high != nil && bank.decodedBytes != 0
         let file = bank.high != nil && !mixed
+        let direct = xg == 0 && assigned == 0 && eqParts == 0 && !filterLayers && !dual && !split
         #endif
         var offset = 0
         while offset < frames {
@@ -263,7 +264,14 @@ struct Synth: BitwiseCopyable {
                         ready = Voice.vibratoPair(&v.pointee, &other.pointee, samples, samples + Mix.blockSize,
                                                   count, rate)
                     }
-                    if ready { second = j }
+                    if ready {
+                        if direct, v.pointee.expression == nil, other.pointee.expression == nil,
+                           modules[0].mix.addPair(v, other, samples, count) {
+                            next = order.nextSounding(in: voices.slots)
+                            continue
+                        }
+                        second = j
+                    }
                 }
                 #else
                 let age = v.pointee.age
