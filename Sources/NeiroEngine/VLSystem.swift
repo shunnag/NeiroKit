@@ -36,6 +36,7 @@ struct VLSystem: Equatable {
         return d < 0 ? max(0, 8192 + d * 4) : min(16_383, 8192 + d * 2)
     }
 
+    var usesBreathCC: Bool { data[5] == 0 && data[0] == 0 }
     var touch: Bool { data[5] == 2 }
 
     // The PLG table specifies the parameter ranges, not the transfer

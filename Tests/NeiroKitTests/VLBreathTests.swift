@@ -186,3 +186,72 @@ private let play: [UInt8] = [0xb0, 91, 0, 93, 0, 0x90, 69, 119]
     neiro_synth_render(s, &buffer, 1024)
     #expect(peak(buffer) > 0.05)
 }
+
+@Test func vlLiveExpressionCanControlBothLevelAndBreath() throws {
+    let bank = try pressureBank()
+    let ready = try bank.preparing([.init(bank: 0, program: 0)])
+    let settings = breathSettings()
+    let live = try LiveInstrument(prepared: ready, sampleRate: 96_000, configuration: settings)
+    let separate = try Synthesizer(soundFont: bank, sampleRate: 96_000, configuration: settings)
+    // Route expression to the breath input. The reference supplies
+    // the same value on two separate controllers and refreshes the zone.
+    #expect(live.sendSystemExclusive([0xf0, 0x43, 0x10, 0x57, 0, 0, 0x0b, 1, 0xf7]))
+    let start: [UInt8] = [0xb0, 0, 97, 0xb0, 32, 112, 0xc0, 0, 0xb0, 91, 0, 0x90, 69, 111]
+    #expect(live.sendChannelMessages(start))
+    separate.send(start)
+    #expect(separate.selection()?.kind == .vl)
+    var peaks = [Float]()
+    for (i, level) in [UInt8(127), 84, 7, 0, 109, 52, 127].enumerated() {
+        let sweep: [UInt8] = [0xb0, 74, 70 + UInt8(i), 0xb0, 71, 65, 0xb0, 10, 31,
+                              0xb0, 1, 40, 0xe0, 20, 66, 0xb0, 7, 117]
+        let data: [UInt8] = (i % 2 == 1 ? sweep : []) + [0xb0, 11, level]
+        #expect(live.sendChannelMessages(data))
+        separate.send([0xb0, 2, level] + data + [0xb0, 80, 0])
+        let frames = [511, 17, 95, 513, 127, 1, 128][i]
+        var output = [Float](repeating: .nan, count: 2 * frames)
+        output.withUnsafeMutableBufferPointer { live.render(into: $0) }
+        let expected = separate.render(frames: frames)
+        #expect(output.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
+        peaks.append(peak(output))
+    }
+    #expect(peaks[0] > 0 && peaks[3] == 0 && peaks[6] > 0)
+    #expect(live.overruns == 0)
+}
+
+@Test func vlTouchPressureMatchesFullUpdatesAcrossTheHandover() throws {
+    let bank = try pressureBank()
+    let ready = try bank.preparing([.init(bank: 0, program: 73)])
+    let settings = breathSettings()
+    for rate in [44_100, 48_000, 96_000] {
+        let live = try LiveInstrument(prepared: ready, sampleRate: Double(rate), configuration: settings)
+        let ref = try Synthesizer(soundFont: bank, sampleRate: rate, configuration: settings)
+        for (address, value): (UInt8, UInt8) in [(0x10, 2), (0x13, 0)] {
+            let data: [UInt8] = [0xf0, 0x43, 0x10, 0x57, 0, 0, address, value, 0xf7]
+            #expect(live.sendSystemExclusive(data))
+            ref.send(data)
+        }
+        let on: [UInt8] = [0xb0, 0, 97, 0xb0, 32, 113, 0xc0, 73, 0xb0, 91, 0, 0x90, 64, 104]
+        #expect(live.sendChannelMessages(on))
+        ref.send(on)
+        var result = [Float]()
+        let end = Int((Double(rate) * 0.018).rounded())
+        // Start a ramp just before the 18 ms transition ends. The
+        // first post-transition block also crosses a control tick.
+        let sizes = [197, end - 200, 1, 47, 17, 513, 61]
+        for (i, n) in sizes.enumerated() {
+            let pressure: UInt8 = [83, 0, 5, 127, 81, 98, 40][i]
+            let data: [UInt8] = [0xd0, pressure, 0xb0, 10, 38, 0xb0, 11, 99]
+            #expect(live.sendChannelMessages(data))
+            ref.send(data + [0xb0, 80, 0])
+            var output = [Float](repeating: .nan, count: 2 * n)
+            output.withUnsafeMutableBufferPointer { live.render(into: $0) }
+            var expected = [Float]()
+            for j in stride(from: 0, to: n, by: 13) {
+                expected += ref.render(frames: min(n - j, 13))
+            }
+            #expect(output.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
+            result += output
+        }
+        #expect(peak(result) > 0 && live.overruns == 0)
+    }
+}

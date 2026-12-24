@@ -37,6 +37,14 @@ enum VLPressureChecks {
                 precondition(ch.vlControls.system.set(0x10, touch ? 2 : 0))
                 precondition(ch.vlControls.system.set(0x13, 0))
                 ch.aftertouch = value
+                if !(18...24).contains(j % 32) {
+                    for starting in [false, true] {
+                        let response = ch.vlControls.values(ch, 83 / 127, attack: starting)
+                        var expected = SIMD16<Float>()
+                        expected[0] = 1 - ch.vlControls.system.breath(ch, 83 / 127, starting)
+                        precondition(response == expected)
+                    }
+                }
                 var g = Generators(), h = g
                 fast.set(ch, rate, age == 0, &g)
                 full.set(ch, rate, age == 0, &h)
@@ -80,7 +88,7 @@ extension VLPressureChecks {
         var checked = 0
         var x = [Float](repeating: 0, count: 64)
         var y = x
-        for variant in 0..<128 {
+        for variant in 0..<512 {
             let rate = [44_100.0, 48_000, 96_000][variant % 3]
             layer.pointee.defaultMask = variant & 1 == 0 ? 0x3ff : 0x1a9
             layer.pointee.filterVelocityLimit = variant & 2 == 0 ? 127 : 64
@@ -98,8 +106,14 @@ extension VLPressureChecks {
                 ch.xgControls.set(24, 2)
                 ch.xgControls.set(27, 27)
             }
-            for (address, value) in [(3, 2), (4, 127), (5, 13), (6, 108), (7, 4), (8, 39)] {
-                precondition(ch.vlControls.set(address, value))
+            precondition(ch.vlControls.set(3, 2) && ch.vlControls.set(4, 127))
+            if variant & 128 == 0 {
+                for (address, value) in [(5, 13), (6, 108), (7, 4), (8, 39)] {
+                    precondition(ch.vlControls.set(address, value))
+                }
+            }
+            if variant & 256 != 0 {
+                precondition(ch.vlControls.system.set(0x0b, 1))
             }
             precondition(ch.vlControls.system.set(0x10, variant & 8 == 0 ? 0 : 2))
             var fast = Voice(resampler: Resampler(tables.kernels), attenuation: tables.attenuation)
@@ -110,11 +124,54 @@ extension VLPressureChecks {
                        velocity: 81, serial: 1, rate: rate, expression: expressions + 1)
             precondition(fast.vl && full.vl)
             for i in 0..<128 {
-                let cc = [2, 4, 13][i % 3]
                 let value = i * 87 % 128
-                ch.cc[cc] = value
-                ch.vlControls.receive(cc, value)
-                var mask = ControlChanges.auxiliary
+                var mask: UInt8
+                switch variant < 128 ? i % 3 : i % 13 {
+                case 0...2:
+                    let cc = [2, 4, 13][i % 3]
+                    ch.cc[cc] = value
+                    ch.vlControls.receive(cc, value)
+                    mask = ControlChanges.auxiliary
+                case 3:
+                    ch.cc[11] = value
+                    mask = ControlChanges.level
+                case 4:
+                    ch.cc[7] = value
+                    mask = ControlChanges.level
+                case 5:
+                    ch.cc[10] = value
+                    mask = ControlChanges.pan
+                case 6:
+                    ch.cc[91] = value
+                    ch.cc[93] = 127 - value
+                    ch.cc[94] = value
+                    mask = ControlChanges.sends
+                case 7:
+                    ch.cc[1] = value
+                    mask = ControlChanges.vibrato
+                case 8:
+                    ch.aftertouch = value
+                    mask = ControlChanges.vibrato
+                case 9:
+                    ch[.brightness] = value - 64
+                    ch[.resonance] = 63 - value
+                    mask = ControlChanges.tone
+                case 10:
+                    ch.cc[67] = value
+                    mask = ControlChanges.tone | ControlChanges.level
+                case 11:
+                    ch.bend = value * 129
+                    mask = ControlChanges.pitch
+                default:
+                    ch.cc[2] = value
+                    ch.vlControls.receive(2, value)
+                    ch.cc[1] = 127 - value
+                    ch.cc[10] = value
+                    ch.cc[11] = value
+                    ch[.resonance] = value - 64
+                    mask = ControlChanges.auxiliary | ControlChanges.vibrato | ControlChanges.pan |
+                        ControlChanges.level | ControlChanges.tone
+                }
                 if i % 11 == 9 {
                     ch.bend = value * 129
                     ch.cc[11] = 127 - value
@@ -125,6 +182,10 @@ extension VLPressureChecks {
                 fast.update(ch, rate, initial: false, fields: mask)
                 full.update(ch, rate, initial: false)
                 precondition(fast.cents == full.cents && fast.cutoff == full.cutoff && fast.gain == full.gain)
+                precondition(fast.q == full.q && fast.pitchVibrato == full.pitchVibrato)
+                precondition(fast.left == full.left && fast.right == full.right)
+                precondition(fast.reverbSend == full.reverbSend && fast.chorusSend == full.chorusSend &&
+                             fast.delaySend == full.delaySend)
                 let age = fast.age
                 let n = i * 29 % 64 + 1
                 for k in 0..<n {

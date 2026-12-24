@@ -325,20 +325,19 @@ struct Voice {
         return result
     }
 
-    // With only built-in SF2 routes, an auxiliary controller can change
-    // the VL response but not envelopes, LFOs, levels or the stereo mix.
-    // Rebuild pitch and cutoff in the same order as a full update.
+    // Apply the VL pitch and cutoff offsets after the default SF2
+    // modulators, in the same order as a full generator update.
     private mutating func changeVL(_ ch: Channel, _ layer: Layer, _ rate: Double,
                                    _ state: UnsafeMutablePointer<VLVoice>) {
-        var g = layer.pointee.gen
         let mask = layer.pointee.defaultMask
+        var base = layer.pointee.gen[.filterCutoff]
         if velocity <= layer.pointee.filterVelocityLimit {
-            g[.filterCutoff] = applying(.cutoff, to: g[.filterCutoff], mask, ch)
+            base = applying(.cutoff, to: base, mask, ch)
         }
-        g[.fineTune] = applying(.bend, to: g[.fineTune], mask, ch)
-        state.pointee.set(ch, rate, age <= UInt64(onsetFrame), &g)
-        tune(ch, layer, g[.scaleTuning], g[.coarseTune], g[.fineTune])
-        cutoff = editedCutoff(g[.filterCutoff], ch, (ch.modify &+ userEdits)[.brightness])
+        let fine = applying(.bend, to: layer.pointee.gen[.fineTune], mask, ch)
+        let offsets = state.pointee.update(ch, rate, age <= UInt64(onsetFrame))
+        tune(ch, layer, layer.pointee.gen[.scaleTuning], layer.pointee.gen[.coarseTune], fine + offsets.x)
+        cutoff = editedCutoff(base + offsets.y, ch, (ch.modify &+ userEdits)[.brightness])
         dirtied = true
     }
 
@@ -363,8 +362,25 @@ struct Voice {
                 change(ch, layer, fields)
                 return
             }
-            if fields == ControlChanges.auxiliary && layer.pointee.modulators.isEmpty, let expression {
-                changeVL(ch, layer, rate, expression)
+            if layer.pointee.modulators.isEmpty, let expression {
+                // Part controls and custom SF2 routes use a full update.
+                // VL can use a controller for pressure at the same time
+                // as its regular SF2 destination. Apply both, preserving
+                // the order of pitch and cutoff calculations in changeVL.
+                let mix = fields & (ControlChanges.vibrato | ControlChanges.level |
+                                    ControlChanges.pan | ControlChanges.sends)
+                if mix != 0 { change(ch, layer, mix) }
+                if fields & ControlChanges.filter != 0 {
+                    q = editedResonance(layer.pointee.gen[.filterQ], (ch.modify &+ userEdits)[.resonance])
+                }
+                // With ordinary CC2 pressure, a volume, pan, wheel or
+                // send edit does not change the VL excitation or pitch.
+                // Retain the same modulation tick on these events.
+                if fields == mix && ch.vlControls.system.usesBreathCC && ch.vlControls.breathOnly {
+                    dirtied = true
+                } else {
+                    changeVL(ch, layer, rate, expression)
+                }
                 return
             }
         }

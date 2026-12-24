@@ -124,6 +124,7 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     static let usage = """
     Usage: ump [--bank PATH] [--trials N] [--rounds N]
            ump --held-controls [--bank PATH] [--rate HZ] [--frames N] [--trials N] [--rounds N]
+           ump --held-wind [--bank PATH] [--rate HZ] [--frames N] [--trials N] [--rounds N]
            ump --held-tuning [--bank PATH] [--rate HZ] [--frames N] [--trials N] [--rounds N]
            ump --boundary N
            ump --channel-boundary N
@@ -134,6 +135,7 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
     By default, run 3 rounds of 4096 trials per input path with a generated sine.
     Supply an SF2 with an audible attack in the first 64 frames of bank 0, program 0.
     Use --held-controls for pedal, filter and expression changes under a held XG chord.
+    Use --held-wind to test XG VL breath, expression, filter and touch response.
     Use --held-tuning for 1, 3 and 48 tuning edits under a held chord.
     Choose 48000 or 96000 Hz and a power of two from 16 to 512 frames.
     Defaults are 96000 Hz, 64 frames, 256 trials, 3 rounds. Use native arm64 for CPU timing.
@@ -150,8 +152,8 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
 
     static func run(_ args: [String]) throws {
         var path: String?
-        let controls = args.first == "--held-controls"
-        let held = controls || args.first == "--held-tuning"
+        let suite = args.first.flatMap(HeldChord.Suite.init(rawValue:))
+        let held = suite != nil
         var chord = HeldChord(rate: 96_000, frames: 64)
         var trials = held ? 256 : 4096, rounds = 3
         let channels = args.first == "--channel-boundary"
@@ -204,11 +206,12 @@ private func measure(_ live: LiveInstrument, _ traffic: Traffic, _ mode: Int, _ 
         let us = Double(info.numer) / Double(info.denom) / 1_000
         if args == ["--self-test"] {
             chord.report = false
-            try chord.run(bank, trials, rounds, us)
-            try chord.run(bank, trials, rounds, us, controls: true)
+            for test in HeldChord.Suite.allCases {
+                try chord.run(bank, trials, rounds, us, suite: test)
+            }
         }
-        if held {
-            try chord.run(bank, trials, rounds, us, controls: controls)
+        if let suite {
+            try chord.run(bank, trials, rounds, us, suite: suite)
             return
         }
         print("round,rate,traffic,mode,messages,trials,send50,send99,send999,sendMax,total50,total99,total999,totalMax,late,first,last,hash")

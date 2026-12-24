@@ -65,6 +65,12 @@ struct VLControls: Equatable {
         }
     }
 
+    var breathOnly: Bool {
+        var pressure = SIMD16<UInt8>(repeating: 64)
+        pressure[0] = 127
+        return depths == pressure && sources[0] == 2
+    }
+
     // A positive pressure depth rises with the source. The same sign
     // reduces tonguing, damping and absorption. Negative depth reverses
     // each response. Off keeps full pressure and a centered embouchure.

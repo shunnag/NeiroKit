@@ -26,6 +26,7 @@ struct VLVoice {
         growl.set(32, rate)
     }
 
+    @inline(__always)
     private func response(_ v: SIMD16<Float>) -> SIMD8<Float> {
         let loss = v[0], lips = v[1], tongue = v[2], damping = v[8], absorption = v[9]
         // Full pressure and a centered embouchure leave tuning intact.
@@ -35,6 +36,17 @@ struct VLVoice {
         let cutoff = lips * 900 - loss * 2_400 - tongue * 1_800 - damping * 1_200 - absorption * 3_600
         let attenuation = 1 - (1 - loss) * (1 - 0.875 * tongue) * (1 - 0.2 * damping)
         return SIMD8(attenuation, v[3], v[4], v[5], v[6], v[7], pitch, cutoff)
+    }
+
+    private func response(_ ch: Channel, attack: Bool) -> SIMD8<Float> {
+        // The opt-in CC2 mapping has no other active sources. Use the
+        // same pressure curve during the attack and on sustained notes.
+        if ch.vlControls.breathOnly {
+            var values = SIMD16<Float>()
+            values[0] = 1 - ch.vlControls.system.breath(ch, velocity, attack)
+            return response(values)
+        }
+        return response(ch.vlControls.values(ch, velocity, attack: attack))
     }
 
     private func remaining(_ frame: UInt64) -> Float {
@@ -53,13 +65,20 @@ struct VLVoice {
     }
 
     mutating func set(_ ch: Channel, _ rate: Double, _ initial: Bool, _ g: inout Generators) {
-        var next = response(ch.vlControls.values(ch, velocity))
-        g[.fineTune] += next[6]
-        g[.filterCutoff] += next[7]
+        let offsets = update(ch, rate, initial)
+        g[.fineTune] += offsets.x
+        g[.filterCutoff] += offsets.y
+    }
+
+    // Pitch and cutoff are the only generator offsets of a VL gesture.
+    // Return both without copying the rest of the generator array.
+    mutating func update(_ ch: Channel, _ rate: Double, _ initial: Bool) -> SIMD2<Float> {
+        var next = response(ch, attack: false)
+        let offsets = SIMD2(next[6], next[7])
         touchLength = 0
         if ch.vlControls.system.touch && ch.vlControls.uses(2) {
             touchLength = ch.vlControls.system.touchFrames(rate)
-            attack = response(ch.vlControls.values(ch, velocity, attack: true))
+            attack = response(ch, attack: true)
             offset = SIMD2(attack[6] - next[6], attack[7] - next[7])
             attack[6] = 0
             attack[7] = 0
@@ -77,6 +96,7 @@ struct VLVoice {
             ramp = max(1, Int(rate * 0.001))
             step = (next - level) / Float(ramp)
         }
+        return offsets
     }
 
     mutating func skip() {
@@ -98,11 +118,37 @@ struct VLVoice {
     mutating func apply(_ samples: UnsafeMutablePointer<Float>, _ frames: Int, _ age: UInt64, _ band: MonoSection) {
         let touched = touchLength > 0 && age < onset + touchLength
         if !touched && ramp == 0 && level == .zero { return }
-        if !touched && gainOnly(level) && (ramp == 0 || (gainOnly(target) && gainOnly(step))) {
-            applyGain(samples, frames)
-            return
+        if gainOnly(level) && (ramp == 0 || (gainOnly(target) && gainOnly(step))) {
+            if !touched {
+                applyGain(samples, frames)
+                return
+            }
+            if gainOnly(attack) {
+                applyTouchGain(samples, frames, age)
+                return
+            }
         }
         applyEffects(samples, frames, age, band, touched: touched)
+    }
+
+    // Pressure-only Touch EG follows velocity into channel pressure.
+    // Keep the 1 ms gain ramp separate from the handover so a change
+    // during the attack starts at the correct controller level.
+    private mutating func applyTouchGain(_ samples: UnsafeMutablePointer<Float>,
+                                         _ frames: Int, _ age: UInt64) {
+        formant = .zero
+        let count = min(frames, Int(onset + touchLength - age))
+        var loss = level[0]
+        for i in 0..<count {
+            if ramp > 0 {
+                ramp -= 1
+                loss = ramp == 0 ? target[0] : loss + step[0]
+            }
+            let value = loss.addingProduct(attack[0] - loss, remaining(age &+ UInt64(i)))
+            samples[i] *= 1 - value.clamped(0, 1)
+        }
+        level[0] = loss
+        if count < frames { applyGain(samples + count, frames - count) }
     }
 
     @inline(__always)
