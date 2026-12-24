@@ -408,10 +408,9 @@ extension Voice {
         let gain = SIMD2(a.gain, b.gain)
         var p = SIMD2(a.position, b.position)
         let step = SIMD2(a.stride, b.stride)
-        for i in 0..<frames {
-            let samples = read.map { SIMD2<Double>($0[i]) } ?? source.sample(simd_long(p * 1024), layout)
-            write?[i] = SIMD2<Float>(samples)
-            p += step
+
+        @inline(__always)
+        func filterSample(_ samples: SIMD2<Double>, _ i: Int) {
             let input = samples.addingProduct(.init(repeating: 2), x1) + x2
             let next = (-(a1 * y1)).addingProduct(b0, input).addingProduct(-a2, y2)
             x2 = x1
@@ -426,6 +425,29 @@ extension Voice {
             amp = delta.addingProduct(amp, multiplier)
             outA[i] = y.x
             outB[i] = y.y
+        }
+
+        // Interpolate two frames independently of the filter recurrence.
+        // Repeated addition preserves phase rounding. Both reads stay in
+        // this span, which ends at or before the next MIDI event.
+        var i = 0
+        if read == nil && write == nil && capture == nil {
+            while i &+ 2 <= frames {
+                let v0 = source.sample(simd_long(p * 1024), layout)
+                p += step
+                let v1 = source.sample(simd_long(p * 1024), layout)
+                p += step
+                filterSample(v0, i)
+                filterSample(v1, i &+ 1)
+                i &+= 2
+            }
+        }
+        while i < frames {
+            let samples = read.map { SIMD2<Double>($0[i]) } ?? source.sample(simd_long(p * 1024), layout)
+            write?[i] = SIMD2<Float>(samples)
+            p += step
+            filterSample(samples, i)
+            i += 1
         }
         a.finishPair(frames, p.x, amp.x, x1.x, x2.x, y1.x, y2.x)
         b.finishPair(frames, p.y, amp.y, x1.y, x2.y, y1.y, y2.y)

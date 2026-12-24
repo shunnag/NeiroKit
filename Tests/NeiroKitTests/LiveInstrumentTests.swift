@@ -564,3 +564,39 @@ private func block(_ live: LiveInstrument, frames: Int = 64, start: UInt64 = 0) 
     #expect(!repeated.refreshesInputDuringRender)
     #expect(repeated.overruns == 0)
 }
+
+@Test func shortSpansBetweenMIDIEventsMatchFileBackedRendering() throws {
+    // Two voices sustain while messages for the third split one render
+    // into every length from 1 through 15. Include a long continuation
+    // so that an extra phase or filter step is audible in later samples.
+    let zone = Fixture.Zone(generators: [(8, 8_400), (9, 55)] + Fixture.base + [(53, 0)])
+    for depth in [16, 24] {
+        let bank = try Fixture.bank(Fixture.sf2(depth: depth, zones: [zone]))
+        let prepared = try bank.preparing([piano])
+        for profile in [MIDIProfile.sc88Pro, .xg] {
+            let config = MIDIConfiguration(profile: profile)
+            let host = try Synthesizer(soundFont: bank, polyphony: 64, configuration: config)
+            let live = try LiveInstrument(prepared: prepared, sampleRate: 48_000, configuration: config)
+            live.refreshesInputDuringRender = true
+            let notes: [UInt8] = [0x90, 53, 101, 0x90, 65, 95, 0x91, 69, 83]
+            host.send(notes)
+            try #require(live.sendChannelMessages(notes, at: time(0)))
+            var cursor = 173
+            var expected = host.render(frames: cursor)
+            for length in 1...15 {
+                let pan = UInt8(length * 7)
+                host.send([0xb1, 10, pan])
+                try #require(live.send(0xb1, 10, pan, at: time(cursor)))
+                expected += host.render(frames: length)
+                cursor += length
+            }
+            host.send([0x81, 69, 0])
+            try #require(live.send(0x81, 69, 0, at: time(cursor)))
+            expected += host.render(frames: 512 - cursor)
+            let actual = block(live, frames: 512, start: time(0))
+            #expect(peak(expected) > 0)
+            #expect(actual.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
+            #expect(live.overruns == 0)
+        }
+    }
+}

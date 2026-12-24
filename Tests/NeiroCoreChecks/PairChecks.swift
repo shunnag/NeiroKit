@@ -52,6 +52,8 @@ enum PairChecks {
         let la = try! storage.make(2) { first }
         let lb = la + 1
         let output = try! GuardedPair(storage, width: 67)
+        let split = try! GuardedPair(storage, width: 67)
+        var splitLengths = Set<Int>()
         var repeated = try! PairWindowChecks(storage, tone.pointee.regions[0])
         let left = output.left, right = output.right
         let decoded = try! storage.allocate(Float.self, count: 700)
@@ -130,6 +132,9 @@ enum PairChecks {
             if depth == 0 {
                 repeated.trial(a, b, frames: frames, movingAt: nil, index: k)
             }
+            // A silent gain must retain the sign of the scaled sample.
+            if k & 1024 != 0 { b.gain = -0.0 }
+            let originalA = a, originalB = b
             var x = a, y = b
             output.reset()
             let success = depth == 0
@@ -153,15 +158,45 @@ enum PairChecks {
             }
             output.check(success ? frames : 0, trial: k, depth: depth)
             func compare(_ v: Voice, _ reference: Voice) {
-                precondition(v.position == reference.position && v.age == reference.age)
-                precondition(v.volume.level == reference.volume.level && v.volume.remaining == reference.volume.remaining)
-                precondition(v.modulation.level == reference.modulation.level && v.modulation.remaining == reference.modulation.remaining)
-                precondition(v.filter.x1 == reference.filter.x1 && v.filter.x2 == reference.filter.x2)
-                precondition(v.filter.y1 == reference.filter.y1 && v.filter.y2 == reference.filter.y2)
+                precondition(v.position.bitPattern == reference.position.bitPattern && v.age == reference.age)
+                precondition(v.volume.level.bitPattern == reference.volume.level.bitPattern &&
+                             v.volume.remaining == reference.volume.remaining)
+                precondition(v.modulation.level.bitPattern == reference.modulation.level.bitPattern &&
+                             v.modulation.remaining == reference.modulation.remaining)
+                let f = v.filter, g = reference.filter
+                for (p, q) in [(f.x1, g.x1), (f.x2, g.x2), (f.y1, g.y1), (f.y2, g.y2),
+                               (f.a1, g.a1), (f.a2, g.a2), (f.b0, g.b0)] {
+                    precondition(p.bitPattern == q.bitPattern)
+                }
             }
             compare(a, x)
             compare(b, y)
+
+            // An event may stop the loop at any frame. Splitting a valid
+            // span there must leave both voices ready for the next call.
+            if success && frames > 1 && !edge {
+                var u = originalA, v = originalB
+                let cut = 1 + (k / 64) % min(frames - 1, 15)
+                split.reset()
+                for (start, length) in [(0, cut), (cut, frames - cut)] {
+                    let l = split.left + start, r = split.right + start
+                    let ok = depth == 0
+                        ? Voice.pair(&u, &v, l, r, length)
+                        : Voice.pairMapped(&u, &v, l, r, length, bank, scratch)
+                    precondition(ok, "Split at \(cut) of \(frames), depth \(depth), trial \(k)")
+                    split.check(start + length, trial: k, depth: depth)
+                    precondition(scratch[-1] == 29 && scratch[capacity] == -29)
+                }
+                splitLengths.insert(cut)
+                for i in 0..<frames {
+                    precondition(left[i].bitPattern == split.left[i].bitPattern &&
+                                 right[i].bitPattern == split.right[i].bitPattern)
+                }
+                compare(u, x)
+                compare(v, y)
+            }
         }
+        precondition(splitLengths == Set(1...15))
         let input = depth == 0 ? "prepared" : "\(depth)-bit"
         if depth == 0 { repeated.verify() }
         print("Verified \(passed) paired voice samples and \(rejected) fallbacks (\(input))")

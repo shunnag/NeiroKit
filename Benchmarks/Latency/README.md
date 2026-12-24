@@ -12,7 +12,7 @@ swift run -c release --package-path Benchmarks/Latency latency --built-in
 swift run -c release --package-path Benchmarks/Latency latency --built-in \
     --bank "$SF2" --held 256 --keys 8 --midi 2 --trials 250 --raw > attacks.csv
 swift run -c release --package-path Benchmarks/Latency latency --built-in \
-    --bank "$SF2" --held 256 --backing pan --keys 8 --midi 2 --trials 250
+    --bank "$SF2" --held 256 --backing pan --keys 8 --midi 2 --trials 250 --input-timing
 ```
 
 | 指定 | 内容 |
@@ -23,11 +23,14 @@ swift run -c release --package-path Benchmarks/Latency latency --built-in \
 | `--keys` | 新たに押す鍵数。1 または 8。既定は 8。 |
 | `--midi` | UMP で送る MIDI の形式。1 または 2。既定は 2。 |
 | `--trials` | 一方の設定で送るパケット数。4〜4,000 の偶数。既定は 250 で合計 500 パケットです。 |
+| `--input-timing` | Core MIDI の受信から計った時間などを CSV の末尾に追加します。省略時の列は従来と同じです。 |
 | `--raw` | 集計の代わりに 1 パケットごとの CSV を出力します。試行中の処理期限超過などは標準エラーに書きます。 |
 
 内蔵の出力デバイスが 1 台に特定でき、8〜192 kHz の整数のレートで、バッファ長が 32 または 64 の倍数で 1,024 フレームまでのときに測定できます。出力経路やフレーム数が途中で変わった場合は終了します。`--self-test` は 32、64、128、512、1,024 フレームで、鍵域から 1 鍵だけ外した場合と、和音を意図的に分割した場合を検出できることを確かめます。
 
 測定中にヘッドホンの接続状態が変わると、内蔵出力を指定していても音声エンジンが停止することがあります。タイムアウト時は、エンジンの停止、伴奏の準備待ち、MIDI 受信待ち、受信後の合成待ちのどこで止まったかを表示します。途中の結果は出力しません。出力先が安定してから再実行してください。
+
+Core MIDI のクライアントを作成できないときは `OSStatus` の値も表示します。検査中は同じクライアントを使い、ポートと送信元は各試行の終了時に解放します。クライアントの解放は [Apple の推奨](https://developer.apple.com/documentation/coremidi/midiclientdispose%28_%3A%29) に従い、プロセス終了時に OS に任せています。
 
 ## 同じ鍵を重ねて比較する
 
@@ -59,6 +62,19 @@ swift run -c release --package-path Benchmarks/Latency latency --built-in \
 | `gaps` | 連続する出力コールバックでサンプル時刻が予想と異なった回数。試行間の待機も含みます。 |
 
 音声の予定時刻は出力コールバックのホスト時刻とフレーム位置から求めます。物理鍵盤、無線やスピーカーから耳に届くまでの遅延、音色の聴感上の立ち上がりには別の測定が必要です。
+
+## 受信アプリから見た遅延を調べる
+
+`--input-timing` を付けると、送信元がパケットを送る直前とアプリが入力コールバックに入った時点の両方を起点にできます。たとえば、送信から発音予定時刻まで 15 ms かかった打鍵で受信までに 6 ms 経過していれば、アプリが受け取ってから発音予定時刻までは 9 ms です。この時間には次の合成までの待ち時間と出力経路の予定時間も含まれます。
+
+| 追加の集計欄 | 意味 |
+| --- | --- |
+| `inputOnset50Us`、`inputOnset95Us`、`inputOnset99Us` | アプリが受信してから発音予定時刻までの中央値、p95、p99。 |
+| `inputWidthUs` | 受信から発音予定時刻までの p99 と p1 の差。 |
+| `inputReady99Us` | 受信から打鍵を含むブロックの合成完了までの p99。 |
+| `inputOnsetMaxUs`、`onsetMaxUs`、`midiMaxUs` | 受信から発音、送信から発音、送信から受信までの最大値。それぞれ別の打鍵のことがあります。 |
+
+`--raw --input-timing` では各パケットの `inputOnsetUs = onsetUs − midiUs` と `inputReadyUs = readyUs − midiUs` が加わります。外れ値を調べるときは、同じ行の `midiUs`、`inputOnsetUs`、`inputReadyUs` を比べてください。p99 は各行の差を求めてから計算します。この設定は測定終了後の集計にだけ影響します。
 
 ## 同じ条件で比べる仕組み
 

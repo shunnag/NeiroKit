@@ -8,12 +8,13 @@ import NeiroTestSupport
 struct Latency {
     static let usage = """
     Usage: latency --built-in [--bank PATH] [--keys 1|8] [--held 0|8|64|256] [--midi 1|2]
-                             [--backing varied|pan|volume] [--trials N] [--raw]
+                             [--backing varied|pan|volume] [--trials N] [--raw] [--input-timing]
            latency --self-test
     --built-in runs a muted test on the Mac's built-in output at its current rate and buffer size.
     It requires 32 frames or a multiple of 64 through 1024. No device settings are changed.
     The source is a private Core MIDI port. Onset uses the audio timestamp, excluding any
     acoustic latency. Times are in microseconds. Use --raw for each attack instead of a summary.
+    --input-timing adds times measured from entry into the Core MIDI receive callback.
     Defaults: generated sine, 8 new keys, 64 held keys, MIDI 2.0, 250 packets per refresh mode.
     --backing pan layers parts with different panning. volume also changes the level per part.
     Both require 64 or 256 held keys. The default varied setup also changes filters and pitch.
@@ -25,7 +26,7 @@ struct Latency {
         var bank: String?
         var backing: Score.Backing?
         var keys = 8, held = 64, midi = 2, trials = 250
-        var raw = false
+        var raw = false, inputTiming = false
 
         init(_ args: [String]) throws {
             let error = NeiroError.output(Latency.usage)
@@ -35,6 +36,7 @@ struct Latency {
             while let flag = input.next() {
                 guard flags.insert(flag).inserted else { throw error }
                 if flag == "--raw" { raw = true; continue }
+                if flag == "--input-timing" { inputTiming = true; continue }
                 guard let value = input.next(), !value.isEmpty else { throw error }
                 if flag == "--bank" { bank = value; continue }
                 if flag == "--backing" {
@@ -82,9 +84,9 @@ struct Latency {
         var references = [Int: Score.Reference]()
         for i in warm...warm + 1 { references[i] = try scores[0].reference(i, backing: backing) }
         var client = MIDIClientRef()
-        try require(MIDIClientCreateWithBlock("NeiroKit latency" as CFString, &client, nil) == noErr,
-                    "Cannot create Core MIDI client")
-        defer { MIDIClientDispose(client) }
+        // One client for the life of this process. Core MIDI disposes it at exit.
+        let status = MIDIClientCreateWithBlock("NeiroKit latency" as CFString, &client, nil)
+        try require(status == noErr, "Cannot create Core MIDI client (OSStatus \(status))")
 
         var passes = [[Pass](), [Pass]()]
         for (index, policy) in [0, 1, 1, 0].enumerated() {
@@ -93,7 +95,10 @@ struct Latency {
                 count: options.trials / 2, parity: index / 2,
                 backing: backing, references: &references))
         }
-        try report(passes, scores, options)
+        let csv = try report(passes, scores, options) { note in
+            FileHandle.standardError.write(Data(note.utf8))
+        }
+        print(csv)
     }
 
     static func main() {

@@ -11,7 +11,9 @@ extension Latency {
             let reason = Probe.Stall.reason(running: running, trial: 2, ready: ready, received: received)
             try require(reason == expected, "Incorrect timeout diagnosis")
         }
+        try checkInputTiming(bank)
         for input in [[], ["--midi", "3"], ["--built-in", "--trials", "3"],
+                      ["--built-in", "--input-timing", "--input-timing"],
                       ["--built-in", "--raw", "--raw"], ["--built-in", "--held", "3"],
                       ["--built-in", "--backing", "missing"], ["--built-in", "--backing"],
                       ["--built-in", "--held", "8", "--backing", "pan"],
@@ -59,6 +61,39 @@ extension Latency {
             }
         }
         print("Verified phase coverage, MIDI 1.0 and 2.0, splits and PCM at 32, 64, 128, 512 and 1024 frames")
+    }
+
+    private static func checkInputTiming(_ bank: SoundFont) throws {
+        // The slowest delivery has the shortest wait after reception.
+        let score = Score(bank: bank, rate: 48000, frames: 64, keys: 1,
+                          midi2: true, held: 64, refresh: false, controls: .pan)
+        let packets: [(Double, Double, Double)] = [(900, 1000, 950), (20, 600, 220),
+                                                    (60, 700, 360), (50, 800, 250)]
+        let trials = packets.enumerated().map { i, t in
+            Trial(phase: i, slot: 0, first: 0, sendError: 0, midi: t.0, submit: 1, render: 12,
+                  cpu: 10, heldCPU: 6, onset: t.1, ready: t.2)
+        }
+        let pass = Pass(trials: trials)
+        for raw in [false, true] {
+            var flags = ["--built-in", "--trials", "4", "--backing", "pan", "--keys", "1"]
+            if raw { flags.append("--raw") }
+            func rows(_ args: [String]) throws -> [[Substring]] {
+                let csv = try report([[pass]], [score], Options(args)) { _ in }
+                return csv.split(separator: "\n").map { $0.split(separator: ",", omittingEmptySubsequences: false) }
+            }
+            let original = try rows(flags)
+            let expanded = try rows(flags + ["--input-timing"])
+            let extra = raw ? 2 : 8
+            try require(original.count == (raw ? 5 : 2) && original.count == expanded.count, "Missing trials")
+            for (a, b) in zip(original, expanded) {
+                try require(a.count == (raw ? 19 : 25) && b.dropLast(extra).elementsEqual(a), "CSV changed")
+            }
+            let expected: [[Double]] = raw ? [[100, 50], [580, 200], [640, 300], [750, 200]]
+                                          : [[580, 750, 750, 650, 300, 750, 1000, 900]]
+            for (row, want) in zip(expanded.dropFirst(), expected) {
+                try require(row.suffix(extra).compactMap { Double($0) } == want, "Incorrect input timing")
+            }
+        }
     }
 
     // Force a full chord at each eligible boundary, plus invalid partial

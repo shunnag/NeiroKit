@@ -246,7 +246,11 @@ struct Synth: BitwiseCopyable {
                 let age = paired ? v.pointee.age &- UInt64(count) : v.pointee.age
                 let samples = paired ? self.samples + Mix.blockSize : self.samples
                 var ready = paired
-                if !paired && count >= 16 && !v.pointee.filter.bypass, let j = next {
+                // A MIDI event can leave even one frame to render. The steady
+                // path checks both voices for the entire span. Keep a full
+                // control period for moving filters and vibrato.
+                if !paired, let j = next, !v.pointee.filter.bypass,
+                   count >= 16 || v.pointee.steady {
                     let other = voices.slots.baseAddress! + j
                     // Imported presets already have decoded samples, even in a file bank.
                     let mapped = file || (mixed && v.pointee.region!.pointee.pcm == nil)
