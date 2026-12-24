@@ -13,6 +13,9 @@ extension Latency {
         }
         for input in [[], ["--midi", "3"], ["--built-in", "--trials", "3"],
                       ["--built-in", "--raw", "--raw"], ["--built-in", "--held", "3"],
+                      ["--built-in", "--backing", "missing"], ["--built-in", "--backing"],
+                      ["--built-in", "--held", "8", "--backing", "pan"],
+                      ["--built-in", "--backing", "volume", "--held", "0"],
                       ["--built-in", "--midi", "2", "--midi", "1"]] {
             try require((try? Options(input)) == nil, "Invalid arguments accepted")
         }
@@ -22,11 +25,19 @@ extension Latency {
             }
             try require(phases.sorted() == Array(0..<(2 * count)), "Repeated target phase")
         }
-        for (rate, frames, held, keys) in [(44100, 32, 0, 1), (48000, 64, 8, 8),
-                                          (48000, 128, 64, 8), (96000, 512, 64, 8),
-                                          (96000, 1024, 8, 8)] {
+        for mode in ["pan", "volume"] {
+            let args = try Options(["--built-in", "--backing", mode, "--held", "256"])
+            try require(args.backing?.rawValue == mode, "Backing controls lost")
+        }
+        let cases: [(Int, Int, Int, Int, Score.Backing)] = [
+            (44100, 32, 0, 1, .varied), (48000, 64, 8, 8, .varied),
+            (48000, 128, 64, 8, .varied), (96000, 512, 64, 8, .varied),
+            (96000, 1024, 8, 8, .varied), (48000, 64, 64, 8, .pan),
+            (96000, 128, 256, 8, .pan), (96000, 128, 256, 8, .volume)
+        ]
+        for (rate, frames, held, keys, controls) in cases {
             let standard = Score(bank: bank, rate: rate, frames: frames, keys: keys,
-                                 midi2: false, held: held, refresh: false)
+                                 midi2: false, held: held, refresh: false, controls: controls)
             let missing = try standard.indistinguishableKey(starting: standard.start)
             try require(missing == nil, "Test chord lost a key")
             // Force just the highest incoming key out of range on part 1.
@@ -42,7 +53,7 @@ extension Latency {
             for midi2 in [false, true] {
                 for refresh in [false, true] {
                     let s = Score(bank: bank, rate: rate, frames: frames, keys: keys,
-                                  midi2: midi2, held: held, refresh: refresh)
+                                  midi2: midi2, held: held, refresh: refresh, controls: controls)
                     try offline(s, warm, reference, backing: backing)
                 }
             }

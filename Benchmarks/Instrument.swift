@@ -28,6 +28,14 @@ private enum Breath: String, CaseIterable {
 
 private enum Gesture: String, CaseIterable {
     case held, single, pan, staggered, bend, pedals, gaps, repeatKey, keyboard
+    case level, brightness, history, strength, sends, releaseOrder
+
+    var denseOnly: Bool {
+        switch self {
+        case .level, .brightness, .history, .strength, .sends, .releaseOrder: true
+        default: false
+        }
+    }
 }
 
 // One prepared piano across both ports. Generate the messages before
@@ -35,8 +43,9 @@ private enum Gesture: String, CaseIterable {
 private struct Ensemble {
     let parts, keys: Int
     let gesture: Gesture
+    let layers: Bool
 
-    var name: String { "parts-\(gesture.rawValue)-\(parts)x\(keys)" }
+    var name: String { "\(layers ? "layers" : "parts")-\(gesture.rawValue)-\(parts)x\(keys)" }
 
     func play(rate: Int, frames: Int, add: (Int, UInt8, UInt8, UInt8, Int) -> Void) {
         for p in 0..<parts {
@@ -45,8 +54,10 @@ private struct Ensemble {
             for t in stride(from: 0, to: frames, by: rate) {
                 for k in 0..<keys {
                     let note = UInt8(48 + (p + 3 * k) % 24)
-                    add(t, 0x90, note, 104, p)
-                    add(t + rate * 4 / 5, 0x80, note, 0, p)
+                    let velocity = gesture == .strength ? UInt8(61 + 2 * p) : 104
+                    let early = gesture == .releaseOrder ? p * (rate / 200) : 0
+                    add(t, 0x90, note, velocity, p)
+                    add(t + rate * 4 / 5 - early, 0x80, note, 0, p)
                 }
                 // Leave holes throughout the storage while the last
                 // part still sounds. Controllers continue on every part.
@@ -58,8 +69,25 @@ private struct Ensemble {
             let i = start / step
             let change = UInt8((i * 13) & 63)
             switch gesture {
-            case .held:
+            case .held, .strength, .releaseOrder:
                 return
+            case .level, .brightness:
+                let cc: UInt8 = gesture == .level ? 7 : 74
+                for p in 0..<parts { add(start, 0xb0, cc, 16 + UInt8(p) + change, p) }
+            case .history:
+                // First diverge, then restore identical controller values.
+                // Filter histories may continue to differ.
+                if i % 16 < 2 {
+                    for p in 0..<parts {
+                        add(start, 0xb0, 74, i % 16 == 0 ? UInt8(32 + p) : 64, p)
+                    }
+                }
+            case .sends:
+                for p in 0..<parts {
+                    let v = UInt8(p) + change
+                    add(start, 0xb0, 91, p % 3 == 0 ? 0 : v, p)
+                    add(start, 0xb0, 93, p % 3 == 2 ? v : 0, p)
+                }
             case .single:
                 add(start, 0xb0, 11, 64 + change, i % parts)
             case .repeatKey:
@@ -140,17 +168,26 @@ private enum Vibrato: String, CaseIterable {
 private enum Mode: String {
     case vibrato = "--vibrato"
     case gate = "--gate"
-    case parts = "--parts"
+    case parts = "--parts", layers = "--layers"
+
+    var ensemble: Bool { self == .parts || self == .layers }
     case breath = "--breath"
     case standard = "", xg = "--xg", motion = "--motion", gs = "--gs", mixer = "--mixer"
 
     var cases: [Performance] {
         switch self {
+        case .layers:
+            return Gesture.allCases.compactMap { gesture -> Performance? in
+                guard gesture.denseOnly || gesture == .held || gesture == .pan else { return nil }
+                let score = Ensemble(parts: 32, keys: 8, gesture: gesture, layers: true)
+                return Performance(score.name, 8, ensemble: score)
+            }
         case .parts:
             return [(1, 8), (8, 8), (32, 2), (32, 8)].flatMap { count, keys in
                 Gesture.allCases.compactMap { gesture -> Performance? in
+                    if gesture.denseOnly { return nil }
                     if count == 1 && (gesture == .staggered || gesture == .gaps) { return nil }
-                    let score = Ensemble(parts: count, keys: keys, gesture: gesture)
+                    let score = Ensemble(parts: count, keys: keys, gesture: gesture, layers: false)
                     return Performance(score.name, keys, ensemble: score)
                 }
             }
@@ -271,6 +308,11 @@ private struct Performance {
         }
         func parameter(_ body: [UInt8]) { send([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]) }
 
+        if ensemble?.layers == true {
+            // Select melodic mode for channel 10 on both ports.
+            parameter([8, 9, 7, 0])
+            parameter([8, 25, 7, 0])
+        }
         if let vibrato {
             // XG part 1, modulation wheel amplitude modulation depth.
             parameter([8, 0, 0x22, vibrato.depth])
@@ -555,9 +597,9 @@ private func measure(_ live: OpaquePointer, _ part: Performance, _ line: Timelin
         check(bank != nil, "Cannot prepare piano at 0:0 within 256 MiB")
         defer { neiro_bank_free(bank) }
         print("rate,frames,case,blocks,events,onset_frame,cpu_us,core_pct,p50_us,p99_us,max_us,late,pcm_hash" +
-              (traceCPU ? CPUTrace.header : "") + (mode == .parts ? Segment.header : ""))
+              (traceCPU ? CPUTrace.header : "") + (mode.ensemble ? Segment.header : ""))
         for rate in [48000, 96000] {
-            let synth = neiro_synth_create(bank, Double(rate), mode == .parts ? 1024 : 64)
+            let synth = neiro_synth_create(bank, Double(rate), mode.ensemble ? 1024 : 64)
             check(synth != nil, "Cannot initialize synthesizer")
             let flags = NEIRO_LIVE_TRIM_DEFAULT_DELAY.rawValue
             let result: OpaquePointer?

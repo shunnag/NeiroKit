@@ -40,6 +40,7 @@ to one or more XG and SC-55 parts.
 --vibrato-cpu compares notes with a fixed or moving wheel, with and without
 amplitude modulation. It includes a zero-wheel reference and staggered chords.
 --parts-cpu compares 1, 8 and 32 parts across two MIDI ports, with 1,024 voice slots.
+It also measures 32 XG parts with independent controls, velocity and release timing.
 --controllers sends up to 256 messages per 64-frame callback at 96 kHz.
 --note-off releases 1, 8 or 64 keys with 64- and 256-voice budgets.
 --vl-keys measures XG VL chords and mono key returns with the same piano.
@@ -57,8 +58,8 @@ of the 64 GS insertions and a bypass reference.
 --xg-motion tests single notes and sustained chords through six XG chorus programs.
 --breath-cpu compares dry XG and VL notes with CC2 at 200 or 1000 Hz.
 It sends the same VL pressure and noise edits to each build.
---compare requires identical PCM with the local Git tag 0.45.0, including effects.
---compare-timing checks the workload and available onset frames against 0.45.0
+--compare requires identical PCM with the local Git tag 0.46.0, including effects.
+--compare-timing checks the workload and available onset frames against 0.46.0
 and lists the workloads whose PCM changed. Changes in SF2 response can also move an
 amplitude threshold. Any onset difference fails this check. Mapped and
 prepared output must still match on the current build.
@@ -181,7 +182,7 @@ if [[ $metal == yes ]]; then
 fi
 if [[ $timing == yes ]]; then compare=yes; fi
 if [[ $compare == yes ]]; then
-    tag=0.45.0
+    tag=0.46.0
     revision=refs/tags/$tag
     if [[ -n $against ]]; then
         revision=$(git rev-parse --verify "$against^{commit}")
@@ -312,7 +313,7 @@ run_swift() {
         if [[ $suite == yes || $xg == yes ]]; then modes+=(--xg); fi
         if [[ $suite == yes || $motion == yes ]]; then modes+=(--motion); fi
         if [[ $suite == yes || $breath == yes ]]; then modes+=(--breath); fi
-        if [[ $suite == yes || $parts == yes ]]; then modes+=(--parts); fi
+        if [[ $suite == yes || $parts == yes ]]; then modes+=(--parts --layers); fi
         if [[ $suite == yes || $vibrato == yes ]]; then modes+=(--vibrato); fi
         if [[ $suite == yes || ( $gs == yes && $mixer == no && $gate == no ) ]]; then modes+=(--gs); fi
         if [[ $suite == yes || $gate == yes ]]; then modes+=(--gate); fi

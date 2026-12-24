@@ -21,7 +21,10 @@ final class Score: Sendable {
     var duration: Double { Double(frames) * 1e6 / Double(rate) }
     let bank: SoundFont
     let keys: [UInt8]
+    enum Backing: String, Sendable { case varied, pan, volume }
+
     let held: Int
+    let controls: Backing
     let refresh: Bool
     let words: [UInt32]
     let midi2: Bool
@@ -30,11 +33,12 @@ final class Score: Sendable {
     let micros: Double
 
     init(bank: SoundFont, rate: Int, frames: Int, keys count: Int,
-         midi2: Bool, held: Int, refresh: Bool) {
+         midi2: Bool, held: Int, refresh: Bool, controls: Backing = .varied) {
         self.rate = rate
         self.frames = frames
         self.bank = bank
         self.held = held
+        self.controls = controls
         self.refresh = refresh
         self.midi2 = midi2
         var tb = mach_timebase_info_data_t()
@@ -95,20 +99,25 @@ final class Score: Sendable {
             try require(live.sendSystemExclusive([0xf0, 0x43, 0x10, 0x4c] + body + [0xf7]), "Setup refused")
         }
         if held == 0 { return }
-        // One moving part, up to seven aligned parts with independent mix/filter controls.
+        // Part 0 is the incoming chord. Keep its controls and the order of
+        // every backing Note On unchanged for the three comparisons.
         for part: UInt8 in 0...8 {
             let status = 0xb0 | part
-            let pan: UInt8 = part < 2 ? 64 : 8 + 12 * part
-            let volume: UInt8 = part == 0 ? 100 : part == 1 ? 60 : 16 + 3 * part
-            let brightness: UInt8 = part < 2 ? 64 : 28 + 8 * part
+            let moving = controls == .varied && part == 1
+            let pan: UInt8 = part == 0 || moving ? 64 : 8 + 12 * part
+            let volume: UInt8
+            if part == 0 { volume = 100 }
+            else if moving { volume = 60 }
+            else { volume = controls == .pan ? 28 : 16 + 3 * part }
+            let brightness: UInt8 = controls == .varied && part >= 2 ? 28 + 8 * part : 64
             try require(live.send(status, 91, 0) && live.send(status, 93, 0) &&
                         live.send(status, 10, pan) && live.send(status, 7, volume) &&
-                        live.send(status, 74, brightness) && live.send(status, 1, part == 1 ? 96 : 0),
+                        live.send(status, 74, brightness) && live.send(status, 1, moving ? 96 : 0),
                         "Controller refused")
         }
-        try require(live.send(0xe1, 0, 96), "Bend refused")
+        if controls == .varied { try require(live.send(0xe1, 0, 96), "Bend refused") }
         let range = held == 8 ? 56..<64 : 44..<76
-        for k in range { try require(live.send(0x91, UInt8(k), 102), "Modulated note refused") }
+        for k in range { try require(live.send(0x91, UInt8(k), 102), "Backing note refused") }
         if held >= 64 {
             for k: UInt8 in 44..<76 {
                 for part in 2...(held / 32) {

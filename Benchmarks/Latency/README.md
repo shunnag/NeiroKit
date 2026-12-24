@@ -11,12 +11,15 @@ swift run -c release --package-path Benchmarks/Latency latency --self-test
 swift run -c release --package-path Benchmarks/Latency latency --built-in
 swift run -c release --package-path Benchmarks/Latency latency --built-in \
     --bank "$SF2" --held 256 --keys 8 --midi 2 --trials 250 --raw > attacks.csv
+swift run -c release --package-path Benchmarks/Latency latency --built-in \
+    --bank "$SF2" --held 256 --backing pan --keys 8 --midi 2 --trials 250
 ```
 
 | 指定 | 内容 |
 | --- | --- |
 | `--bank` | 手元の SF2 のパス。省略すると一時的に生成した正弦波を使います。バンク 0、プログラム 0 に立ち上がりの速い音色が必要です。 |
 | `--held` | 伴奏の鍵数。0、8、64、256。既定は 64。複数パートが同じ鍵を押すときもそれぞれ数えます。 |
+| `--backing` | 伴奏パートごとの設定。`varied` が既定です。`pan` と `volume` には `--held 64` または `--held 256` を使います。 |
 | `--keys` | 新たに押す鍵数。1 または 8。既定は 8。 |
 | `--midi` | UMP で送る MIDI の形式。1 または 2。既定は 2。 |
 | `--trials` | 一方の設定で送るパケット数。4〜4,000 の偶数。既定は 250 で合計 500 パケットです。 |
@@ -25,6 +28,16 @@ swift run -c release --package-path Benchmarks/Latency latency --built-in \
 内蔵の出力デバイスが 1 台に特定でき、8〜192 kHz の整数のレートで、バッファ長が 32 または 64 の倍数で 1,024 フレームまでのときに測定できます。出力経路やフレーム数が途中で変わった場合は終了します。`--self-test` は 32、64、128、512、1,024 フレームで、鍵域から 1 鍵だけ外した場合と、和音を意図的に分割した場合を検出できることを確かめます。
 
 測定中にヘッドホンの接続状態が変わると、内蔵出力を指定していても音声エンジンが停止することがあります。タイムアウト時は、エンジンの停止、伴奏の準備待ち、MIDI 受信待ち、受信後の合成待ちのどこで止まったかを表示します。途中の結果は出力しません。出力先が安定してから再実行してください。
+
+## 同じ鍵を重ねて比較する
+
+`--held 64` では 2 パート、`--held 256` では 8 パートで同じ 32 鍵を同時に押さえます。伴奏と別のパートに新しい打鍵を送ります。各モードで鍵、打鍵順、ベロシティは同じです。
+
+- `--backing varied` はパン、音量、明るさをパートごとに設定し、伴奏の最初のパートにモジュレーションとピッチベンドをかけます。
+- `--backing pan` はパートごとにパンだけを変えます。
+- `--backing volume` はパンに加えて音量も変えます。明るさとピッチはそろえます。
+
+`--backing` を明示した場合だけ CSV の `refresh` の直後に `backing` 列が入ります。モードによって伴奏の波形と負荷が変わるので、版ごとの処理時間は同じ設定で比べます。
 
 ## 結果の見方
 

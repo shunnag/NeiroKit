@@ -7,19 +7,23 @@ import NeiroTestSupport
 @main
 struct Latency {
     static let usage = """
-    Usage: latency --built-in [--bank PATH] [--keys 1|8] [--held 0|8|64|256] [--midi 1|2] [--trials N] [--raw]
+    Usage: latency --built-in [--bank PATH] [--keys 1|8] [--held 0|8|64|256] [--midi 1|2]
+                             [--backing varied|pan|volume] [--trials N] [--raw]
            latency --self-test
     --built-in runs a muted test on the Mac's built-in output at its current rate and buffer size.
     It requires 32 frames or a multiple of 64 through 1024. No device settings are changed.
     The source is a private Core MIDI port. Onset uses the audio timestamp, excluding any
     acoustic latency. Times are in microseconds. Use --raw for each attack instead of a summary.
     Defaults: generated sine, 8 new keys, 64 held keys, MIDI 2.0, 250 packets per refresh mode.
+    --backing pan layers parts with different panning. volume also changes the level per part.
+    Both require 64 or 256 held keys. The default varied setup also changes filters and pitch.
     N must be even (4 to 4000). Supply a bank with a short attack on bank 0, program 0.
     --self-test checks packet timing offline. It opens no audio or MIDI devices.
     """
 
     struct Options {
         var bank: String?
+        var backing: Score.Backing?
         var keys = 8, held = 64, midi = 2, trials = 250
         var raw = false
 
@@ -33,6 +37,11 @@ struct Latency {
                 if flag == "--raw" { raw = true; continue }
                 guard let value = input.next(), !value.isEmpty else { throw error }
                 if flag == "--bank" { bank = value; continue }
+                if flag == "--backing" {
+                    guard let mode = Score.Backing(rawValue: value) else { throw error }
+                    backing = mode
+                    continue
+                }
                 guard let number = Int(value) else { throw error }
                 switch flag {
                 case "--keys" where [1, 8].contains(number): keys = number
@@ -42,6 +51,7 @@ struct Latency {
                 default: throw error
                 }
             }
+            if let backing, backing != .varied && held < 64 { throw error }
         }
     }
 
@@ -61,7 +71,7 @@ struct Latency {
         let instrument = try bank(options.bank)
         let scores = [false, true].map { refresh in
             Score(bank: instrument, rate: output.rate, frames: output.frames, keys: options.keys,
-                  midi2: options.midi == 2, held: options.held, refresh: refresh)
+                  midi2: options.midi == 2, held: options.held, refresh: refresh, controls: options.backing ?? .varied)
         }
         if let key = try scores[0].indistinguishableKey(starting: scores[0].start) {
             throw NeiroError.output("Cannot distinguish MIDI key \(key) at the first boundary. Choose a faster preset covering all test keys.")

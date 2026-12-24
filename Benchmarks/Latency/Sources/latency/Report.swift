@@ -4,7 +4,8 @@ import Foundation
 extension Latency {
     // Nearest-rank percentiles. Keep all sends, including late wake-ups.
     static func report(_ passes: [[Pass]], _ scores: [Score], _ config: Options) throws {
-        let head = "rate,frames,midi,held,keys,refresh,"
+        // Preserve the original CSV columns when no backing is requested.
+        let head = "rate,frames,midi,held,keys,refresh," + (config.backing == nil ? "" : "backing,")
         var lines = [head + (config.raw
             ? "pass,phase,slot,onsetFrame,sendErrorUs,midiUs,submitUs,renderUs,cpuUs,heldCpuUs,onsetUs,readyUs"
             : "packets,midBlock,onset50Us,onset95Us,onset99Us,widthUs,midi99Us,submit99Us,ready99Us,"
@@ -12,6 +13,7 @@ extension Latency {
         for i in scores.indices {
             let score = scores[i]
             let prefix = "\(score.rate),\(score.frames),\(config.midi),\(score.held),\(config.keys),\(i),"
+                + (config.backing == nil ? "" : score.controls.rawValue + ",")
             let rows = passes[i].flatMap(\.trials)
             try require(rows.map(\.phase).sorted() == Array(0..<config.trials), "Incomplete phase coverage")
             let phases = score.duration / Double(rows.count)

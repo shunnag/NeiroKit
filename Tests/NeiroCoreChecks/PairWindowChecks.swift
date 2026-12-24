@@ -33,15 +33,15 @@ struct PairWindowChecks {
     }
 
     mutating func trial(_ first: Voice, _ second: Voice, frames: Int, movingAt rate: Double?, index: Int) {
-        func run(_ a: inout Voice, _ b: inout Voice, _ out: GuardedPair, _ cache: UnsafeMutablePointer<PairWindows>?) -> Bool {
+        func run(_ a: inout Voice, _ b: inout Voice, _ out: GuardedPair, _ cache: UnsafeMutablePointer<PairWindows>?, fixed: Bool) -> Bool {
             out.reset()
-            if let rate { return Voice.movingPair(&a, &b, out.left, out.right, frames, rate, cache) }
+            if let rate, !fixed { return Voice.movingPair(&a, &b, out.left, out.right, frames, rate, cache) }
             return Voice.pair(&a, &b, out.left, out.right, frames, cache)
         }
-        func check(_ a: Voice, _ b: Voice) -> Bool {
+        func check(_ a: Voice, _ b: Voice, fixed: Bool = false) -> Bool {
             var x = a, y = b, u = a, v = b
-            let ok = run(&x, &y, expected, nil)
-            precondition(run(&u, &v, actual, windows) == ok)
+            let ok = run(&x, &y, expected, nil, fixed: fixed)
+            precondition(run(&u, &v, actual, windows, fixed: fixed) == ok)
             compare(x, u)
             compare(y, v)
             expected.check(frames, trial: index, depth: 0)
@@ -65,6 +65,96 @@ struct PairWindowChecks {
             return
         }
         precondition(hit(first, second))
+        if rate != nil {
+            // The same PCM can drive a moving and a settled filter.
+            // Try both orders, including a settled pair after a moving one.
+            var c = first, d = second
+            c.steady = true
+            d.steady = true
+            c.filter.y1 += 0.25
+            let count = windows.pointee.completeHits
+            precondition(check(c, d, fixed: true))
+            windows.pointee.beginBlock()
+            precondition(check(c, d, fixed: true))
+            precondition(check(first, second))
+            precondition(windows.pointee.completeHits == count)
+            windows.pointee.beginBlock()
+            precondition(check(first, second))
+        } else {
+            // Both copies must still advance only their own state.
+            let count = windows.pointee.completeHits
+            precondition(check(first, second))
+            var c = first, d = second
+            c.age &+= 373
+            d.age &+= 177
+            c.volume.remaining = frames + 3
+            d.volume.remaining = frames + 1
+            c.modulation.stage = .attack
+            c.modulation.remaining = frames + 17
+            c.modulation.delta = 1.0 / 83
+            d.modulation.stage = .decay
+            d.modulation.remaining = frames + 32
+            d.modulation.multiplier = 0.92
+            c.left = 0.19
+            d.right = 0.18
+            precondition(check(c, d))
+            precondition(windows.pointee.completeHits == count + 2)
+            let previous = windows.pointee.filterHits
+            // A one-field mismatch on either lane must stay independent.
+            // In particular equal histories alone don't imply equal cutoff.
+            for lane in 0..<2 {
+                for field in 0..<11 {
+                    var a = first, b = second
+                    func perturb(_ x: inout Voice) {
+                        switch field {
+                        case 0: x.filter.x1 += 0.21
+                        case 1: x.filter.x2 -= 0.23
+                        case 2: x.filter.y1 += 0.11
+                        case 3: x.filter.y2 -= 0.17
+                        case 4: x.filter.a1 += 0.035
+                        case 5: x.filter.a2 -= 0.019
+                        case 6: x.filter.b0 += 0.13
+                        case 7: x.gain += 0.1
+                        case 8: x.volume.level += 0.3
+                        case 9: x.volume.delta += 0.01
+                        default: x.volume.multiplier *= 0.98
+                        }
+                    }
+                    if lane == 0 { perturb(&a) } else { perturb(&b) }
+                    precondition(check(a, b))
+                }
+            }
+            precondition(check(first, second))
+            precondition(windows.pointee.filterHits > previous)
+            // +0 and -0 gains must not be treated as a complete match.
+            windows.pointee.beginBlock()
+            var u = first, v = second
+            u.gain = 0
+            v.volume.level = 0
+            precondition(check(u, v) && check(u, v) && check(u, v))
+            let before = windows.pointee.completeHits
+            u.gain = -0.0
+            precondition(check(u, v))
+            precondition(windows.pointee.completeHits == before)
+            u.gain = 0
+            v.volume.level = -0.0
+            precondition(check(u, v))
+            windows.pointee.beginBlock()
+            precondition(check(first, second))
+            precondition(windows.pointee.completeHits == before)
+            // Check agreement on the following block as well. Use the
+            // same slot, with a changed history even for a one-frame run.
+            windows.pointee.beginBlock()
+            u = first
+            v = second
+            u.filter.x1 = 0
+            precondition(check(u, v))
+            u.filter.x1 = -0.0
+            precondition(check(u, v))
+            precondition(windows.pointee.completeHits == before)
+            windows.pointee.beginBlock()
+            precondition(check(first, second))
+        }
         var a = first, b = second
         // A hit still has to apply independent gain, amplitude and history.
         a.gain *= 0.23
@@ -109,6 +199,10 @@ struct PairWindowChecks {
         precondition(enabled(n - 1, 1) && enabled(n, 0) && enabled(0, n))
         precondition(enabled(1000, 24))
         precondition(reused > 8_000 && rejected > 10)
+        if windows.pointee.completeHits > 0 {
+            precondition(windows.pointee.filterHits > 1000)
+            print("Shared \(windows.pointee.completeHits) complete and \(windows.pointee.filterHits) filtered pairs, \(PairWindows.reservedBytes) bytes")
+        }
         print("Verified \(reused) samples from repeated pairs and \(rejected) fallbacks")
     }
 }

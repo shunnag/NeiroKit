@@ -2,9 +2,9 @@
 import simd
 
 #if arch(arm64)
-// Coincident parts may read the same two sample streams. Keep only the
-// interpolated values, before any gain, envelope or filter. A MIDI key
-// selects a slot, but never determines whether its data can be used.
+// Coincident parts may read the same two sample streams. Keep the
+// interpolated values and, for a steady pair, its filtered output.
+// A MIDI key selects a slot but can never establish a match by itself.
 struct PairWindows: BitwiseCopyable {
     static let threshold = 192
 
@@ -29,11 +29,111 @@ struct PairWindows: BitwiseCopyable {
         let hit: Bool
     }
 
+    // A second stage can reuse samples after the filter and amplitude
+    // envelope. A hit on the first stage already proves that both input
+    // streams, positions and steps agree throughout this block.
+    fileprivate struct Fixed: BitwiseCopyable {
+        struct Input: BitwiseCopyable {
+            var x1: UInt64 = 0, x2: UInt64 = 0, y1: UInt64 = 0, y2: UInt64 = 0
+            var a1: UInt64 = 0, a2: UInt64 = 0, b0: UInt64 = 0
+            var gain: UInt32 = 0, level: UInt32 = 0, delta: UInt32 = 0, multiplier: UInt32 = 0
+
+            init() {}
+
+            // Keep the sign of zero. Pan and sends are applied later.
+            @inline(__always)
+            init(_ v: borrowing Voice) {
+                x1 = v.filter.x1.bitPattern
+                x2 = v.filter.x2.bitPattern
+                y1 = v.filter.y1.bitPattern
+                y2 = v.filter.y2.bitPattern
+                a1 = v.filter.a1.bitPattern
+                a2 = v.filter.a2.bitPattern
+                b0 = v.filter.b0.bitPattern
+                gain = v.gain.bitPattern
+                level = v.volume.level.bitPattern
+                delta = v.volume.delta.bitPattern
+                multiplier = v.volume.multiplier.bitPattern
+            }
+
+            @inline(__always)
+            func matchesFilter(_ v: borrowing Voice) -> Bool {
+                guard x1 == v.filter.x1.bitPattern, x2 == v.filter.x2.bitPattern,
+                      y1 == v.filter.y1.bitPattern, y2 == v.filter.y2.bitPattern,
+                      a1 == v.filter.a1.bitPattern, a2 == v.filter.a2.bitPattern,
+                      b0 == v.filter.b0.bitPattern else { return false }
+                return true
+            }
+
+            @inline(__always)
+            func matchesVolume(_ v: borrowing Voice) -> Bool {
+                guard gain == v.gain.bitPattern, level == v.volume.level.bitPattern,
+                      delta == v.volume.delta.bitPattern, multiplier == v.volume.multiplier.bitPattern else { return false }
+                return true
+            }
+        }
+
+        struct End: BitwiseCopyable {
+            var position = 0.0, x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+            var level: Float = 0
+
+            init() {}
+
+            @inline(__always)
+            init(_ v: borrowing Voice) {
+                position = v.position
+                x1 = v.filter.x1
+                x2 = v.filter.x2
+                y1 = v.filter.y1
+                y2 = v.filter.y2
+                level = v.volume.level
+            }
+        }
+
+        var a = Input(), b = Input()
+        var endA = End(), endB = End()
+        // The same two planes hold either the finished pair or the
+        // filtered samples before any per-voice level multiplications.
+        var beforeVolume = false
+        let samples: UnsafeMutablePointer<Float>
+    }
+
+    private let filtered: UnsafeMutablePointer<Fixed>
+    fileprivate var filteredValid: UInt64 = 0
+
+    #if NEIRO_ENGINE_TESTS
+    var completeHits = 0, filterHits = 0
+    static var reservedBytes: Int {
+        capacity * (MemoryLayout<Entry>.stride + MemoryLayout<Fixed>.stride
+            + 4 * Mix.blockSize * MemoryLayout<Float>.stride)
+    }
+    #endif
+
+    @inline(__always)
+    fileprivate func fixed(_ window: Window) -> UnsafeMutablePointer<Fixed> {
+        filtered + window.bit.trailingZeroBitCount
+    }
+
+    @inline(__always)
+    fileprivate func matchingFilters(_ window: Window, _ a: borrowing Voice,
+                                     _ b: borrowing Voice) -> UnsafeMutablePointer<Fixed>? {
+        guard filteredValid & window.bit != 0 else { return nil }
+        let saved = fixed(window)
+        guard saved.pointee.a.matchesFilter(a), saved.pointee.b.matchesFilter(b) else { return nil }
+        return saved
+    }
+
     private let entries: UnsafeMutablePointer<Entry>
     private let samples: UnsafeMutablePointer<SIMD2<Float>>
     private var valid: UInt64 = 0
 
     init(_ storage: Storage) throws {
+        let planes = try storage.buffer(repeating: Float.zero, count: 2 * Self.capacity * Mix.blockSize)
+        var offset = 0
+        filtered = try storage.make(Self.capacity) {
+            defer { offset += 2 * Mix.blockSize }
+            return Fixed(samples: planes.baseAddress! + offset)
+        }
         entries = try storage.buffer(repeating: Entry(), count: Self.capacity).baseAddress!
         samples = try storage.buffer(repeating: SIMD2<Float>.zero, count: Self.capacity * Mix.blockSize).baseAddress!
     }
@@ -43,6 +143,7 @@ struct PairWindows: BitwiseCopyable {
     @inline(__always)
     mutating func beginBlock() {
         valid = 0
+        filteredValid = 0
     }
 
     @inline(__always)
@@ -135,8 +236,46 @@ extension Voice {
             if let rate {
                 return renderMoving(&a, &b, outA, outB, frames, rate, source, .separate, read: window.samples)
             }
+            if let saved = windows.pointee.matchingFilters(window, a, b) {
+                // Preserve each voice's age, modulation and remaining times.
+                let x = saved.pointee.endA, y = saved.pointee.endB
+                let samples = saved.pointee.samples
+                let level: SIMD2<Float>
+                if saved.pointee.beforeVolume {
+                    #if NEIRO_ENGINE_TESTS
+                    windows.pointee.filterHits += 1
+                    #endif
+                    level = applyVolumes(a, b, samples, outA, outB, frames)
+                } else if saved.pointee.a.matchesVolume(a), saved.pointee.b.matchesVolume(b) {
+                    #if NEIRO_ENGINE_TESTS
+                    windows.pointee.completeHits += 1
+                    #endif
+                    outA.update(from: samples, count: frames)
+                    outB.update(from: samples + Mix.blockSize, count: frames)
+                    level = SIMD2(x.level, y.level)
+                } else {
+                    // The first volume mismatch regenerates this pair from
+                    // interpolation, preserving the original rounding. The
+                    // filter history and sample positions are unchanged.
+                    renderPair(&a, &b, outA, outB, frames, source, .separate,
+                               read: window.samples, capture: samples)
+                    saved.pointee.beforeVolume = true
+                    return true
+                }
+                a.finishPair(frames, x.position, level.x, x.x1, x.x2, x.y1, x.y2)
+                b.finishPair(frames, y.position, level.y, y.x1, y.x2, y.y1, y.y2)
+                return true
+            }
             renderPair(&a, &b, outA, outB, frames, source, .separate, read: window.samples)
             return true
+        }
+        // Moving filters can still share interpolation, but never the
+        // filtered samples. Keep the first successful pair in each slot.
+        let save = rate == nil ? windows.pointee.fixed(window) : nil
+        if let save {
+            save.pointee.beforeVolume = false
+            save.pointee.a = PairWindows.Fixed.Input(a)
+            save.pointee.b = PairWindows.Fixed.Input(b)
         }
         // A filter may switch to bypass partway through a block. Only
         // expose the new data after the entire pair rendered successfully.
@@ -148,6 +287,14 @@ extension Voice {
         case .identical:
             guard writeWindow(&a, &b, outA, outB, frames, rate, source, .identical, window.samples) else { return false }
         }
+        if let save {
+            let samples = save.pointee.samples
+            samples.update(from: outA, count: frames)
+            (samples + Mix.blockSize).update(from: outB, count: frames)
+            save.pointee.endA = PairWindows.Fixed.End(a)
+            save.pointee.endB = PairWindows.Fixed.End(b)
+            windows.pointee.filteredValid |= window.bit
+        }
         windows.pointee.finish(window)
         return true
     }
@@ -157,8 +304,14 @@ extension Voice {
     @inline(__always)
     private static func scaled(_ samples: SIMD2<Double>, _ gain: SIMD2<Float>,
                                _ level: SIMD2<Float>) -> SIMD2<Float> {
+        scaled(SIMD2<Float>(samples), gain, level)
+    }
+
+    @inline(__always)
+    private static func scaled(_ samples: SIMD2<Float>, _ gain: SIMD2<Float>,
+                               _ level: SIMD2<Float>) -> SIMD2<Float> {
         let zero = SIMD2<Float>(repeating: -0.0)
-        return simd.fma(simd.fma(SIMD2<Float>(samples), gain, zero), level, zero)
+        return simd.fma(simd.fma(samples, gain, zero), level, zero)
     }
 
     // Keep the same one-sample rounding margin as Resampler.span.
@@ -203,6 +356,25 @@ extension Voice {
         age &+= UInt64(frames)
     }
 
+    @inline(__always)
+    private static func applyVolumes(_ a: borrowing Voice, _ b: borrowing Voice,
+                                     _ samples: UnsafePointer<Float>,
+                                     _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
+                                     _ frames: Int) -> SIMD2<Float> {
+        var amp = SIMD2(a.volume.level, b.volume.level)
+        let delta = SIMD2(a.volume.delta, b.volume.delta)
+        let multiplier = SIMD2(a.volume.multiplier, b.volume.multiplier)
+        let gain = SIMD2(a.gain, b.gain)
+        for i in 0..<frames {
+            let input = SIMD2(samples[i], samples[Mix.blockSize + i])
+            let output = scaled(input, gain, amp)
+            amp = delta.addingProduct(amp, multiplier)
+            outA[i] = output.x
+            outB[i] = output.y
+        }
+        return amp
+    }
+
     // Input is either a prepared bank or the two mapped SF2 windows
     // decoded below. Preserve sample and filter evaluation order.
     @inline(never)
@@ -224,7 +396,8 @@ extension Voice {
                                    _ outA: UnsafeMutablePointer<Float>, _ outB: UnsafeMutablePointer<Float>,
                                    _ frames: Int, _ source: PairInput, _ layout: PairInput.Layout,
                                    read: UnsafePointer<SIMD2<Float>>? = nil,
-                                   write: UnsafeMutablePointer<SIMD2<Float>>? = nil) {
+                                   write: UnsafeMutablePointer<SIMD2<Float>>? = nil,
+                                   capture: UnsafeMutablePointer<Float>? = nil) {
         var x1 = SIMD2(a.filter.x1, b.filter.x1), x2 = SIMD2(a.filter.x2, b.filter.x2)
         var y1 = SIMD2(a.filter.y1, b.filter.y1), y2 = SIMD2(a.filter.y2, b.filter.y2)
         let a1 = SIMD2(a.filter.a1, b.filter.a1), a2 = SIMD2(a.filter.a2, b.filter.a2)
@@ -245,6 +418,10 @@ extension Voice {
             x1 = samples
             y2 = y1
             y1 = next
+            if let capture {
+                capture[i] = Float(next.x)
+                capture[Mix.blockSize + i] = Float(next.y)
+            }
             let y = scaled(next, gain, amp)
             amp = delta.addingProduct(amp, multiplier)
             outA[i] = y.x
