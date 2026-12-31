@@ -16,6 +16,7 @@ private let second = SoundFontAddress(bank: 0, program: 1)
             .init(generators: Fixture.base + [(53, 1)])
         ])
         let original = try Fixture.bank(data)
+        #expect(try original.requiredSampleBytes(for: [second, first, second]) == 800)
         #expect(original.preparedSampleBytes == 0)
         #expect(throws: NeiroError.self) {
             try original.preparing([first], maximumSampleBytes: 799)
@@ -25,6 +26,7 @@ private let second = SoundFontAddress(bank: 0, program: 1)
         #expect(both.storage == .copy)
         #expect(both.bitDepth == depth)
         #expect(both.preparedSampleBytes == 800)
+        #expect(try both.requiredSampleBytes(for: [second]) == 800)
         let again = try both.preparing([second])
         #expect(again.preparedSampleBytes == 800)
         #expect(again.presets == [original.presets[1]])
@@ -63,6 +65,19 @@ private let second = SoundFontAddress(bank: 0, program: 1)
     var info = NeiroErrorInfo()
     var valid = NeiroPresetAddress(bank: 0, program: 1)
     var missing = NeiroPresetAddress(bank: 2, program: 1)
+    #expect(neiro_bank_required_sample_bytes(nil, &valid, 1, &info) == 0)
+    #expect(info.code == NEIRO_ERROR_ARGUMENT)
+    #expect(neiro_bank_required_sample_bytes(source, nil, 1, &info) == 0)
+    #expect(info.code == NEIRO_ERROR_ARGUMENT)
+    for count in [0, 65_537] {
+        #expect(neiro_bank_required_sample_bytes(source, &valid, count, &info) == 0)
+        #expect(info.code == NEIRO_ERROR_ARGUMENT)
+    }
+    #expect(neiro_bank_required_sample_bytes(source, &missing, 1, &info) == 0)
+    #expect(info.code == NEIRO_ERROR_MISSING_PRESET)
+    #expect(neiro_bank_required_sample_bytes(source, &valid, 1, &info) == 400)
+    #expect(info.code == NEIRO_OK)
+    #expect(neiro_bank_decoded_bytes(source) == 0)
     #expect(neiro_bank_prepared_bytes(nil) == 0)
     #expect(neiro_bank_prepare(nil, &valid, 1, 400, &info) == nil)
     #expect(info.code == NEIRO_ERROR_ARGUMENT)
@@ -310,4 +325,25 @@ private let second = SoundFontAddress(bank: 0, program: 1)
     s.send([0x80, 0, 0])
     _ = s.render(frames: 1_024)
     #expect(s.activeVoices == 0)
+}
+
+@Test func sampleBudgetCanBeQueriedWithoutPreparingOrDecoding() throws {
+    for storage: SoundFont.Storage in [.mapped, .copy] {
+        try Fixture.withFile(Fixture.sf2(depth: 24)) { url in
+            let font = try SoundFont(url: url, storage: storage)
+            #expect(try font.requiredSampleBytes(for: [first, second]) == 400)
+            #expect(try font.requiredSampleBytes(for: Array(repeating: first, count: 65_536)) == 400)
+            #expect(throws: NeiroError.self) { try font.requiredSampleBytes(for: []) }
+            #expect(throws: NeiroError.self) { try font.requiredSampleBytes(for: [.init(bank: 3, program: 9)]) }
+            #expect(throws: NeiroError.self) {
+                try font.requiredSampleBytes(for: Array(repeating: first, count: 65_537))
+            }
+            #expect(font.preparedSampleBytes == 0 && font.decodedSampleBytes == 0)
+            let n = try font.requiredSampleBytes(for: [second])
+            #expect(throws: NeiroError.self) { try font.preparing([second], maximumSampleBytes: n - 1) }
+            let result = try font.preparing([second], maximumSampleBytes: n)
+            #expect(result.preparedSampleBytes == n)
+            #expect(font.decodedSampleBytes == 0)
+        }
+    }
 }

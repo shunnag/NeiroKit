@@ -159,6 +159,7 @@ int main(void) {
     NeiroErrorInfo info = {0};
     if (neiro_bank_open_fd(-1, NEIRO_BANK_COPY, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_open_memory(NULL, 0, &info) || info.code == NEIRO_OK) return 1;
+    if (neiro_bank_required_sample_bytes(NULL, NULL, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_prepare(NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_import_presets(NULL, NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_decoded_bytes(NULL)) return 1;

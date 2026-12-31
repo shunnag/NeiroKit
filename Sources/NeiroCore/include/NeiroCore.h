@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 54
+#define NEIRO_VERSION_MINOR 55
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -136,6 +136,12 @@ NeiroBank *neiro_bank_open_ex(const char *path, unsigned storage, NeiroErrorInfo
 NeiroBank *neiro_bank_open_fd(int fd, unsigned storage, NeiroErrorInfo *error);
 /* Copies the full SF2 buffer. The caller retains ownership of bytes. */
 NeiroBank *neiro_bank_open_memory(const void *bytes, size_t length, NeiroErrorInfo *error);
+/* Exact Float32 PCM bytes for neiro_bank_prepare with this selection.
+ * Run at load time. Allocates temporary metadata but reads no sample data.
+ * Excludes metadata, any existing banks and synth memory. Count is 1..65536.
+ * Returns zero on error. Does not reserve memory for later preparation. */
+size_t neiro_bank_required_sample_bytes(const NeiroBank *source, const NeiroPresetAddress *presets,
+                                        size_t count, NeiroErrorInfo *error);
 /* Before live playback, decode only the requested presets into a new bank.
  * Identical addresses and overlapping sample ranges share storage. Source may
  * be released after the call. The byte limit applies to Float32 PCM, excluding

@@ -5,6 +5,24 @@ import Foundation
 import NeiroKit
 import SwiftUI
 
+// The keyboard prepares a single preset on a loading thread. The host
+// library keeps its own default for arbitrary multi-preset selections.
+enum KeyboardPatch {
+    static let byteLimit = 128 * 1024 * 1024
+
+    static func prepare(_ font: SoundFont, _ address: SoundFontAddress,
+                        maximumSampleBytes: Int = byteLimit) throws -> SoundFont {
+        let bytes = try font.requiredSampleBytes(for: [address])
+        guard bytes <= maximumSampleBytes else {
+            let needed = (bytes - 1) / (1024 * 1024) + 1
+            let limit = maximumSampleBytes / (1024 * 1024)
+            throw NeiroError.invalidSoundFont(
+                "この音色には約 \(needed) MiB が必要です。鍵盤の上限は \(limit) MiB です。別の音色を選んでください。")
+        }
+        return try font.preparing([address], maximumSampleBytes: maximumSampleBytes)
+    }
+}
+
 // On-screen notes always use the same velocity. Check their SF2 layers
 // once when preparing a patch, outside the MIDI and audio callbacks.
 struct ScreenSamples: Sendable {
@@ -173,7 +191,7 @@ final class Performance: ObservableObject {
             do {
                 let address = SoundFontAddress(bank: preset.bank, program: preset.program)
                 let (prepared, samples) = try await Task.detached(priority: .userInitiated) {
-                    let bank = try font.preparing([address])
+                    let bank = try KeyboardPatch.prepare(font, address)
                     return (bank, ScreenSamples(font: bank, preset: address))
                 }.value
                 try Task.checkCancellation()

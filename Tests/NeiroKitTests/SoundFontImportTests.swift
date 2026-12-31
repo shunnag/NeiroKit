@@ -49,6 +49,8 @@ private func renderPreset(_ bank: SoundFont, _ address: SoundFontAddress) throws
             #expect(combined.decodedSampleBytes == (decoded ? 800 : 400))
             #expect(combined.preparedSampleBytes == (decoded ? 800 : 0))
             let all = [third, fundamental, octave]
+            #expect(try combined.requiredSampleBytes(for: all) == 800)
+            #expect(try combined.requiredSampleBytes(for: [octave, third]) == 400)
             #expect(throws: NeiroError.self) { try combined.preparing(all, maximumSampleBytes: 799) }
             let ready = try combined.preparing(all, maximumSampleBytes: 800)
             let again = try ready.preparing(all, maximumSampleBytes: 800)

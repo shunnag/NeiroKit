@@ -110,6 +110,23 @@ public final class SoundFont: @unchecked Sendable {
         return try preparing(selected, maximumSampleBytes: maximumSampleBytes)
     }
 
+    /// Exact size of the Float32 PCM pool that preparing these presets would
+    /// create. Shared sample ranges count once. Excludes the current bank,
+    /// metadata and synth memory. Run on a loading thread. This allocates
+    /// temporary metadata without decoding samples or reserving the pool.
+    public func requiredSampleBytes(for addresses: [SoundFontAddress]) throws -> Int {
+        guard (1...65_536).contains(addresses.count) else {
+            throw NeiroError.invalidSoundFont("Expected 1-65536 presets.")
+        }
+        var info = NeiroErrorInfo()
+        let selected = addresses.map { NeiroPresetAddress(bank: $0.bank, program: $0.program) }
+        let bytes = selected.withUnsafeBufferPointer {
+            neiro_bank_required_sample_bytes(handle, $0.baseAddress, $0.count, &info)
+        }
+        guard bytes > 0 else { throw NeiroError.invalidSoundFont(Self.message(info)) }
+        return bytes
+    }
+
     /// Decode just these presets into an independent in-memory bank. Overlapping
     /// samples are stored once. The limit excludes metadata and synth state.
     /// This synchronous operation belongs on a loading thread, before playback.

@@ -130,3 +130,20 @@ func keyboardReopensTheSameCoreMIDIClient() throws {
     held.release(send: send)
     #expect(changes == [-67,-72])
 }
+
+@Test func keyboardBudgetsOnlyTheSelectedPreset() throws {
+    let bank = try Fixture.bank()
+    let piano = SoundFontAddress(bank: 0, program: 0)
+    #expect(KeyboardPatch.byteLimit == 128 * 1024 * 1024)
+    #expect(throws: NeiroError.self) {
+        try KeyboardPatch.prepare(bank, piano, maximumSampleBytes: 399)
+    }
+    #expect(bank.decodedSampleBytes == 0)
+    let ready = try KeyboardPatch.prepare(bank, piano, maximumSampleBytes: 400)
+    #expect(ready.preparedSampleBytes == 400 && ready.presets == [bank.presets[0]])
+    let instrument = try LiveInstrument(prepared: ready, sampleRate: 48_000, fixedPreset: piano)
+    #expect(instrument.send(0x90, 69, 100))
+    var data = [Float](repeating: 0, count: 128)
+    data.withUnsafeMutableBufferPointer { instrument.render(into: $0) }
+    #expect(data.allSatisfy(\.isFinite) && peak(data) > 0.01)
+}

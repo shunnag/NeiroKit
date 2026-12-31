@@ -36,6 +36,11 @@ enum HostChecks {
         var info = NeiroErrorInfo()
         var preset = NeiroPresetAddress()
         Storage.rejectNextAllocation = true
+        // The planning pass uses no region or PCM allocation from Storage.
+        let bytes = neiro_bank_required_sample_bytes(bank, &preset, 1, &info)
+        precondition(bytes > 0 && bytes <= 4096 && info.code == NEIRO_OK)
+        precondition(neiro_bank_prepare(bank, &preset, 1, bytes - 1, &info) == nil)
+        precondition(info.code == NEIRO_ERROR_OUT_OF_MEMORY)
         precondition(neiro_bank_prepare(bank, &preset, 1, 4096, &info) == nil)
         precondition(info.code == NEIRO_ERROR_OUT_OF_MEMORY)
         let prepared = neiro_bank_prepare(bank, &preset, 1, 4096, &info)!

@@ -19,12 +19,11 @@ private extension Bank {
 // keeps them disjoint from offsets in the sole mapped sample pool.
 // These coordinates are never converted back to pointers.
 private struct SampleSpan {
-    let layer: UnsafeMutablePointer<Region>
+    let index: Int
     let start, end: UInt
 
-    init(_ layer: UnsafeMutablePointer<Region>) {
-        self.layer = layer
-        let r = layer.pointee
+    init(_ r: borrowing Region, index: Int) {
+        self.index = index
         if let samples = r.pcm {
             let index = UInt(bitPattern: samples) / UInt(MemoryLayout<Float>.stride)
             start = index | (1 << (UInt.bitWidth - 1))
@@ -35,13 +34,15 @@ private struct SampleSpan {
     }
 }
 
-private extension Storage {
-    func copyName(_ name: UnsafePointer<CChar>) throws -> UnsafePointer<CChar> {
-        try copy(.init(start: name, count: strlen(name) + 1)).baseAddress!
-    }
+// The host query and the actual decode use the same plan. An oversized
+// request can fail before copying regions, group masks or any sample data.
+private struct SamplePlan {
+    let presets: [Int]
+    let ranges: [SampleSpan]
+    let points: Int
+    var bytes: Int { points * MemoryLayout<Float>.stride }
 
-    func decoded(_ source: Bank, _ selection: UnsafeBufferPointer<NeiroPresetAddress>,
-                 limit: UInt) throws -> ([Preset], Int) {
+    init(_ source: Bank, _ selection: UnsafeBufferPointer<NeiroPresetAddress>) throws {
         var indices = Set<Int>()
         for address in selection {
             guard let preset = source.find(Int(address.bank), Int(address.program)) else {
@@ -49,32 +50,12 @@ private extension Storage {
             }
             indices.insert(preset - source.presets.baseAddress!)
         }
-
-        // A prepared bank owns every byte it reads during playback. The
-        // original file, including a mapping or previous PCM pool, may go away.
-        var presets: [Preset] = []
+        presets = indices.sorted()
         var ranges: [SampleSpan] = []
-        for index in indices.sorted() {
-            let preset = source.presets[index]
-            let count = preset.regions.count
-            let base = try allocate(Region.self, count: count)
-            let groups = count < 32 ? nil : try buffer(repeating: UInt64(0), count: ((count + 63) / 64) * 256)
-            for i in 0..<count {
-                var r = preset.regions[i]
-                r.setModulators(try copy(r.modulators))
-                (base + i).initialize(to: r)
-                ranges.append(SampleSpan(base + i))
-                if let groups {
-                    let start = (i / 64) * 256
-                    let bit = UInt64(1) << (i % 64)
-                    for k in r.lowKey...r.highKey { groups[start + k] |= bit }
-                    for v in r.lowVelocity...r.highVelocity { groups[start + 128 + v] |= bit }
-                }
+        for index in presets {
+            for region in source.presets[index].regions {
+                ranges.append(SampleSpan(region, index: ranges.count))
             }
-            var result = Preset(bank: preset.bank, program: preset.program, name: try copyName(preset.name),
-                                regions: .init(start: base, count: count))
-            if let groups { result.groups = .init(groups) }
-            presets.append(result)
         }
 
         // Charge only the union of sample intervals, even for overlapping
@@ -88,15 +69,56 @@ private extension Storage {
             points += next
             end = span.end
         }
-        let bytes = points * MemoryLayout<Float>.stride
-        guard UInt(bytes) <= limit else {
+        self.points = points
+        self.ranges = ranges
+    }
+}
+
+private extension Storage {
+    func copyName(_ name: UnsafePointer<CChar>) throws -> UnsafePointer<CChar> {
+        try copy(.init(start: name, count: strlen(name) + 1)).baseAddress!
+    }
+
+    func decoded(_ source: Bank, _ selection: UnsafeBufferPointer<NeiroPresetAddress>,
+                 limit: UInt) throws -> ([Preset], Int) {
+        let plan = try SamplePlan(source, selection)
+        guard UInt(plan.bytes) <= limit else {
             throw Failure(NEIRO_ERROR_OUT_OF_MEMORY, "Selected presets exceed the PCM byte limit")
         }
-        let samples = try allocate(Float.self, count: points)
+
+        // A prepared bank owns every byte it reads during playback. The
+        // original file, including a mapping or previous PCM pool, may go away.
+        var presets: [Preset] = []
+        let layers = try allocate(Region.self, count: plan.ranges.count)
+        var next = layers
+        for index in plan.presets {
+            let preset = source.presets[index]
+            let count = preset.regions.count
+            let base = next
+            next += count
+            let groups = count < 32 ? nil : try buffer(repeating: UInt64(0), count: ((count + 63) / 64) * 256)
+            for i in 0..<count {
+                var r = preset.regions[i]
+                r.setModulators(try copy(r.modulators))
+                (base + i).initialize(to: r)
+                if let groups {
+                    let start = (i / 64) * 256
+                    let bit = UInt64(1) << (i % 64)
+                    for k in r.lowKey...r.highKey { groups[start + k] |= bit }
+                    for v in r.lowVelocity...r.highVelocity { groups[start + 128 + v] |= bit }
+                }
+            }
+            var result = Preset(bank: preset.bank, program: preset.program, name: try copyName(preset.name),
+                                regions: .init(start: base, count: count))
+            if let groups { result.groups = .init(groups) }
+            presets.append(result)
+        }
+
+        let samples = try allocate(Float.self, count: plan.points)
         var filled = 0
-        end = 0
-        for span in ranges {
-            let r = span.layer
+        var end: UInt = 0
+        for span in plan.ranges {
+            let r = layers + span.index
             end = max(end, span.start)
             let shared = Int(end - span.start)
             let offset = filled - shared
@@ -107,7 +129,7 @@ private extension Storage {
             }
             r.pointee.pcm = UnsafePointer(samples + offset)
         }
-        return (presets, bytes)
+        return (presets, plan.bytes)
     }
 
     func prepare(_ source: Bank, _ selection: UnsafeBufferPointer<NeiroPresetAddress>,
@@ -148,6 +170,17 @@ private extension Storage {
                         layout: ToneLayout(table), high: base.high, low: base.low,
                         decodedBytes: base.decodedBytes + bytes)
         return try handle(bank)
+    }
+}
+
+@_cdecl("neiro_bank_required_sample_bytes")
+public func requiredSampleBytes(_ source: OpaquePointer?, _ list: UnsafePointer<NeiroPresetAddress>?,
+                                _ count: Int, _ info: UnsafeMutablePointer<NeiroErrorInfo>?) -> Int {
+    attempt(info, 0) {
+        guard let source, let list, (1...65_536).contains(count) else {
+            throw Failure(NEIRO_ERROR_ARGUMENT, "Expected a source bank and 1-65536 presets")
+        }
+        return try SamplePlan(UnsafePointer<Bank>(source).pointee, .init(start: list, count: count)).bytes
     }
 }
 
