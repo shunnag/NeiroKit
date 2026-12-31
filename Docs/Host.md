@@ -85,7 +85,7 @@ func addingKoto(to base: SoundFont, from donor: SoundFont) throws -> SoundFont {
 }
 ```
 
-- [GS](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=161) では CC0 が 8、[XG](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=85) では CC0 が 0、CC32 が 96 のときの PC 107 に対応します。[GM2](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=34) の 121/1/107 では、専用音色がなく名称の条件を満たすときに `8:107` の Taisho Koto を試します。機種ごとに選択結果を `Synthesizer.selection()` で確認できます。
+- [GS](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=161) では CC0 が 8、[XG](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=85) では CC0 が 0、CC32 が 96 のときの PC 107 に対応します。[GM2](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=34) の 121/1/107 では、専用音色がなく名称の条件を満たすときに `8:107` の Taisho Koto を試します。[XGlite の 2 機種](MIDI.md#xglite)でも XG と同じ 0/96/107 を受けます。機種ごとに選択結果を `Synthesizer.selection()` で確認できます。
 - `try SoundFontImport.parseList("0:0=8:107,0:0=96:107")` でも同じ指定を作れます。NeiroPlayer の「番号で選択」と CLI の `--import` もこの書式です。従来の `0:4` は `0:4=0:4` と同じ意味です。1 回の指定内で同じ適用先に異なる追加元を指定すると失敗します。同じ組は 1 回と数えます。入力は重複を含めて 1〜65,536 組です。
 - 同一の追加元を 2 か所に展開しても、1 回の呼び出しの中では波形を共有します。展開する領域やモジュレーターの総数には SF2 読み込み時と同じ上限があります。各指定は呼び出し開始時の追加元を参照するため、同じ音源の中での音色の交換にも使えます。
 - C では次のように指定します。エラー確認、ハンドルの寿命、上限の扱いは上の例と同じです。

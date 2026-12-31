@@ -486,6 +486,8 @@ XGlite は受信する機種によって収録音色が異なります。XG Syst
 | [PSR-E473 の音色表](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=7) に基づく `xgLiteExtended` | 417 | 41 | 15 | 13 |
 
 - 通常音色の LSB 0 では、別の表に掲載された基本音色を含めて GM の128プログラムを選べます。上の表は XGlite 欄とキット欄の件数です。キットの集合には両機種で入れ替わる番号があります。
+- パネル欄に載ったバリエーションのうち、MSB 0 で通常の XG と同じアドレスを持つものも受信します。[PSR-E373](https://data.yamaha.com/files/download/other_assets/3/1334923/psre373_en_om_c0.pdf#page=68) は 11 件、[PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=3) は 13 件です。両機種とも、大正琴の表記は MSB 0、LSB 96、プログラム 108 です。MIDI で送る PC は 1 を引いて 107 です。SF2 にない場合は GM の琴に戻ります。[独立した楽器を追加する例](Host.md#別の番号に追加する)も参照してください。
+- [PSR-E473 のパネル欄](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=6)の篳篥（0 / 97 / 111、0 始まり）のように、片方だけが受信する番号もあります。パネル専用バンクや番号が記載されていない重ね音色を追加する場合は、個別に割り当てを指定してください。
 - バンクやプログラムの欠番には上記の XG と同じ代替規則を使います。一般の SF2 でも各機種の音色番号を照合します。`mappings` の `map` に選択中のプロファイルを指定すると、その割り当てが先になります。アドレスが有効でも実際の音色は手元の SF2 に依存します。
 - 受信は両方とも [PSR-E373 MIDI Reference](https://data.yamaha.com/files/download/other_assets/4/1331764/psre373_en_fr_es_de_ja_mr_a0.pdf#page=2)  と [PSR-E473 Data List](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=36) の受信チャートを基準としています。ポートごとに16チャンネルです。既定で10チャンネルはドラムです。XGlite ではこのパートもバンク選択を受け付けます。
 - CC0・1・5〜7・10・11・32・38・64・65・71〜74・82〜84・91・93・96・97・100・101、チャンネルモードを受信します。CC82・83 の発音への影響は SF2 のモジュレーターに依存します。CC126・127 は即時消音です。アフタータッチ、NRPN、CC94、XG 専用のパート編集、Variation 設定は無視します。Local Control に相当する内蔵鍵盤はありません。
