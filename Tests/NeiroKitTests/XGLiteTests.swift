@@ -16,9 +16,10 @@ private func masterTune(_ msb: UInt8, _ lsb: UInt8, id: UInt8 = 0x10, check: UIn
 
 @Test func liteAddressSets() throws {
     // Independent checksums of the voice and kit addresses in the two
-    // manuals, unioned with the complete bank of 128 basic GM programs.
+    // manuals, including shared XG variations from the panel pages and
+    // the complete bank of 128 basic GM programs.
     for (profile, count, checksum): (MIDIProfile, Int, UInt64) in [
-        (.xgLite, 377, 0x16ac6813bbf31c19), (.xgLiteExtended, 494, 0x4bc7b10da5f38bf4)
+        (.xgLite, 388, 0x9669e3d057af9f8f), (.xgLiteExtended, 507, 0xd06ea4a4a5e95ee0)
     ] {
         let s = try keyboard(profile)
         var hash: UInt64 = 14695981039346656037
@@ -41,6 +42,54 @@ private func masterTune(_ msb: UInt8, _ lsb: UInt8, id: UInt8 = 0x10, check: UIn
         }
         #expect(found == count)
         #expect(hash == checksum)
+    }
+}
+
+@Test func litePanelVoicesSharedWithXG() throws {
+    let s = try Fixture.synth(Fixture.sf2(patches: [
+        Fixture.piano, Wire.patch(0, 107, "Koto"), Wire.patch(96, 107, "Taisho-k", high: true),
+        Wire.patch(0, 104, "Sitar"), Wire.patch(96, 104, "Tambra", high: true),
+        Wire.patch(0, 111, "Shanai"), Wire.patch(97, 111, "Hichiriki", high: true)
+    ]))
+    for profile in [MIDIProfile.xgLite, .xgLiteExtended] {
+        try s.configure(.init(profile: profile))
+        s.send(Wire.xgOn + Wire.select(0, 96, 107))
+        #expect(s.selection()?.map == profile)
+        #expect(s.selection()?.target == SoundFontAddress(bank: 96, program: 107))
+        #expect(s.selection()?.resolution == .exact)
+        s.send(keys)
+        #expect(peak(s.render(frames: 512)) > 0)
+        let saved = try s.snapshot()
+        s.reset()
+        try s.restore(saved)
+        #expect(s.selection()?.target == SoundFontAddress(bank: 96, program: 107))
+        for (lsb, pc): (UInt8, UInt8) in [(96, 104), (97, 111)] {
+            s.send(Wire.select(0, lsb, pc))
+            let hasVoice = profile == .xgLiteExtended
+            #expect(s.selection()?.target?.bank == (hasVoice ? UInt16(lsb) : 0))
+            #expect(s.selection()?.reason == (hasVoice ? nil : .unknownProgram))
+        }
+    }
+}
+
+@Test func litePanelMissingPresetAndManualRule() throws {
+    let s = try Fixture.synth(Fixture.sf2(patches: [
+        Fixture.piano, Wire.patch(0, 107, "Koto"), Wire.patch(96, 106, "Unlisted")
+    ]))
+    for profile in [MIDIProfile.xgLite, .xgLiteExtended] {
+        try s.configure(.init(profile: profile))
+        s.send(Wire.select(0, 96, 107))
+        #expect(s.selection()?.reason == .missingPreset)
+        #expect(s.selection()?.target == SoundFontAddress(bank: 0, program: 107))
+        s.send(Wire.select(0, 96, 106))
+        #expect(s.selection()?.reason == .unknownProgram)
+        let custom = SoundFontAddress(bank: 96, program: 106)
+        try s.configure(.init(profile: profile, mappings: [
+            .init(map: profile, variation: 96, program: 107, target: custom)
+        ]))
+        s.send(Wire.select(0, 96, 107))
+        #expect(s.selection()?.target == custom)
+        #expect(s.selection()?.resolution == .rule)
     }
 }
 

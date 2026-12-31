@@ -10,9 +10,9 @@ public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
     /// SF2 approximation. MT-32, CM-32L and the LA section of CM-64.
     /// Channels 2 through 9 initially receive tones and channel 10 receives rhythm.
     case mt32
-    /// XGlite addresses in the PSR-E373 voice list, plus GM base programs.
+    /// PSR-E373 XGlite voices, shared XG panel variations and GM base programs.
     case xgLite
-    /// The larger PSR-E473 XGlite voice list with the same MIDI receiver.
+    /// PSR-E473 XGlite and shared XG panel voices with the same MIDI receiver.
     case xgLiteExtended
     /// GM2 tone selection. CC0 121 selects melodic voices and 120 selects kits.
     /// CC32 selects a variation. The receiver checks packed banks and named
