@@ -149,6 +149,39 @@ private let brush = SoundFontAddress(bank: 128, program: 40)
     #expect(s.activeVoices == 0)
 }
 
+@Test func releasedSnareRollStopsContributingToInsertSendsAtTheSameFrame() throws {
+    // A short, wet one-shot ends while a quieter send is still sounding.
+    // The held roll must keep its slot in the gap between strokes. Once
+    // released, each layer should leave the part at its own endpoint.
+    let bank = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, gsKit(0, "Standard")], zones: [
+        .init(generators: [(16, 800), (33, -32768), (34, -32768), (38, -3600), (58, 38), (53, 0)]),
+        .init(generators: [(16, 100)] + Fixture.base + [(58, 38), (53, 1)])
+    ]))
+    let setup = Wire.xgOn + Wire.xg([3, 0, 0, 1, 0]) + Wire.xg([3, 0, 12, 9])
+        + Wire.xg([3, 0, 11, 1]) + Wire.xg([8, 9, 0x11, 0])
+    let playback: [UInt8] = [0xb9, 91, 0, 93, 0, 0x99, 29, 112]
+    for font in [bank, try bank.preparing([kit])] {
+        let synth = try Synthesizer(soundFont: font, sampleRate: 44_000, polyphony: 4)
+        func response(_ size: Int) -> [Float] {
+            synth.reset()
+            synth.send(setup + playback)
+            _ = synth.render(frames: 37)
+            synth.send([0x89, 29, 0])
+            var output = [Float]()
+            while output.count < 8192 {
+                output += synth.render(frames: min(size, 4096 - output.count / 2))
+            }
+            return output
+        }
+        let reference = response(1)
+        #expect(reference.contains { abs($0) > 0.0001 })
+        for count in [23, 64, 512] {
+            let identical = response(count).elementsEqual(reference)
+            #expect(identical, "Released roll differs at \(count) frames")
+        }
+    }
+}
+
 @Test func snareRollCannotRepeatWhenNoteOffIsDisabled() throws {
     let font = try kitFont()
     let disable = Wire.xg([0x30, 29, 9, 0])

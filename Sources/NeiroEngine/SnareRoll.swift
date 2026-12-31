@@ -73,7 +73,13 @@ extension Voice {
                     let until = pressed ? left - j : left
                     block[j] *= level * Float(min(until, fade)) / Float(fade)
                 }
-                if written < n { (block + written).update(repeating: 0, count: n - written) }
+                if written < n {
+                    // Only a held roll spans the silent gap until the next
+                    // stroke. Retire a released layer from the insert send
+                    // mix at its actual end, independent of the block size.
+                    if !pressed { return i + written }
+                    (block + written).update(repeating: 0, count: n - written)
+                }
             } else {
                 advance(n, rate)
             }
