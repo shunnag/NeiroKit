@@ -35,6 +35,18 @@ NeiroSynth *open_synth(int fd, NeiroErrorInfo *info) {
 }
 ```
 
+### 波形の種別が未設定の SF2
+
+[SF2 の仕様書 7.10 節](https://musescore.org/sites/musescore.org/files/2023-01/sfspec24.pdf#page=29) では、モノラルの `sfSampleType` は 1 です。[OpenJDK の SF2Sample](https://github.com/openjdk/jdk/blob/master/src/java.desktop/share/classes/com/sun/media/sound/SF2Sample.java) は種別とリンク先の初期値がどちらも 0 で、[自動生成の音源](https://github.com/openjdk/jdk/blob/master/src/java.desktop/share/classes/com/sun/media/sound/EmergencySoundbank.java) では、そのまま保存される場合があります。
+
+0.58.0 から、終端レコードを除く**すべて**のサンプルが次の条件を満たす場合に限り、モノラルとして読み込みます。
+
+- 種別とリンク先が両方とも 0
+- 開始位置が終了位置より前で、終了位置が `smpl` のサンプル数以下
+- サンプルレートが 1〜768,000 Hz
+
+種別が混在するファイルでは、従来どおり種別 0 のサンプルを読み飛ばします。圧縮フラグ付きの音源には対応していません。Swift、C ともファイルを開く処理だけで判定します。元の SF2 への書き込みや、アプリへの Java の導入は不要です。
+
 ## 複数の音源から音色を選ぶ
 
 `SoundFont.importing(_:from:maximumSampleBytes:)` は新しい `SoundFont` を返します。元の音源は引き続き使えます。追加元から選んだ音色だけを Float32 に展開し、重なるサンプルは 1 回の呼び出しにつき一度だけ保持します。追加元のファイルは処理の完了後に閉じられます。基になる音源がマップされている場合、使用中はそのファイルを維持してください。
