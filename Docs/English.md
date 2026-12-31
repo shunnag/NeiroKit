@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**New in 0.56.0.** [GM2 sound effects](#gm2-tone-selection) can now use a matching XG preset in the same SoundFont. For example, a siren can play even when the file only provides it in an XG bank.
+
 **New in 0.55.0.** [Check PCM size](#check-pcm-size) before preparing presets. The keyboard in NeiroPlayer and the iOS example can prepare a single preset of up to 128 MiB.
 
 **New in 0.54.0.** [Delayed layers](#delayed-layers) follow the same sample clock as the other layers of the strike. This reduces unintended cancellation when two copies of a sample have different volume delays.
@@ -181,7 +183,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.55.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.56.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -645,6 +647,8 @@ Use `neiro check-gm` or `bank.generalMIDICoverage` to check 128 programs in bank
 [GM2 System On](https://midi.org/general-midi-level-2-2) (`F0 7E id 09 03 F7`) enters GM2 even in automatic mode. For a file without that message, choose `MIDIConfiguration(profile: .gm2)`, `NEIRO_GM2` or `--profile gm2`. Channel 10 starts on the standard kit. All other channels start on melodic program 0. Send CC0 = 121 for an instrument or 120 for a kit, CC32 for the variation, then Program Change. Each channel can have its own kit. Notes already sounding keep their voices. See the [SC-D70 example](https://static.roland.com/assets/media/pdf/SC-D70_OM.pdf#page=48).
 
 For example, run `neiro resolve /path/to/bank.sf2 121 1 0 --profile gm2`. NeiroKit checks a user rule first, then the same program at SF2 bank `CC0 × 128 + CC32` (15489 here). These bank numbers are a NeiroKit convention. If the packed preset is missing, a small set of [alternate layouts](../Sources/NeiroEngine/GM2Aliases.swift) is recognized by both address and full normalized name at load time. For example, 121/2/25 may resolve to a mandolin at 16:25, and 121/1/122 to rain at 1:122. Check for `alias` in `selection()`.
+
+For the [33 GM2 effect variations](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=35), NeiroKit can also use the [corresponding XG sound](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88). Run `neiro resolve /path/to/bank.sf2 121 5 125 --profile gm2` to check the siren. After the explicit GM2 rule, the packed GM2 preset 15493:125 and the GS alias 5:125, the search checks 8192:84, a marked SFX at 64:84 and 125:84. The XG candidates must also match the name. User mappings for the XG profile stay independent. To keep the previous helicopter sound, map GM2 variation 5 of program 125 directly to its basic preset, such as 0:125. All addresses use zero-based numbers.
 
 If no matching variation exists, NeiroKit falls back to the same program's variation-zero rule, then bank 15488 or 0. If none exists, it stays silent. To use a specific preset such as 1:0 for 121/1/0, add an explicit `MIDIMapping(map: .gm2, variation: 1, program: 0, target: .init(bank: 1, program: 0))`.
 
