@@ -6,16 +6,18 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**New in 0.57.0.** Starting a chord takes less CPU time. [Measure the first two blocks](#starting-a-chord) separately with a local SoundFont and compare the first audible frame and output hashes across builds.
+
 **New in 0.56.0.** [GM2 sound effects](#gm2-tone-selection) can now use a matching XG preset in the same SoundFont. For example, a siren can play even when the file only provides it in an XG bank.
 
 **New in 0.55.0.** [Check PCM size](#check-pcm-size) before preparing presets. The keyboard in NeiroPlayer and the iOS example can prepare a single preset of up to 128 MiB.
 
 **New in 0.54.0.** [Delayed layers](#delayed-layers) follow the same sample clock as the other layers of the strike. This reduces unintended cancellation when two copies of a sample have different volume delays.
 
-**New in 0.53.0.** [GM2 percussion](#gm2-percussion) respects silent keys, kit-specific choke groups and the natural tails of unlooped hits. If the SFX kit is missing, NeiroKit also looks for individual effects.
-
 <details>
-<summary>Changes in 0.9.0 through 0.52.0</summary>
+<summary>Changes in 0.9.0 through 0.53.0</summary>
+
+**New in 0.53.0.** [GM2 percussion](#gm2-percussion) respects silent keys, kit-specific choke groups and the natural tails of unlooped hits. If the SFX kit is missing, NeiroKit also looks for individual effects.
 
 **Added in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
 
@@ -183,7 +185,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.56.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.57.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -409,7 +411,7 @@ Use `Scripts/benchmark.sh --reset --compare-timing --bank /path/to/bank.sf2` to 
 
 To test the [voice allocation policy](MIDI.md#同時発音数と予約), run `Scripts/benchmark.sh --saturation --compare-timing --frames 64 --notes 500 --bank /path/to/bank.sf2`. The XG and original SC-55 workloads time eight more notes on part 1 after 64 held or released keys. `spread` distributes the first 64 across 15 melodic parts. `protected` starts one note on each of the other 14 melodic parts before 50 on part 1. Each SF2 layer occupies one slot. The test checks the workloads against 0.36.0 and reports changed hashes. The onset field is always `-1`. Both `--saturation --compare` and `--suite --compare` check the hashes against 0.36.0.
 
-At limits of 128 voices or more, the third replacement before the next render saves one candidate per group of 16 voices. Later replacements can skip groups whose choices still apply. The default 64-voice live instrument and the first two replacements still use a full scan.
+At limits of 128 voices or more, the third replacement before the next render saves one candidate per group of 16 voices and one per group of eight candidates. Both levels break ties by slot order. Later replacements can skip groups whose choices still apply. The default 64-voice live instrument and the first two replacements still use a full scan.
 
 On Apple Silicon, two voices at the same sample position, step and filter band can share interpolation weights. If they read the same prepared PCM, they can also share the interpolated sample. Each voice retains its own gain, envelope and filter history. In 0.35.0 this path also covers 16-frame blocks during the last control period of a filter envelope.
 
@@ -418,6 +420,23 @@ To check the difference under load, run `Scripts/benchmark-replacements.sh --com
 **Short spans between MIDI events.** A MIDI event 12 frames into a 512-frame output buffer splits the work. NeiroKit renders those 12 frames first. On Apple Silicon, two voices with stable pitch and filter settings can run together even for a one-frame span. If either voice needs to wrap a loop or cross an envelope boundary, it can still run on its own. When no samples are being cached or reused, NeiroKit can interpolate two frames before filtering them in order. Both frames belong to the current span. Each voice advances its sample position one frame at a time.
 
 To measure the short spans offline, run `Scripts/benchmark.sh --xg-cpu --bank "$SF2" --frames 12 --seconds 2 --compare`. This setting affects only the test. It leaves the audio device alone.
+
+#### Starting a chord
+
+On macOS, run this from a trusted checkout with a local `0.56.0` tag. A single build needs only the SF2 argument.
+
+```sh
+Scripts/benchmark-burst.sh "/path/to/bank.sf2"
+Scripts/benchmark-burst.sh --compare --rounds 4 "/path/to/bank.sf2" 48000 64 180 single 1,8,64,256 gm,gm2,gs,xg,varied
+```
+
+The [driver](../Benchmarks/Burst.swift) prepares bank 0 program 0 up to 256 MiB, enables the default delay trim and queues a chord on up to eight melodic parts. The synth has 1,024 voice slots. Each SF2 layer can occupy one slot. The `gs` case uses SC-88Pro. The `varied` case uses GM2 with different brightness settings and wheel modulation on the first playing part. Replace `single` with `batch` to enqueue the chord in one call.
+
+After 16 warm-up trials, each `start` row measures the block that consumes the new events. The `next` row measures the following block. Both show thread CPU time and elapsed time in microseconds. The two clocks include slightly different measurement overhead. A `late` count uses one block as the budget. Sender time, the control block that silences the previous notes, analysis and physical output latency are outside the measurement.
+
+Each pair shares the first trial’s zero-based `onset` (first absolute sample of at least 10⁻⁷ on either channel) and a single hash of both blocks across all measured trials. Slow attacks may need larger blocks. The script requires matching inputs, onset and hashes for every run, alternating which build runs first. Use `--compare-with REV` in place of `--compare` for a trusted compatible revision.
+
+#### Adding notes at full polyphony
 
 To time new notes at full polyphony, run `Scripts/benchmark-replacements.sh --compare /path/to/bank.sf2 96000 64 500 trace 64,256,1024 1,8,32 held,tails,xg,gs,mixed` on a Mac. The [driver](../Benchmarks/Replacement.swift) checks the number of active layers on the immediate host and repeats the MIDI sequence with queued input. It requires a repeatable control chord and checks that the additional notes change its output. `p99` covers sending through the end of the first render in microseconds. Use `wall` for elapsed time alone or `trace` to sample thread CPU time as well. The script links the same driver against both engines and compares PCM hashes against the local tag `0.50.0` within each input mode. See [the full list of cases](Live.md#上限で和音を追加したとき).
 

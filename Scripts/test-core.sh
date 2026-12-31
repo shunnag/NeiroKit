@@ -134,6 +134,31 @@ for invalid in 0 1025 64, bad; do
 done
 echo "Verified 168 host and live workloads at the voice limit"
 
+# Verify a silent-to-chord transition, including the boundaries between
+# parts. Single messages and an atomic batch must yield the same PCM.
+xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -I Sources/NeiroCore/include \
+    "$work/Engine.o" Benchmarks/Burst.swift Benchmarks/ThreadTiming.swift -o "$work/burst"
+for path in single batch; do
+    "$work/burst" "$work/sine.sf2" 48000 64 3 "$path" 1,8,31,32,33,64,65,255,256 gm,gm2,gs,xg,varied \
+        > "$work/$path-burst.csv"
+    awk -F, '
+        NF != 20 { exit 1 }
+        NR > 1 {
+            if ($7 < 0 || $7 >= 128 || length($8) != 16 || $20 > $14 || $20 > $19) exit 1
+            if ($9 != (NR % 2 == 0 ? "start" : "next")) exit 1
+            print $1, $2, $3, $4, $5, $7, $8, $9
+        }
+        END { if (NR != 91) exit 1 }
+    ' "$work/$path-burst.csv" > "$work/$path-burst.keys"
+done
+cmp "$work/single-burst.keys" "$work/batch-burst.keys"
+for invalid in 0 257 1, bad; do
+    rc=0
+    "$work/burst" "$work/sine.sf2" 48000 64 3 batch "$invalid" gm2 > /dev/null 2>&1 || rc=$?
+    test "$rc" -eq 1
+done
+echo "Verified 45 chords sent individually and as one batch"
+
 # Keep the optional external comparator buildable without installing FluidSynth.
 xcrun swiftc -O -swift-version 6 -parse-as-library -target "$target" -ISources/NeiroCore/include \
     "$work/Engine.o" Sources/NeiroTestSupport/TestSoundFont.swift Benchmarks/GMReference.swift -o "$work/compare"
