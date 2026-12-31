@@ -496,3 +496,107 @@ private func shortDrums(_ destination: Fixture.Patch? = nil) throws -> SoundFont
         }
     }
 }
+
+@Test func xgAlternateDrumNamesUseDiscreteGMKeyRanges() throws {
+    let font = try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, gsKit(0, "Standard Kit 1"), gsKit(16, "Rock Kit"), gsKit(24, "Electro Kit"),
+        gsKit(25, "Analog Kit"), gsKit(40, "Brush Kit")
+    ]))
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        let s = try Synthesizer(soundFont: font, configuration: .init(profile: profile))
+        for pc: UInt8 in [16, 24, 25] {
+            s.send(Wire.select(127, 0, pc, channel: 9))
+            let assigned = SoundFontAddress(bank: 128, program: UInt16(pc))
+            #expect(s.selection(channel: 9)?.target == assigned)
+            #expect(s.selection(channel: 9)?.resolution == .fallback)
+            for (key, mapped): (UInt8, UInt8) in [(13, 86), (14, 87), (15, 27), (16, 28),
+                (20, 32), (22, 34), (33, 35), (78, pc == 16 ? 78 : 29), (79, pc == 16 ? 79 : 30)] {
+                let dest = try #require(s.noteTarget(key: key, velocity: 100, channel: 9))
+                #expect(dest.preset == assigned)
+                #expect(dest.key == mapped)
+            }
+            #expect(s.noteTarget(key: 25, velocity: 100, channel: 9)?.preset == brush)
+            #expect(s.noteTarget(key: 86, velocity: 100, channel: 9) == nil)
+        }
+    }
+}
+
+@Test func xgAlternateDrumNamesNeedTheFullLayoutAndRightProgram() throws {
+    let range = Fixture.Zone(generators: [(43, 27 + 256 * 87), (41, 0)])
+    let layers = gsKit(16, "Rock Kit").zones
+    for patch in [
+        gsKit(16, "Rock Kit", first: 13),
+        gsKit(16, "Rock Kit", first: 26),
+        gsKit(16, "Rock Kit", skipping: [60]),
+        gsKit(16, "Rock Kit", skipping: [87]),
+        gsKit(16, "Analog Kit"),
+        gsKit(24, "Electro Kit 2"),
+        gsKit(25, "Analog Kit Remix"),
+        .init(name: "Rock Kit", bank: 128, program: 16, zones: [range]),
+        .init(name: "Rock Kit", bank: 128, program: 16, zones: layers + [range])
+    ] {
+        let font = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, gsKit(0, "Standard"), patch]))
+        let s = try Synthesizer(soundFont: font, configuration: .init(profile: .xg))
+        s.send(Wire.select(127, 0, UInt8(patch.program), channel: 9))
+        #expect(s.selection(channel: 9)?.resolution == .exact)
+        #expect(s.noteTarget(key: 33, velocity: 95, channel: 9)?.key == 33)
+    }
+}
+
+@Test func xgAlternateDrumNamesPreserveDirectKitsRulesAndOtherProfiles() throws {
+    let plain = gsKit(16, "Rock Kit")
+    let font = try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, gsKit(0, "Standard Kit"), plain, gsKit(24, "Electro Kit"), gsKit(25, "Analog Kit")
+    ]))
+    let s = try Synthesizer(soundFont: font)
+    let named = SoundFontAddress(bank: 128, program: 16)
+    for profile in [MIDIProfile.sc55, .sc88, .sc88Pro, .gm2] {
+        try s.configure(.init(profile: profile))
+        s.send([0xc9, 16])
+        #expect(s.selection(channel: 9)?.target == named)
+        #expect(s.noteTarget(key: 33, velocity: 89, channel: 9)?.key == 33)
+        #expect(s.noteTarget(key: 15, velocity: 89, channel: 9) == nil)
+        if profile == .sc88Pro {
+            s.send([0xc9, 26])
+            #expect(s.selection(channel: 9)?.resolution == .retained)
+        }
+    }
+    try s.configure(.init(profile: .xg, mappings: [
+        .init(map: .xg, kind: .drum, program: 16, target: named)
+    ]))
+    s.send(Wire.select(127, 0, 16, channel: 9))
+    #expect(s.selection(channel: 9)?.resolution == .rule)
+    #expect(s.noteTarget(key: 33, velocity: 89, channel: 9)?.key == 33)
+    try s.configure(.init(profile: .xg))
+    #expect(s.select(bank: 128, program: 16, channel: 9))
+    #expect(s.noteTarget(key: 33, velocity: 89, channel: 9)?.key == 33)
+    let native = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, plain, Wire.patch(16256, 16, "Rock Kit")]))
+    let dedicated = try Synthesizer(soundFont: native, configuration: .init(profile: .xg))
+    dedicated.send(Wire.select(127, 0, 16, channel: 9))
+    #expect(dedicated.noteTarget(key: 33, velocity: 89, channel: 9)?.preset.bank == 16256)
+    #expect(dedicated.noteTarget(key: 33, velocity: 89, channel: 9)?.key == 33)
+}
+
+@Test func xgAlternateDrumNamesSurviveImportPreparationAndRestore() throws {
+    let starter = try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, gsKit(0, "Standard Kit")]))
+    let extra = try Fixture.bank(Fixture.sf2(patches: [gsKit(25, "Analog Kit"), gsKit(40, "Brush Kit")]))
+    let analog = SoundFontAddress(bank: 128, program: 25)
+    let font = try starter.importing([analog, brush], from: extra)
+    let file = try MIDIFile(events: [
+        .init(time: 0, bytes: Wire.xgOn),
+        .init(time: 0, bytes: [0xc9, 25]),
+        .init(time: 0, bytes: [0x99, 25, 101]),
+        .init(time: 0.01, bytes: [0x89, 25, 0])
+    ], duration: 0.05)
+    #expect(try font.requiredPresets(for: file).contains(brush))
+    for bank in [font, try font.preparing(for: file)] {
+        let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+        s.send(Wire.select(127, 0, 25, channel: 9))
+        let state = try s.snapshot()
+        s.send(Wire.gm)
+        try s.restore(state)
+        #expect(s.noteTarget(key: 25, velocity: 101, channel: 9)?.preset == brush)
+        #expect(s.noteTarget(key: 25, velocity: 101, channel: 9)?.key == 38)
+        #expect(s.noteTarget(key: 15, velocity: 101, channel: 9)?.key == 27)
+    }
+}

@@ -405,7 +405,7 @@ struct ToneMap {
         }
         if mixed && !lite && pc != 1 && alias < 0 { return .retain(Reason.program) }
         guard let kit = bank.find(128, pc) else { return .retain(Reason.missing) }
-        if kit.pointee.gsDrumKeys != 0 {
+        if kit.pointee.xgDrumSourceKeys != 0 {
             return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: .drums)
         }
         if pc == 1 && mixed && standardXG != nil && kit.pointee.sharedXGKeys != 0 {

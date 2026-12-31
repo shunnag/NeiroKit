@@ -112,6 +112,11 @@ extension PercussionMap {
     }
 }
 
+extension Preset {
+    // A kit can supply XG voices without changing its native GS layout.
+    var xgDrumSourceKeys: UInt128 { gsKit.gm2Range ? GSKitHints.gm2Keys : gsDrumKeys }
+}
+
 // MU100 Sound List pp. 101–103, MU80 Sound List p. 38, SC-88Pro
 // Owner's Manual pp. 164 and 167. These are musical approximations.
 // A hidden kit is used only when present in the current bank. Scanning
@@ -172,7 +177,7 @@ extension ToneMap {
         case 29:
             // Prefer a real roll. For kits without one the voice repeats
             // the selected snare while its MIDI note is held.
-            if selected.pointee.gsDrumKeys & (1 << 25) != 0 {
+            if selected.pointee.xgDrumSourceKeys & (1 << 25) != 0 {
                 sampleKey = 25
             } else if let standard, standard.pointee.gsDrumKeys & (1 << 25) != 0 {
                 kit = standard
@@ -202,7 +207,7 @@ extension ToneMap {
             }
         default: break
         }
-        if let kit, kit.pointee.gsDrumKeys & (1 << sampleKey) != 0 { return kit }
+        if let kit, kit.pointee.xgDrumSourceKeys & (1 << sampleKey) != 0 { return kit }
         if key == 19 || key == 23 || key == 24 { return xgAuxiliary(key, &sampleKey) }
         // Some electronic kits leave holes for the common percussion.
         if (35...84).contains(key), let standard, standard.pointee.gsDrumKeys & (1 << key) != 0 {

@@ -6,15 +6,21 @@
 struct GSKitHints {
     private(set) var missing: UInt8 = 0
     private(set) var standard = false
+    private(set) var gm2Range = false
+
+    // AMEI RP-024, Appendix B. The standard drum kits include
+    // the GM2 extension through the surdos, above GM1's last key.
+    static var gm2Keys: UInt128 { (UInt128(1) << 88) - (UInt128(1) << 27) }
 
     init() {}
 
     init(_ preset: Preset) {
         let label = preset.normalizedLabel
         var used: UInt128 = 0, discrete: UInt128 = 0
+        var allSingle = true
         for r in preset.regions where r.highVelocity > 0 {
             used |= (UInt128.max << r.lowKey) & (UInt128.max >> (127 - r.highKey))
-            if r.lowKey == r.highKey { discrete |= 1 << r.lowKey }
+            if r.lowKey == r.highKey { discrete |= 1 << r.lowKey } else { allSingle = false }
         }
         // Leave velocity gaps and multi-key layers alone. Require the
         // ordinary GS percussion layout on both sides of a substitution.
@@ -24,6 +30,17 @@ struct GSKitHints {
         }
         let isStandard = ["standard", "standardkit", "standarddrum", "standard01", "standard1"].contains(label)
         if discrete >> 27 & 3 == 3 {
+            // These names also occur on native XG layouts. Only accept
+            // the complete, discrete 27...87 map, with no extra notes.
+            // Do not broaden the source kits for GS Dance or shared keys.
+            if allSingle && used == Self.gm2Keys {
+                gm2Range = switch preset.program {
+                case 16: label == "rockkit"
+                case 24: label == "electrokit"
+                case 25: label == "analogkit"
+                default: false
+                }
+            }
             standard = isStandard
             return
         }
