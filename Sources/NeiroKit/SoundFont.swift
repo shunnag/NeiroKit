@@ -101,16 +101,46 @@ public final class SoundFont: @unchecked Sendable {
         if presets.allSatisfy({ $0.source == $0.destination }) {
             return try importing(presets.map(\.source), from: donor, maximumSampleBytes: maximumSampleBytes)
         }
+        return try applying(presets, from: donor) { list, info in
+            neiro_bank_import_mapped_presets(handle, donor.handle, list.baseAddress, list.count,
+                                             maximumSampleBytes, &info)
+        }
+    }
+
+    /// Use the donor only where it has matching SF2 regions. Existing slots
+    /// keep their names and all layers outside the donor's key/velocity ranges.
+    /// Omit keys for the full ranges. Otherwise each selected preset must cover
+    /// every named source. Moved samples keep their original pitch.
+    ///
+    /// Run on a loading thread before preparing for playback. Only selected
+    /// donor samples are decoded. The limit includes earlier retained PCM.
+    public func overlaying(presets: [SoundFontImport], from donor: SoundFont,
+                           keys: [SoundFontKeyMapping]? = nil,
+                           maximumSampleBytes: Int = 64 * 1024 * 1024) throws -> SoundFont {
+        guard (1...65_536).contains(presets.count), maximumSampleBytes > 0 else {
+            throw NeiroError.invalidSoundFont("Expected 1-65536 imports and a positive PCM byte limit.")
+        }
+        if let keys, !(1...128).contains(keys.count) {
+            throw NeiroError.invalidMapping("Expected 1-128 key mappings.")
+        }
+        let mappings = keys?.map { NeiroKeyMapping(source: $0.source, destination: $0.destination) } ?? []
+        return try applying(presets, from: donor) { list, info in
+            mappings.withUnsafeBufferPointer {
+                neiro_bank_overlay_presets(handle, donor.handle, list.baseAddress, list.count,
+                                           $0.isEmpty ? nil : $0.baseAddress, $0.count, maximumSampleBytes, &info)
+            }
+        }
+    }
+
+    private func applying(_ presets: [SoundFontImport], from donor: SoundFont,
+                          _ operation: (UnsafeBufferPointer<NeiroPresetImport>, inout NeiroErrorInfo) -> OpaquePointer?) throws -> SoundFont {
         func address(_ a: SoundFontAddress) -> NeiroPresetAddress {
             NeiroPresetAddress(bank: a.bank, program: a.program)
         }
         let list = presets.map { NeiroPresetImport(source: address($0.source), destination: address($0.destination)) }
         var info = NeiroErrorInfo()
         let result = withExtendedLifetime(donor) {
-            list.withUnsafeBufferPointer {
-                neiro_bank_import_mapped_presets(handle, donor.handle, $0.baseAddress, $0.count,
-                                                 maximumSampleBytes, &info)
-            }
+            list.withUnsafeBufferPointer { operation($0, &info) }
         }
         guard let result else { throw NeiroError.invalidSoundFont(Self.message(info)) }
         return SoundFont(source: self, bank: result, retainsSource: true)

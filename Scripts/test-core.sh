@@ -16,6 +16,17 @@ if "$cli" make-test-bank "$work/sine.sf2" --name "Overwrite" 2>/dev/null ||
 fi
 test ! -e "$work/invalid.sf2"
 "$cli" inspect "$work/sine.sf2" | grep -F 'Neiro Sine · 16-bit · 3 presets'
+# The first operation creates a new slot. Only a full replacement can
+# rename an existing slot. Both option orders must work as written.
+"$cli" inspect "$work/sine.sf2" --overlay-keys "$work/other.sf2" 0:1=8:9 48=36,49=35 \
+    --overlay "$work/other.sf2" 0:0=8:9 | grep -Fx $'8\t9\tOctave'
+"$cli" inspect "$work/sine.sf2" --overlay "$work/other.sf2" 0:1=8:9 \
+    --import "$work/other.sf2" 0:0=8:9 | grep -Fx $'8\t9\tSine'
+if "$cli" inspect "$work/sine.sf2" --overlay-keys "$work/other.sf2" 0:0 48=36,49=36 2>/dev/null ||
+   "$cli" inspect "$work/sine.sf2" --overlay-keys "$work/other.sf2" 0:0 2>/dev/null; then
+    echo "Unexpected success with conflicting or missing key assignments" >&2
+    exit 1
+fi
 # GM2 resolves the LSB as a variation, even when the same value
 # identifies an SC-88 map in automatic mode.
 "$cli" resolve "$work/sine.sf2" 121 2 0 --profile gm2 |

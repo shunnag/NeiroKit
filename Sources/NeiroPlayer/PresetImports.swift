@@ -108,6 +108,17 @@ struct PresetImports: View {
             let name = sources.first { $0.id == owner.id }?.filename ?? "追加元なし"
             Text("\(name) \(owner.address.bank):\(owner.address.program)")
                 .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+        } else if let mode = draft[row.destination]?.overlay {
+            let empty = !originals.contains(row.destination)
+            let seeded = draft[row.destination]?.copyStandardKit == true
+            let prefix = empty ? (seeded ? "標準＋" : "新規・") : ""
+            switch mode {
+            case .ranges:
+                Text("\(label)　\(prefix)収録範囲")
+            case .keys(let keys):
+                let detail = keys.map { "\($0.source)→\($0.destination)" }.joined(separator: ", ")
+                Text("\(label)　\(prefix)\(keys.count) 鍵").help(detail).accessibilityHint(detail)
+            }
         } else if originals.contains(row.destination) {
             Text("\(label) を置き換え").foregroundStyle(.orange)
         } else {
@@ -168,11 +179,13 @@ struct PresetImports: View {
                 Button("番号で選択…") { showAddresses = true }
                     .disabled(loading || rows.isEmpty)
                     .popover(isPresented: $showAddresses) {
-                        AddressList(available: Set(rows.map(\.source))) { requested in
+                        AddressList(available: Set(rows.map(\.source)), originals: originals) { requested, mode, copy in
                             guard let sourceID else { return }
                             var next = draft
                             for item in requested {
-                                next[item.destination] = .init(id: sourceID, address: item.source)
+                                let fill = copy && item.destination.bank == 128 && !originals.contains(item.destination)
+                                next[item.destination] = .init(id: sourceID, address: item.source, overlay: mode,
+                                                               copyStandardKit: fill ? true : nil)
                             }
                             draft = next
                             onlyChecked = true
@@ -190,7 +203,9 @@ struct PresetImports: View {
                         if let sourceID {
                             let missing = lost
                             draft = draft.mapValues { source in
-                                missing.contains(source.id) ? .init(id: sourceID, address: source.address) : source
+                                missing.contains(source.id)
+                                    ? .init(id: sourceID, address: source.address, overlay: source.overlay,
+                                            copyStandardKit: source.copyStandardKit) : source
                             }
                         }
                     }
@@ -204,7 +219,7 @@ struct PresetImports: View {
             }
             list
             HStack {
-                Text("全体で \(draft.count) 音色、うち \(draft.keys.filter(originals.contains).count) 音色を置き換え")
+                Text("全体で \(draft.count) 音色、うち \(draft.keys.filter(originals.contains).count) 件は既存の番号")
                     .monospacedDigit()
                 Spacer()
                 Button("選択中の追加元を解除") {
@@ -237,7 +252,21 @@ struct PresetImports: View {
 private struct AddressList: View {
     @Environment(\.dismiss) private var dismiss
     let available: Set<SoundFontAddress>
-    let choose: ([SoundFontImport]) -> Void
+    let originals: Set<SoundFontAddress>
+    let choose: ([SoundFontImport], Library.Overlay?, Bool) -> Void
+    private enum Mode { case replace, ranges, keys }
+    @State private var mode: Mode = .replace
+    @State private var keyText = ""
+    @State private var copyStandard = false
+
+    private var emptySlots: [SoundFontAddress] {
+        guard mode != .replace, let list = try? SoundFontImport.parseList(text) else { return [] }
+        return list.map(\.destination).filter { !originals.contains($0) }
+    }
+
+    private var canCopyStandard: Bool {
+        originals.contains(.init(bank: 128, program: 0)) && emptySlots.contains { $0.bank == 128 }
+    }
     @State private var text = ""
     @State private var warning: String?
 
@@ -255,7 +284,19 @@ private struct AddressList: View {
             warning = "この音源にない音色が \(missing.count) 件あります（\(names)）。選択は変更していません。"
             return
         }
-        choose(list)
+        let overlay: Library.Overlay?
+        switch mode {
+        case .replace: overlay = nil
+        case .ranges: overlay = .ranges
+        case .keys:
+            do {
+                overlay = .keys(try SoundFontKeyMapping.parseList(keyText))
+            } catch {
+                warning = "鍵は 0〜127 で指定してください。同じ適用先に複数の鍵は指定できません。"
+                return
+            }
+        }
+        choose(list, overlay, canCopyStandard && copyStandard)
         dismiss()
     }
 
@@ -267,13 +308,42 @@ private struct AddressList: View {
             TextField("例　0:0=8:107, 0:4, 128:0", text: $text, axis: .vertical)
                 .lineLimit(2...5).monospacedDigit()
                 .onChange(of: text) { warning = nil }
+            Picker("適用する範囲", selection: $mode) {
+                Text("音色全体").tag(Mode.replace)
+                Text("収録範囲のみ").tag(Mode.ranges)
+                Text("鍵を指定").tag(Mode.keys)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .onChange(of: mode) { warning = nil }
+            if mode == .keys {
+                TextField("例　48=36, 50=38, 60", text: $keyText, axis: .vertical)
+                    .lineLimit(1...4).monospacedDigit()
+                    .accessibilityLabel("追加元の鍵と適用先の鍵")
+                    .onChange(of: keyText) { warning = nil }
+                Text("48=36 なら 48 の音を元の音程のまま 36 に移します。選んだ全音色に同じ指定を使います。")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(mode == .replace
+                ? "適用先にある音色を丸ごと置き換えます。"
+                : "追加元にない鍵やベロシティでは元の音色を残します。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            let canFill = canCopyStandard
+            if canFill {
+                Toggle("空きドラムに元の標準キット（128:0）を複製", isOn: $copyStandard)
+                    .help("指定した鍵以外でも元の標準キットを使えます。")
+            }
+            if emptySlots.contains(where: { $0.bank != 128 || !canFill || !copyStandard }) {
+                Text("空き番号には追加した音だけが入ります。これまで別の音色で鳴っていた鍵が無音になることがあります。")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if let warning {
                 Text(warning).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button("キャンセル") { dismiss() }
-                Button("選択") { select() }.buttonStyle(.borderedProminent).disabled(text.isEmpty)
+                Button("選択") { select() }.buttonStyle(.borderedProminent).disabled(text.isEmpty || (mode == .keys && keyText.isEmpty))
             }
         }
         .padding(16)

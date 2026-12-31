@@ -22,6 +22,9 @@ struct Command {
     Add --import <other.sf2> BANK:PROGRAM[,BANK:PROGRAM...] to copy specific presets
     into memory for this invocation. Use SOURCE=DESTINATION (e.g. 0:0=8:107) to
     assign another slot. Later imports replace earlier presets at their destinations.
+    Use --overlay <other.sf2> SOURCE=DESTINATION to keep the original layers outside
+    the donor ranges, or --overlay-keys <other.sf2> SOURCE=DESTINATION 48=36,49=35
+    to move selected keys at their original pitch. Options apply in argument order.
     Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
     Profiles: automatic, gm, gm2, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
@@ -58,12 +61,15 @@ struct Command {
                 print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
                 return
             }
-            var imports: [(URL, [SoundFontImport])] = []
-            while let i = args.firstIndex(of: "--import") {
-                guard i + 2 < args.count, !args[i + 1].hasPrefix("--") else { throw NeiroError.output(usage) }
+            var imports: [(url: URL, presets: [SoundFontImport], overlay: Bool, keys: [SoundFontKeyMapping]?)] = []
+            while let i = args.firstIndex(where: { ["--import", "--overlay", "--overlay-keys"].contains($0) }) {
+                let keyed = args[i] == "--overlay-keys"
+                let last = i + (keyed ? 3 : 2)
+                guard last < args.count, !args[i + 1].hasPrefix("--") else { throw NeiroError.output(usage) }
                 let addresses = try SoundFontImport.parseList(args[i + 2])
-                imports.append((URL(fileURLWithPath: args[i + 1]), addresses))
-                args.removeSubrange(i...(i + 2))
+                let keys = keyed ? try SoundFontKeyMapping.parseList(args[last]) : nil
+                imports.append((URL(fileURLWithPath: args[i + 1]), addresses, args[i] != "--import", keys))
+                args.removeSubrange(i...last)
             }
             let map = try option("--map")
             let profile = try option("--profile")
@@ -105,8 +111,13 @@ struct Command {
                 config.profile = mode
             }
             var bank = try SoundFont(url: URL(fileURLWithPath: args[1]))
-            for (url, addresses) in imports {
-                bank = try bank.importing(presets: addresses, from: SoundFont(url: url))
+            for item in imports {
+                let donor = try SoundFont(url: item.url)
+                if item.overlay {
+                    bank = try bank.overlaying(presets: item.presets, from: donor, keys: item.keys)
+                } else {
+                    bank = try bank.importing(presets: item.presets, from: donor)
+                }
             }
             if repeatOption == nil {
                 print("\(bank.name) · \(bank.bitDepth)-bit · \(bank.presets.count) presets")

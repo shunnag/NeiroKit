@@ -10,9 +10,22 @@ import UniformTypeIdentifiers
     @Published private(set) var bank: SoundFont?
     @Published private(set) var configuration = MIDIConfiguration()
     typealias Imports = [SoundFontAddress: UUID]
+    enum Overlay: Codable, Hashable, Sendable {
+        case ranges
+        case keys([SoundFontKeyMapping])
+    }
+
     struct ImportSource: Codable, Equatable, Sendable {
         let id: UUID
         let address: SoundFontAddress
+        var overlay: Overlay? = nil
+        var copyStandardKit: Bool? = nil
+    }
+
+    // Use a distinct envelope. A player that predates overlays must not
+    // reopen these as whole-preset replacements and discard other layers.
+    private struct OverlayPlan: Codable {
+        let assignments: Assignments
     }
 
     // A preset has only one owner at a destination, while an instrument
@@ -106,17 +119,44 @@ import UniformTypeIdentifiers
         }
         let job = Task.detached(priority: .userInitiated) {
             var result = original
+            // Fill only explicitly selected, previously empty drum slots.
+            // Use the original standard kit even if it also has a donor.
+            let standard = SoundFontAddress(bank: 128, program: 0)
+            let seeds = requested.filter { $0.value.copyStandardKit == true }
+            let installed = Set(seeds.isEmpty ? [] : original.presets.compactMap { $0.bank == 128 ? $0.program : nil })
+            var copies: [SoundFontImport] = []
+            for (slot, source) in seeds {
+                guard source.overlay != nil, slot.bank == 128, slot != standard,
+                      !installed.contains(slot.program),
+                      original.hasRegion(at: standard) else {
+                    throw NeiroError.output("標準キットを複製できません。元の音源に 128:0 があり、適用先が空いているか確認してください。")
+                }
+                copies.append(.init(source: standard, destination: slot))
+            }
+            if !copies.isEmpty {
+                try Task.checkCancellation()
+                result = try original.importing(presets: copies, from: original)
+            }
             var updated: [SoundFontReference] = []
             for var entry in sources {
                 try Task.checkCancellation()
-                let needed = requested.compactMap { destination, source -> SoundFontImport? in
-                    guard source.id == entry.id else { return nil }
-                    return SoundFontImport(source: source.address, destination: destination)
+                var groups: [Overlay?: [SoundFontImport]] = [:]
+                for (target, source) in requested where source.id == entry.id {
+                    groups[source.overlay, default: []].append(.init(source: source.address, destination: target))
                 }
                 do {
                     let other = try entry.open()
-                    try Task.checkCancellation()
-                    result = try result.importing(presets: needed, from: other)
+                    for (mode, needed) in groups {
+                        try Task.checkCancellation()
+                        switch mode {
+                        case nil:
+                            result = try result.importing(presets: needed, from: other)
+                        case .ranges:
+                            result = try result.overlaying(presets: needed, from: other)
+                        case .keys(let keys):
+                            result = try result.overlaying(presets: needed, from: other, keys: keys)
+                        }
+                    }
                     updated.append(entry)
                 } catch {
                     throw NeiroError.output("\(entry.filename) から音色を追加できません。\n\(error.localizedDescription)")
@@ -139,6 +179,7 @@ import UniformTypeIdentifiers
     private func loadAssignments(_ data: Data) throws -> Assignments {
         let decoder = JSONDecoder()
         if let ids = try? decoder.decode(Imports.self, from: data) { return Self.direct(ids) }
+        if let plan = try? decoder.decode(OverlayPlan.self, from: data) { return plan.assignments }
         return try decoder.decode(Assignments.self, from: data)
     }
 
@@ -170,8 +211,14 @@ import UniformTypeIdentifiers
         }
         // Continue writing the original record for same-address imports.
         let encoder = JSONEncoder()
-        let data = try requested.allSatisfy({ $0.key == $0.value.address })
-            ? encoder.encode(requested.mapValues(\.id)) : encoder.encode(requested)
+        let data: Data
+        if requested.values.contains(where: { $0.overlay != nil }) {
+            data = try encoder.encode(OverlayPlan(assignments: requested))
+        } else if requested.allSatisfy({ $0.key == $0.value.address }) {
+            data = try encoder.encode(requested.mapValues(\.id))
+        } else {
+            data = try encoder.encode(requested)
+        }
         stop()
         if requested.isEmpty { defaults.removeObject(forKey: importsKey(selected)) }
         else { defaults.set(data, forKey: importsKey(selected)) }

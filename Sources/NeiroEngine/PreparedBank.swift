@@ -90,23 +90,16 @@ private struct ImportAddress: Hashable {
 
 // Decode the unique inputs once, then build lightweight aliases. A kit
 // moved to or from bank 128 must be classified at its new address.
-private func relocated(_ patches: [Preset], to destinations: [ImportAddress: ImportAddress]) throws -> [Preset] {
+private func relocated(_ patches: [Preset], to destinations: [ImportAddress: ImportAddress],
+                       budget: inout RegionBudget) throws -> [Preset] {
     let bySource = Dictionary(uniqueKeysWithValues: patches.map { (ImportAddress($0), $0) })
     var sorted: [Preset] = []
     sorted.reserveCapacity(destinations.count)
-    var zones = 0, modulators = 0
     for (target, source) in destinations {
         guard let patch = bySource[source] else {
             throw Failure(NEIRO_ERROR_MISSING_PRESET, "Selected preset not found")
         }
-        // Keep a later preparation of this selection within the SF2
-        // loader's expansion bounds even for repeated source addresses.
-        zones += patch.regions.count
-        try validate(zones <= 524_288, "Too many expanded instrument zones")
-        for r in patch.regions {
-            modulators += r.modulators.count + r.defaultMask.nonzeroBitCount
-            try validate(modulators <= 8_000_000, "Too many expanded modulators")
-        }
+        for r in patch.regions { try budget.add(r) }
         if target == source {
             sorted.append(patch)
         } else {
@@ -118,6 +111,24 @@ private func relocated(_ patches: [Preset], to destinations: [ImportAddress: Imp
     }
     sorted.sort { ($0.bank, $0.program) < ($1.bank, $1.program) }
     return sorted
+}
+
+extension Storage {
+    func indexedPreset(bank: Int, program: Int, name: UnsafePointer<CChar>,
+                       regions: UnsafeBufferPointer<Region>) throws -> Preset {
+        var result = Preset(bank: bank, program: program, name: name, regions: regions)
+        if regions.count >= 32 {
+            let groups = try buffer(repeating: UInt64(0), count: ((regions.count + 63) / 64) * 256)
+            for (i, r) in regions.enumerated() {
+                let start = (i / 64) * 256
+                let bit = UInt64(1) << (i % 64)
+                for k in r.lowKey...r.highKey { groups[start + k] |= bit }
+                for v in r.lowVelocity...r.highVelocity { groups[start + 128 + v] |= bit }
+            }
+            result.groups = .init(groups)
+        }
+        return result
+    }
 }
 
 private extension Storage {
@@ -142,22 +153,13 @@ private extension Storage {
             let count = preset.regions.count
             let base = next
             next += count
-            let groups = count < 32 ? nil : try buffer(repeating: UInt64(0), count: ((count + 63) / 64) * 256)
             for i in 0..<count {
                 var r = preset.regions[i]
                 r.setModulators(try copy(r.modulators))
                 (base + i).initialize(to: r)
-                if let groups {
-                    let start = (i / 64) * 256
-                    let bit = UInt64(1) << (i % 64)
-                    for k in r.lowKey...r.highKey { groups[start + k] |= bit }
-                    for v in r.lowVelocity...r.highVelocity { groups[start + 128 + v] |= bit }
-                }
             }
-            var result = Preset(bank: preset.bank, program: preset.program, name: try copyName(preset.name),
-                                regions: .init(start: base, count: count))
-            if let groups { result.groups = .init(groups) }
-            presets.append(result)
+            presets.append(try indexedPreset(bank: preset.bank, program: preset.program, name: copyName(preset.name),
+                                              regions: .init(start: base, count: count)))
         }
 
         let samples = try allocate(Float.self, count: plan.points)
@@ -190,23 +192,33 @@ private extension Storage {
     // The base stays alive via the storage parent. Only one file needs
     // to remain mapped. All donor layers and samples are independent.
     func importing(into base: Bank, from donor: Bank, _ selection: UnsafeBufferPointer<NeiroPresetAddress>,
-                   destinations: [ImportAddress: ImportAddress] = [:], limit: UInt) throws -> OpaquePointer {
+                   destinations: [ImportAddress: ImportAddress] = [:], overlay: PresetOverlay? = nil,
+                   limit: UInt) throws -> OpaquePointer {
         guard UInt(base.decodedBytes) < limit else { throw Failure.noMemory }
         let available = limit - UInt(base.decodedBytes)
-        let (decoded, bytes) = try decoded(donor, selection, limit: available)
-        let patches = destinations.isEmpty ? decoded : try relocated(decoded, to: destinations)
+        let (decoded, bytes) = try withExtendedLifetime(Storage()) { scratch in
+            let source = try overlay?.projected(donor, selection, using: scratch) ?? donor
+            return try self.decoded(source, selection, limit: available)
+        }
+        var budget = RegionBudget()
+        let patches = destinations.isEmpty ? decoded : try relocated(decoded, to: destinations, budget: &budget)
         guard bytes <= Int.max - base.decodedBytes else { throw Failure.noMemory }
         var entries: [Preset] = []
         entries.reserveCapacity(base.presets.count + patches.count)
         var i = 0
         for patch in patches {
             let key = (patch.bank, patch.program)
-            while i < base.presets.count {
-                let p = base.presets[i]
-                let old = (p.bank, p.program)
-                if old > key { break }
-                if old < key { entries.append(p) }
+            while i < base.presets.count && (base.presets[i].bank, base.presets[i].program) < key {
+                entries.append(base.presets[i])
                 i += 1
+            }
+            if i < base.presets.count, (base.presets[i].bank, base.presets[i].program) == key {
+                let original = base.presets[i]
+                i += 1
+                if let overlay {
+                    entries.append(try overlay.merged(original, patch, in: self, budget: &budget))
+                    continue
+                }
             }
             entries.append(patch)
         }
@@ -263,24 +275,38 @@ public func importPresets(_ base: OpaquePointer?, _ donor: OpaquePointer?,
 public func importMappedPresets(_ base: OpaquePointer?, _ donor: OpaquePointer?,
                                 _ list: UnsafePointer<NeiroPresetImport>?, _ count: Int,
                                 _ limit: Int, _ info: UnsafeMutablePointer<NeiroErrorInfo>?) -> OpaquePointer? {
+    attempt(info, nil) { try importing(base, donor, list, count, limit, overlay: nil) }
+}
+
+@_cdecl("neiro_bank_overlay_presets")
+public func overlayPresets(_ base: OpaquePointer?, _ donor: OpaquePointer?,
+                           _ list: UnsafePointer<NeiroPresetImport>?, _ count: Int,
+                           _ keys: UnsafePointer<NeiroKeyMapping>?, _ keyCount: Int,
+                           _ limit: Int, _ info: UnsafeMutablePointer<NeiroErrorInfo>?) -> OpaquePointer? {
     attempt(info, nil) {
-        guard let base, let donor, let list, (1...65_536).contains(count), limit != 0 else {
-            throw Failure(NEIRO_ERROR_ARGUMENT, "Expected two banks, 1-65536 imports and a positive PCM byte limit")
+        try importing(base, donor, list, count, limit, overlay: PresetOverlay(keys, keyCount))
+    }
+}
+
+private func importing(_ base: OpaquePointer?, _ donor: OpaquePointer?,
+                       _ list: UnsafePointer<NeiroPresetImport>?, _ count: Int, _ limit: Int,
+                       overlay: PresetOverlay?) throws -> OpaquePointer {
+    guard let base, let donor, let list, (1...65_536).contains(count), limit != 0 else {
+        throw Failure(NEIRO_ERROR_ARGUMENT, "Expected two banks, 1-65536 imports and a positive PCM byte limit")
+    }
+    let entries = UnsafeBufferPointer(start: list, count: count)
+    var destinations: [ImportAddress: ImportAddress] = [:]
+    for entry in entries {
+        let source = ImportAddress(entry.source)
+        if let prior = destinations.updateValue(source, forKey: ImportAddress(entry.destination)), prior != source {
+            throw Failure(NEIRO_ERROR_ARGUMENT, "Conflicting sources for a preset destination")
         }
-        let entries = UnsafeBufferPointer(start: list, count: count)
-        var destinations: [ImportAddress: ImportAddress] = [:]
-        for entry in entries {
-            let source = ImportAddress(entry.source)
-            if let prior = destinations.updateValue(source, forKey: ImportAddress(entry.destination)), prior != source {
-                throw Failure(NEIRO_ERROR_ARGUMENT, "Conflicting sources for a preset destination")
-            }
-        }
-        let original = UnsafePointer<Bank>(base).pointee
-        let storage = Storage(parent: original.storage.takeUnretainedValue())
-        return try entries.map(\.source).withUnsafeBufferPointer {
-            try storage.importing(into: original, from: UnsafePointer<Bank>(donor).pointee, $0,
-                                  destinations: destinations, limit: UInt(bitPattern: limit))
-        }
+    }
+    let original = UnsafePointer<Bank>(base).pointee
+    let storage = Storage(parent: original.storage.takeUnretainedValue())
+    return try entries.map(\.source).withUnsafeBufferPointer {
+        try storage.importing(into: original, from: UnsafePointer<Bank>(donor).pointee, $0,
+                              destinations: destinations, overlay: overlay, limit: UInt(bitPattern: limit))
     }
 }
 

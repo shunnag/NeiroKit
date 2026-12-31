@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 63
+#define NEIRO_VERSION_MINOR 64
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -35,6 +35,10 @@ typedef struct {
 typedef struct {
     NeiroPresetAddress source, destination;
 } NeiroPresetImport;
+
+typedef struct {
+    uint8_t source, destination;
+} NeiroKeyMapping;
 
 /* Stable diagnostic codes for localization. Extended calls replace the optional
  * report on both success and failure. The message is for diagnostics only. */
@@ -169,6 +173,16 @@ NeiroBank *neiro_bank_import_presets(const NeiroBank *base, const NeiroBank *don
 NeiroBank *neiro_bank_import_mapped_presets(const NeiroBank *base, const NeiroBank *donor,
                                             const NeiroPresetImport *presets, size_t count,
                                             size_t max_sample_bytes, NeiroErrorInfo *error);
+/* Replace only the key/velocity ranges covered by the donor. Each existing
+ * slot keeps its name. NULL and key_count 0 use the full donor ranges.
+ * Otherwise supply 1..128 pairs of MIDI keys (0..127). Every selected donor
+ * must cover each source key. Moved keys keep the source pitch. Each target
+ * key can have only one source per call. As with mapped imports, call on a
+ * loading thread. Only the selected samples are decoded. */
+NeiroBank *neiro_bank_overlay_presets(const NeiroBank *base, const NeiroBank *donor,
+                                      const NeiroPresetImport *presets, size_t count,
+                                      const NeiroKeyMapping *keys, size_t key_count,
+                                      size_t max_sample_bytes, NeiroErrorInfo *error);
 /* All retained Float32 PCM, including imports into an unprepared bank. */
 size_t neiro_bank_decoded_bytes(const NeiroBank *bank);
 /* Size of a fully prepared PCM pool. Zero if any SF2 file pool is retained. */

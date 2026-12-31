@@ -208,4 +208,108 @@ import Testing
         #expect(copy.configuration == rules && copy.assignments == assignments && copy.error == nil)
     }
 }
+
+@Test @MainActor func playerOverlayRestoresPartialDrumsAndLegacyImportsTogether() async throws {
+    try await withPlayerBanks { library, defaults, urls in
+        let files = try urls.map { try Data(contentsOf: $0) }
+        let initial = try #require(library.bank)
+        let piano = SoundFontAddress(bank: 0, program: 0)
+        let octave = SoundFontAddress(bank: 0, program: 1)
+        let drum = SoundFontAddress(bank: 128, program: 0)
+        let extra = SoundFontAddress(bank: 8, program: 3)
+        let id = library.references[2].id
+        let keys = try SoundFontKeyMapping.parseList("48=36,49=35")
+        let plan: Library.Assignments = [
+            drum: .init(id: id, address: piano, overlay: .keys(keys)),
+            extra: .init(id: library.references[1].id, address: extra),
+            octave: .init(id: id, address: piano, overlay: .ranges),
+            piano: .init(id: id, address: piano)
+        ]
+        try await library.applyAssignments(plan, to: initial)
+        let copy = Library(defaults: defaults)
+        try await waitForBanks(copy)
+        let restored = try #require(copy.bank)
+        #expect(copy.assignments == plan && copy.error == nil)
+        #expect(restored.presets.first?.name == "Different")
+        #expect(restored.presets.last?.name == "Test Drum")
+        #expect(restored.hasRegion(at: extra))
+        func attack(_ bank: SoundFont, _ slot: SoundFontAddress, _ key: UInt8) throws -> [Float] {
+            let synth = try Synthesizer(soundFont: bank)
+            try #require(synth.select(bank: slot.bank, program: slot.program))
+            synth.send([0x90, key, 100])
+            return synth.render(frames: 768)
+        }
+        let donor = try SoundFont(url: urls[2])
+        #expect(try attack(restored, drum, 36) == attack(donor, piano, 48))
+        #expect(try attack(restored, drum, 38) == attack(initial, drum, 38))
+        #expect(try attack(restored, octave, 64) == attack(donor, piano, 64))
+        #expect(try urls.map { try Data(contentsOf: $0) } == files)
+    }
+}
+
+@Test @MainActor func playerOverlaySameAddressPreservesItsModeAndFailedEditsKeepThePreviousPlan() async throws {
+    try await withPlayerBanks { library, defaults, _ in
+        let bank = try #require(library.bank)
+        let key = "soundFontImports." + library.references[0].id.uuidString
+        let slot = SoundFontAddress(bank: 0, program: 0)
+        let id = library.references[2].id
+        let plan: Library.Assignments = [slot: .init(id: id, address: slot, overlay: .keys([.init(source: 69, destination: 60)]))]
+        try await library.applyAssignments(plan, to: bank)
+        let data = try #require(defaults.data(forKey: key))
+        #expect((try? JSONDecoder().decode(Library.Imports.self, from: data)) == nil)
+        #expect((try? JSONDecoder().decode(Library.Assignments.self, from: data)) == nil)
+        let copy = Library(defaults: defaults)
+        try await waitForBanks(copy)
+        let combined = try #require(copy.bank)
+        #expect(copy.assignments == plan && copy.error == nil)
+        let invalid: Library.Assignments = [slot: .init(id: id, address: slot, overlay: .keys([]))]
+        await #expect(throws: NeiroError.self) { try await copy.applyAssignments(invalid, to: combined) }
+        #expect(copy.bank === combined && copy.assignments == plan)
+        #expect(defaults.data(forKey: key) == data)
+        try await copy.applyAssignments([:], to: combined)
+        #expect(copy.bank === copy.original && defaults.data(forKey: key) == nil)
+    }
+}
+
+@Test @MainActor func playerOverlayFillsOnlyRequestedEmptyKitsBeforeApplyingKeys() async throws {
+    try await withPlayerBanks { library, defaults, urls in
+        let base = try #require(library.bank)
+        let slot = SoundFontAddress(bank: 0, program: 0)
+        let standard = SoundFontAddress(bank: 128, program: 0)
+        let electro = SoundFontAddress(bank: 128, program: 24)
+        let analog = SoundFontAddress(bank: 128, program: 25)
+        let id = library.references[2].id
+        let mode = Library.Overlay.keys([.init(source: 48, destination: 36)])
+        let partial = Library.ImportSource(id: id, address: slot, overlay: mode)
+        let filled = Library.ImportSource(id: id, address: slot, overlay: mode, copyStandardKit: true)
+        try await library.applyAssignments([electro: partial], to: base)
+        let bare = try #require(library.bank)
+        #expect(bare.hasRegion(at: electro, key: 36) && !bare.hasRegion(at: electro, key: 38))
+        let plan = [electro: filled, analog: filled, standard: Library.ImportSource(id: id, address: slot)]
+        try await library.applyAssignments(plan, to: bare)
+        let reopened = Library(defaults: defaults)
+        try await waitForBanks(reopened)
+        let result = try #require(reopened.bank)
+        #expect(reopened.assignments == plan)
+        #expect(result.decodedSampleBytes == 1_200)
+        func hit(_ bank: SoundFont, _ preset: SoundFontAddress, _ key: UInt8) throws -> [Float] {
+            let synth = try Synthesizer(soundFont: bank)
+            try #require(synth.select(bank: preset.bank, program: preset.program))
+            synth.send([0x90, key, 100])
+            return synth.render(frames: 768)
+        }
+        let donor = try SoundFont(url: urls[2])
+        for target in [electro, analog] {
+            #expect(try hit(result, target, 36) == hit(donor, slot, 48))
+            #expect(try hit(result, target, 38) == hit(base, standard, 38))
+        }
+        #expect(try hit(result, standard, 38) == hit(donor, slot, 38))
+        for target in [standard, slot, SoundFontAddress(bank: 0, program: 17)] {
+            await #expect(throws: NeiroError.self) {
+                try await reopened.applyAssignments([target: filled], to: result)
+            }
+            #expect(reopened.assignments == plan && reopened.bank === result)
+        }
+    }
+}
 #endif
