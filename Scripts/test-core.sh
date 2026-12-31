@@ -45,6 +45,24 @@ printf '\n\n' | "$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64
 test "$(wc -l < "$work/runs.txt")" -eq 3
 head -n 1 "$work/runs.txt" | grep -q '^frames='
 test "$(grep -c '^rate=48000 quantum=64 blocks=375 .* lateBoth=' "$work/runs.txt")" = 2
+# Compare two CLI processes and verify the alternating order and mismatch guard.
+xcrun swiftc -swift-version 6 Benchmarks/CompareSong.swift -o "$work/compare-song"
+"$work/compare-song" "$cli" "$cli" "$work/sine.sf2" "$work/one.mid" \
+    --rate 44100 --pairs 2 --measure 97 --trace-cpu > "$work/pairs.txt"
+test "$(grep -c 'rate=44100 quantum=97 blocks=228 .* lateBoth=' "$work/pairs.txt")" -eq 4
+test "$(awk '/^pair=[12] / { print $2 }' "$work/pairs.txt" | paste -sd, -)" = build=old,build=new,build=new,build=old
+grep -E '^pairs=2 oldCpuUs=.* newCpuUs=.* cpuChangePercent=.* oldP99Us=.* newP99Us=.* oldLate=[0-9]+ newLate=[0-9]+$' "$work/pairs.txt"
+# Supply the same event counts with a different stereo checksum.
+cat > "$work/mismatch" <<'SH'
+#!/bin/sh
+head -n 1 "$(dirname "$0")/runs.txt" | sed 's/hash=/hash=1/'
+SH
+chmod +x "$work/mismatch"
+if "$work/compare-song" "$cli" "$work/mismatch" "$work/sine.sf2" "$work/one.mid" > "$work/mismatch.txt" 2>&1; then
+    echo "Accepted a different waveform" >&2
+    exit 1
+fi
+grep -q 'Check hash' "$work/mismatch.txt"
 if printf 'x' | "$cli" verify-live "$work/sine.sf2" "$work/one.mid" --measure 64 --trials stdin > /dev/null 2>&1; then
     echo "Unexpected request on standard input" >&2
     exit 1

@@ -174,12 +174,14 @@ enum InterpolationChecks {
         region.pointee.length = 128
         region.pointee.loopBegin = 17
         var filter = Resampler(Tables.shared!.kernels), plain = Unfiltered()
-        var checked = 0
+        var checked = 0, scaled = 0
         for depth in [16, 24] {
             bank.low = depth == 16 ? nil : UnsafePointer(low)
             bank.decode(start: 0, count: 128, into: pcm)
             for prepared in [false, true] {
                 region.pointee.pcm = prepared ? UnsafePointer(pcm) : nil
+                region.pointee.loopEnd = 118
+                scaled += levels(bank, region, output, scratch)
                 for (loop, wrapped) in [(true, false), (true, true), (false, true)] {
                     let begin = Double(wrapped ? region.pointee.loopBegin : 0)
                     for width in [1, 7, 30, 31, 32, 33, 78] {
@@ -212,5 +214,49 @@ enum InterpolationChecks {
             }
         }
         print("Verified \(checked) loop-edge samples at every block length from 1 to 64")
+        print("Verified \(scaled) unfiltered samples and envelope levels")
+    }
+
+    // Exercise both the interior and padded spans with a new envelope
+    // state at each block boundary. The next level must agree even
+    // when the current sample is masked by the ceiling or by zero gain.
+    private static func levels(_ bank: borrowing Bank, _ layer: Layer, _ output: UnsafeMutablePointer<Float>,
+                               _ scratch: UnsafeMutablePointer<Float>) -> Int {
+        var filter = Resampler(Tables.shared!.kernels)
+        var checked = 0
+        let envelopes: [Envelope] = [
+            .init(stage: .attack, remaining: 512, level: 0, delta: 0.017),
+            .init(stage: .hold, remaining: 512, level: 1),
+            .init(stage: .decay, remaining: 512, level: 1, multiplier: 0.9887),
+            .init(stage: .sustain, level: 0.3),
+            .init(stage: .release, remaining: 512, level: 0.265, multiplier: 0.89)
+        ]
+        for n in 1...64 {
+            for (start, step) in [(0.0, 1.23), (17.125, 0.5), (34.999, 1.0), (69.5, 0.75)] {
+                filter.setStride(step)
+                for v in envelopes {
+                    let gain: Float = n % 7 == 0 ? 0 : 0.813
+                    let ceiling: Float = 0.673, mod: Float = 0.91
+                    var processor = Unfiltered(v, gain, ceiling, mod)
+                    var cursor = start, p = start, level = v.level
+                    output[n] = 456
+                    let ok = filter.span(bank, layer, &cursor, step, true, start != 0, output, n,
+                                         scratch: scratch, processor: &processor)
+                    precondition(ok)
+                    for i in 0..<n {
+                        let x = filter.sample(bank, layer, p, true, start != 0)
+                        let expected = x * gain * min(level, ceiling) * mod
+                        precondition(output[i].bitPattern == expected.bitPattern)
+                        level = v.delta.plusProduct(level, v.multiplier)
+                        p += step
+                        checked += 1
+                    }
+                    precondition(cursor == p && processor.level.bitPattern == level.bitPattern)
+                    precondition(output[-1] == 123 && output[n] == 456)
+                    precondition(scratch[-1] == 789 && scratch[Resampler.scratchCount] == -789)
+                }
+            }
+        }
+        return checked
     }
 }

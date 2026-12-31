@@ -87,6 +87,7 @@ enum HostChecks {
         precondition(Tables.shared != nil)
         checkIntegerMix(bank)
         SystemPhaserChecks.run()
+        SystemRoomChecks.run()
         GateChecks.run()
         Storage.rejectNextAllocation = true
         precondition(neiro_synth_create_ex(bank, 44_000, 8, &info) == nil)

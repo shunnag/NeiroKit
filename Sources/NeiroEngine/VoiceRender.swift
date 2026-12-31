@@ -112,14 +112,11 @@ extension Voice {
                     }
                 }
                 let loop = loops
-                var amp = volume.level
-                let multiplier = volume.multiplier, delta = volume.delta
-                let gain = gain, modGain = modGain
-                var filtered = Filtered(filter: filter, amplitude: SIMD2(amp, modulation.level),
-                                        multiplier: SIMD2(multiplier, modulation.multiplier),
-                                        delta: SIMD2(delta, modulation.delta), gain: gain, modGain: modGain,
+                var filtered = Filtered(filter: filter, amplitude: SIMD2(volume.level, modulation.level),
+                                        multiplier: SIMD2(volume.multiplier, modulation.multiplier),
+                                        delta: SIMD2(volume.delta, modulation.delta), gain: gain, modGain: modGain,
                                         ceiling: lfoCeiling)
-                var unfiltered = Unfiltered()
+                var unfiltered = Unfiltered(volume, gain, lfoCeiling, modGain)
                 // A steady voice can cross the next control tick but not an
                 // envelope boundary. Otherwise stop at the first of the two.
                 var length = count
@@ -173,16 +170,7 @@ extension Voice {
                         volume.level = filtered.amplitude.x
                     } else {
                         modulation.move(count)
-                        if volume.remaining == 0 || (multiplier == 1 && delta == 0) {
-                            let height = fminf(amp, lfoCeiling)
-                            for i in n..<(n + count) { samples[i] = samples[i] * gain * height * modGain }
-                        } else {
-                            for i in n..<(n + count) {
-                                samples[i] = samples[i] * gain * fminf(amp, lfoCeiling) * modGain
-                                amp = delta.plusProduct(amp, multiplier)
-                            }
-                            volume.level = amp
-                        }
+                        volume.level = unfiltered.level
                     }
                     if volume.remaining != 0 { volume.remaining -= count }
                     age &+= UInt64(count)

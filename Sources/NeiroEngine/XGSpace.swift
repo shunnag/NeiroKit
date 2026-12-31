@@ -336,6 +336,32 @@ struct XGSpace {
         return x
     }
 
+    #if arch(arm64)
+    // A group reads four consecutive mono frames. Near the end of
+    // the delay ring, wrap each read before touching the late field.
+    @inline(__always)
+    private func readFour(_ delay: Int) -> SIMD4<Float> {
+        let i = slot(delay)
+        if i &+ 4 <= capacity {
+            return SIMD4(memory[i].x, memory[i &+ 1].x, memory[i &+ 2].x, memory[i &+ 3].x)
+        }
+        return SIMD4(memory[i].x, memory[slot(delay &- 1)].x, memory[slot(delay &- 2)].x,
+                     memory[slot(delay &- 3)].x)
+    }
+
+    @inline(__always)
+    private func earlyReflections() -> (SIMD4<Float>, SIMD4<Float>) {
+        var l = SIMD4<Float>.zero, r = l
+        for k in 0..<count {
+            let tap = taps[k]
+            let x = readFour(tap.frames)
+            l += x * tap.gain.x
+            r += x * tap.gain.y
+        }
+        return (l, r)
+    }
+    #endif
+
     // The two butterfly stages across lines and a final butterfly within
     // each pair form H8/sqrt(8). Only the damping and T60 terms take
     // energy out of this feedback loop.
@@ -369,8 +395,39 @@ struct XGSpace {
         step(.init(repeating: x), system: true)
     }
 
+    mutating func applySystem(_ mix: Mix, _ frames: Int, _ gain: SIMD2<Float>, chorus: Bool) {
+        @inline(__always)
+        func send(_ wet: SIMD2<Float>, _ i: Int) {
+            let level = wet * gain
+            let out = chorus ? SIMD2(mix.insertL[i], mix.insertR[i]) + level : level
+            mix.left[i] += out.x
+            mix.right[i] += out.y
+        }
+        var i = 0
+        #if arch(arm64)
+        // All taps are between first and repeatTime. Read four earlier
+        // samples per tap only when none can be written in this group
+        // or invalidated by a tail ending within the block.
+        if first >= 4 && filled >= repeatTime && tail > frames && silent &+ frames < capacity {
+            while i &+ 4 <= frames {
+                let (left, right) = earlyReflections()
+                for j in 0..<4 {
+                    let x = SIMD2<Float>(repeating: mix.room[i &+ j])
+                    send(step(x, system: true, early: SIMD2(left[j], right[j])), i &+ j)
+                }
+                i &+= 4
+            }
+        }
+        #endif
+        while i < frames {
+            send(system(mix.room[i]), i)
+            i &+= 1
+        }
+    }
+
     @inline(__always)
-    private mutating func step(_ input: SIMD2<Float>, system: Bool) -> SIMD2<Float> {
+    private mutating func step(_ input: SIMD2<Float>, system: Bool,
+                               early: SIMD2<Float>? = nil) -> SIMD2<Float> {
         if input != .zero {
             tail = lifetime
         } else if tail == 0 { return .zero }
@@ -389,7 +446,7 @@ struct XGSpace {
         if !system && echo {
             out = .init(repeating: repeatSample)
         } else {
-            out = reflections()
+            out = early ?? reflections()
             if system || ambience {
                 out = out * earlyLevel + diffuse(read(late)) * lateLevel
             } else {

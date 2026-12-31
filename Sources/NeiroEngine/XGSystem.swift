@@ -163,13 +163,6 @@ struct XGSystem {
                 }
             }
         }
-        if runRoom {
-            for i in 0..<frames {
-                let wet = reverb.pointee.system(mix.room[i]) * roomGain
-                let out = runChorus ? SIMD2(mix.insertL[i], mix.insertR[i]) + wet : wet
-                mix.left[i] += out.x
-                mix.right[i] += out.y
-            }
-        }
+        if runRoom { reverb.pointee.applySystem(mix, frames, roomGain, chorus: runChorus) }
     }
 }

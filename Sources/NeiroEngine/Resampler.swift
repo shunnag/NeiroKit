@@ -73,9 +73,32 @@ protocol SampleProcessor {
     mutating func process(_ sample: Float) -> Float
 }
 
+// A bypassed filter still needs gain and envelope updates. Scale each
+// interpolation result while it is in a register. The default processor
+// keeps the original sample for the stand-alone interpolation checks.
 struct Unfiltered: SampleProcessor {
+    var level: Float
+    let delta, multiplier, gain, ceiling, modGain: Float
+    private let changing: Bool
+
+    init(_ volume: borrowing Envelope, _ gain: Float, _ ceiling: Float, _ modGain: Float) {
+        level = volume.level
+        delta = volume.delta
+        multiplier = volume.multiplier
+        self.gain = gain
+        self.ceiling = ceiling
+        self.modGain = modGain
+        changing = volume.remaining != 0 && (multiplier != 1 || delta != 0)
+    }
+
+    init() { self.init(Envelope(level: 1), 1, 1, 1) }
+
     @inline(__always)
-    func process(_ sample: Float) -> Float { sample }
+    mutating func process(_ sample: Float) -> Float {
+        let output = sample * gain * fminf(level, ceiling) * modGain
+        if changing { level = delta.plusProduct(level, multiplier) }
+        return output
+    }
 }
 
 // A windowed-sinc interpolator. Select a narrower passband when stepping
@@ -217,14 +240,23 @@ struct Resampler {
             guard limit &- start <= Self.scratchCount else { return false }
         }
         let lower = max(start, begin), upper = min(limit, end)
-        let target = scratch + (lower &- start)
-        if let pcm = r.pointee.pcm {
-            target.update(from: pcm + lower, count: upper &- lower)
-        } else {
-            bank.decode(start: r.pointee.poolOffset + lower, count: upper &- lower, into: target)
+        @inline(__always)
+        func copy(_ index: Int, _ n: Int, _ destination: UnsafeMutablePointer<Float>) {
+            if let pcm = r.pointee.pcm {
+                destination.update(from: pcm + index, count: n)
+            } else {
+                bank.decode(start: r.pointee.poolOffset + index, count: n, into: destination)
+            }
         }
+        let target = scratch + (lower &- start)
+        copy(lower, upper &- lower, target)
+        // Most loops cover all the missing taps with one contiguous
+        // range. Short loops may wrap several times on either side.
         if lower > start {
-            if wrapped {
+            let n = lower &- start
+            if wrapped && n <= (r.pointee.loopEnd &- r.pointee.loopBegin) {
+                copy(r.pointee.loopEnd &- n, n, scratch)
+            } else if wrapped {
                 let a = r.pointee.loopBegin, b = r.pointee.loopEnd
                 var j = b
                 for i in 1...(lower - start) {
@@ -232,10 +264,13 @@ struct Resampler {
                     j &-= 1
                     target[-i] = bank.sample(r.pointee, j)
                 }
-            } else { scratch.update(repeating: 0, count: lower &- start) }
+            } else { scratch.update(repeating: 0, count: n) }
         }
         if limit > upper {
-            if loop {
+            let n = limit &- upper
+            if loop && n <= (end &- r.pointee.loopBegin) {
+                copy(r.pointee.loopBegin, n, scratch + (upper &- start))
+            } else if loop {
                 var j = r.pointee.loopBegin
                 for i in upper..<limit {
                     if j == end { j = r.pointee.loopBegin }
@@ -243,7 +278,7 @@ struct Resampler {
                     j &+= 1
                 }
             } else {
-                (scratch + (upper &- start)).update(repeating: 0, count: limit &- upper)
+                (scratch + (upper &- start)).update(repeating: 0, count: n)
             }
         }
         // The interior uses four accumulators per window. A window that
