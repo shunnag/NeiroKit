@@ -134,7 +134,7 @@ struct FlatXGEffects {
 
     // The same effect can have a longer name than the display on a
     // hardware module. Match the whole normalized label at its address.
-    private static func matches(_ pc: Int, _ name: String) -> Bool {
+    static func matches(_ pc: Int, _ name: String) -> Bool {
         if EffectAliases.matches(pc, name) { return true }
         switch pc {
         case 0: return name == "guitarcut1"

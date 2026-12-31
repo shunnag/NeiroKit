@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import NeiroCore
 import NeiroKit
 import Testing
 
@@ -6,8 +7,8 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
     try Fixture.bank(Fixture.sf2(patches: [Fixture.piano, Fixture.high, Fixture.drum] + patches))
 }
 
-@Test func effectAliasesUseMatchingIndividualGSPatches() throws {
-    let list: [(UInt8, UInt16, UInt16, String)] = [
+private func individualEffects() -> [(UInt8, UInt16, UInt16, String)] {
+    [
         (0, 1, 120, "Gtr. Cut Noise"), (1, 3, 120, "Gt.CutNoise2"), (2, 4, 120, "Dist.CutNoiz"),
         (3, 2, 120, "String Slap"), (4, 5, 120, "Bass Slide"), (5, 6, 120, "Pick Scrape"),
         (16, 1, 121, "Fl. Key Click"),
@@ -24,6 +25,10 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
         (99, 4, 126, "Heart Beat"), (100, 5, 126, "Footsteps"), (101, 6, 126, "Applause 2"),
         (112, 1, 127, "Machine Gun"), (113, 2, 127, "Lazergun"), (114, 3, 127, "Explosion")
     ]
+}
+
+@Test func effectAliasesUseMatchingIndividualGSPatches() throws {
+    let list = individualEffects()
     let bank = try effectBank(list.map { Wire.patch(Int($0.1), Int($0.2), $0.3) })
     let synth = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
     for (pc, variation, program, _) in list {
@@ -306,5 +311,131 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
     for pc: UInt8 in [0, 34, 50, 70, 88, 97, 114] {
         s.send(Wire.xgOn + Wire.select(64, 0, pc))
         #expect(s.selection()?.resolution == .silent)
+    }
+}
+
+@Test func gm2UsesOnlySharedXGEffects() throws {
+    let base = (120...127).map { Wire.patch(0, $0, "Basic") }
+    let list = individualEffects()
+    let fx = list.map { Wire.patch(125, Int($0.0), $0.3, high: true) }
+    let font = try effectBank(base + fx)
+    let s = try Synthesizer(soundFont: font, configuration: .init(profile: .gm2))
+    let last: [UInt8] = [2, 1, 5, 3, 5, 9, 5, 3]
+    var matches = 0
+    for pc in UInt8(120)...127 {
+        for lsb in UInt8(0)...127 {
+            s.send(Wire.select(121, lsb, pc))
+            let selected = try #require(s.selection())
+            #expect(selected.map == .gm2 && selected.kind == .melodic)
+            #expect(selected.program == pc && selected.lsb == lsb)
+            if lsb > 0 && lsb <= last[Int(pc) - 120] {
+                let target = try #require(list.first { $0.1 == lsb && $0.2 == pc })
+                #expect(selected.resolution == .alias)
+                #expect(selected.target == SoundFontAddress(bank: 125, program: UInt16(target.0)))
+                matches += 1
+            } else {
+                #expect(selected.resolution == (lsb == 0 ? .exact : .fallback))
+                #expect(selected.target == SoundFontAddress(bank: 0, program: UInt16(pc)))
+            }
+        }
+    }
+    #expect(matches == 33)
+}
+
+@Test func gm2PrefersRulesPackedVariationsAndVerifiedGSEffects() throws {
+    let font = try effectBank([
+        Wire.patch(0, 125, "Basic"), Wire.patch(15493, 125, "Custom GM2"),
+        Wire.patch(5, 125, "Siren"), Wire.patch(8192, 84, "Siren"),
+        Wire.patch(64, 84, "SFX Siren"), Wire.patch(125, 84, "Siren")
+    ])
+    let changes = Wire.select(121, 5, 125)
+    let targets: [SoundFontAddress] = [
+        .init(bank: 15493, program: 125), .init(bank: 5, program: 125),
+        .init(bank: 8192, program: 84), .init(bank: 64, program: 84), .init(bank: 125, program: 84),
+        .init(bank: 0, program: 125)
+    ]
+    let types: [MIDIResolution] = [.exact, .alias, .alias, .alias, .alias, .fallback]
+    let rules: [MIDIMapping] = [
+        .init(map: .xg, kind: .sfx, program: 84, target: nil),
+        .init(map: .gm2, kind: .melodic, variation: 5, program: 125, target: nil)
+    ]
+    for (i, target) in targets.enumerated() {
+        let subset = try font.preparing(Array(targets[i...]))
+        let s = try Synthesizer(soundFont: subset, configuration: .init(profile: .gm2, mappings: [rules[0]]))
+        s.send(changes)
+        #expect(s.selection()?.target == target)
+        #expect(s.selection()?.resolution == types[i])
+        let state = try s.snapshot()
+        s.reset()
+        try s.restore(state)
+        #expect(s.selection()?.target == target)
+        s.send([0x90, 60, 100])
+        #expect(s.render(frames: 512).contains { $0 != 0 })
+        let muted = try Synthesizer(soundFont: subset, configuration: .init(profile: .gm2, mappings: rules))
+        muted.send(changes)
+        #expect(muted.selection()?.resolution == .rule)
+        #expect(muted.selection()?.target == nil)
+    }
+}
+
+@Test func gm2RejectsUnrelatedNamesMirrorsAndXGOnlyVariations() throws {
+    let font = try effectBank([
+        Wire.patch(0, 122, "Sea"), Wire.patch(0, 125, "Rotor"),
+        Wire.patch(0, 32, "Rain"), Wire.patch(125, 32, "Rain"),
+        Wire.patch(8192, 84, "Other"), Wire.patch(64, 84, "SFX Custom"),
+        Wire.patch(125, 84, "Siren Pad"), Wire.patch(125, 89, "Coaster"),
+        Wire.patch(64, 33, "Thunder"), Wire.patch(125, 34, "Stream"),
+        Wire.patch(0, 36, "Bubble"), Wire.patch(64, 36, "SFX_Bubble")
+    ])
+    let s = try Synthesizer(soundFont: font, configuration: .init(profile: .gm2))
+    for (lsb, pc): (UInt8, UInt8) in [(1, 122), (2, 122), (3, 122), (4, 122), (5, 122), (5, 125), (10, 125)] {
+        s.send(Wire.select(121, lsb, pc))
+        #expect(s.selection()?.resolution == .fallback)
+        #expect(s.selection()?.target == SoundFontAddress(bank: 0, program: UInt16(pc)))
+    }
+    s.send(Wire.select(121, 1, 127))
+    #expect(s.selection()?.target == nil)
+}
+
+@Test func gm2XGWindAndStreamSurviveFilePreparationAndLiveRendering() throws {
+    let font = try effectBank([Wire.patch(125, 34, "Stream"), Wire.patch(125, 35, "Wind", high: true)])
+    let mode: [UInt8] = [0xf0, 0x7e, 0x7f, 9, 3, 0xf7]
+    for (lsb, pc): (UInt8, UInt16) in [(3, 35), (4, 34)] {
+        let changes: [[UInt8]] = [[0xb0, 0, 121], [0xb0, 32, lsb], [0xc0, 122], [0x90, 60, 100]]
+        let file = try MIDIFile(events: ([mode] + changes).map { .init(time: 0, bytes: $0) }, duration: 0.1)
+        let target = SoundFontAddress(bank: 125, program: pc)
+        #expect(try font.requiredPresets(for: file).contains(target))
+        let subset = try font.preparing(for: file)
+        let live = try LiveInstrument(prepared: subset, sampleRate: 48_000)
+        #expect(live.sendSystemExclusive(mode))
+        let synth = try Synthesizer(soundFont: font)
+        synth.send(mode)
+        for message in changes {
+            synth.send(message)
+            #expect(live.sendChannelMessages(message))
+        }
+        #expect(synth.selection()?.target == target)
+        var samples = [Float](repeating: 0, count: 1024)
+        samples.withUnsafeMutableBufferPointer { live.render(into: $0) }
+        #expect(samples.contains { $0 != 0 })
+        #expect(samples == synth.render(frames: 512))
+        #expect(live.overruns == 0)
+    }
+}
+
+@Test func gm2ReportsTheOriginalRequestAndActualEffectToCHosts() throws {
+    try Fixture.withFile(Fixture.sf2(patches: [Fixture.piano, Wire.patch(125, 84, "Siren")])) { url in
+        let bank = try #require(neiro_bank_open(url.path, nil, 0))
+        let s = try #require(neiro_synth_create(bank, 48_000, 8))
+        neiro_bank_free(bank)
+        defer { neiro_synth_free(s) }
+        #expect(neiro_synth_configure(s, NEIRO_GM2.rawValue, 0, nil, 0) == 1)
+        let request = Wire.select(121, 5, 125)
+        neiro_synth_send(s, request, request.count)
+        var info = NeiroSelection()
+        #expect(neiro_synth_selection(s, 0, &info) == 1)
+        #expect(info.msb == 121 && info.lsb == 5 && info.program == 125)
+        #expect(info.has_preset == 1 && info.bank == 125 && info.preset == 84)
+        #expect(info.resolution == NEIRO_ALIAS.rawValue)
     }
 }

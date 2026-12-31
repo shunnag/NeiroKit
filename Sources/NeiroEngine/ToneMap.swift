@@ -150,7 +150,7 @@ struct ToneLayout {
         gm2DrumsMirrorMelody = Self.mirrorsMelody(presets)
         gm2XGKits = PercussionMap.gm2XGKits(presets)
         gsEffects = EffectAliases.matches(presets)
-        gm2Aliases = GM2Aliases(presets, gsEffects: gsEffects)
+        gm2Aliases = GM2Aliases(presets, gsEffects: gsEffects, flatXG: flatXG)
         gsKitKeys = PercussionMap.effectsKeys(presets)
         sharedGSKit = GSKitHints.source(presets)
         hasDanceKit = Bank.find(128, 26, in: presets) != nil
@@ -284,6 +284,9 @@ struct ToneMap {
         }
         if !drum && recognized && r.lsb != 0 {
             if let b = bank.layout.gm2Aliases.bank(pc, r.lsb), let p = bank.find(b, pc) {
+                return Choice(p, Resolution.alias, r.lsb)
+            }
+            if pc >= 120, let p = bank.layout.gm2Aliases.xgPreset(pc, r.lsb, in: bank) {
                 return Choice(p, Resolution.alias, r.lsb)
             }
             if let rule = lookup(r, 0) { return Choice(rule.preset, Resolution.rule, 0, reason) }
