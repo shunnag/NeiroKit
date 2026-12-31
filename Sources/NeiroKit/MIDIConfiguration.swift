@@ -14,6 +14,9 @@ public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
     case xgLite
     /// The larger PSR-E473 XGlite voice list with the same MIDI receiver.
     case xgLiteExtended
+    /// GM2 tone selection. CC0 121 selects melodic voices and 120 selects kits.
+    /// CC32 selects a variation. Missing voices fall back to their GM program.
+    case gm2
 
     /// Uses CC32 for melodic variations and supports SFX and SFX-kit mappings.
     public var isXG: Bool { self == .xg || self == .xgLite || self == .xgLiteExtended }
@@ -86,7 +89,8 @@ public struct MIDINoteTarget: Hashable, Sendable {
     public let velocity: UInt8
 }
 
-/// A rule for the effective map after decoding bank select. A nil destination
+/// A rule for the effective map after decoding bank select. Melodic GM2 and
+/// XG variations use CC32. GS variations use CC0. A nil destination
 /// intentionally silences the address (JSON must contain "target": null).
 public struct MIDIMapping: Equatable, Codable, Sendable {
     public let map: MIDIProfile

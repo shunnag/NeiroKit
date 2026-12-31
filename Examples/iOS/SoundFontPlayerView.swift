@@ -52,6 +52,7 @@ struct SoundFontPlayerView: View {
                     Picker("Initial mode", selection: $profile) {
                         Text("Automatic").tag(MIDIProfile.automatic)
                         Text("General MIDI").tag(MIDIProfile.gm)
+                        Text("GM2 · Tone selection").tag(MIDIProfile.gm2)
                         Text("GS · SC-55").tag(MIDIProfile.sc55)
                         Text("GS · SC-55 map").tag(MIDIProfile.sc55Map)
                         Text("GS · SC-88").tag(MIDIProfile.sc88)

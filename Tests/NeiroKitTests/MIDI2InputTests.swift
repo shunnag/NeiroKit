@@ -408,3 +408,30 @@ private func receive(_ live: LiveInstrument, _ packets: [(Int, [UInt32])],
     #expect(actual.elementsEqual(expected) { $0.bitPattern == $1.bitPattern })
     #expect(live.overruns == 0)
 }
+
+@Test func gm2SystemOnAndMIDI2BankSelectShareTheAttackFrame() throws {
+    let source = try Fixture.bank(Fixture.sf2(patches: [
+        Fixture.piano, Wire.patch(15489, 0, "Packed", high: true)
+    ]))
+    let bank = try source.preparing([.init(bank: 0, program: 0), .init(bank: 15489, program: 0)])
+    for lsb in UInt8(1)...3 {
+        let live = try LiveInstrument(prepared: bank, sampleRate: 48_000)
+        let ref = try LiveInstrument(prepared: bank, sampleRate: 48_000, configuration: .init(profile: .gm2))
+        let on: [UInt32] = [0x37047e7f, 0x09030000]
+        let keys = packet([MIDI2ProgramChange(7, 0, true, 0, 121, lsb),
+                           MIDI2NoteOn(7, 0, 69, 0, 0, 0xffff)])
+        #expect(receive(live, [(19, on + keys)], port: .b, group: 7) == 3)
+        #expect(ref.send(0xb0, 0, 121, port: .b, at: timestamp(19)))
+        #expect(ref.send(0xb0, 32, lsb, port: .b, at: timestamp(19)))
+        #expect(ref.send(0xc0, 0, port: .b, at: timestamp(19)))
+        #expect(ref.send(0x90, 69, 127, port: .b, at: timestamp(19)))
+        let block = sound(live, 64)
+        #expect(block == sound(ref, 64))
+        #expect(block.prefix(38).allSatisfy { $0 == 0 })
+        #expect(block.dropFirst(38).contains { $0 != 0 })
+        let pcm = sound(live, 4096, from: 64)
+        #expect(pcm == sound(ref, 4096, from: 64))
+        #expect(abs(frequency(pcm, rate: 48_000) - (lsb == 1 ? 880 : 440)) < 4)
+        #expect(live.overruns == 0)
+    }
+}

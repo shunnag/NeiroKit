@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 50
+#define NEIRO_VERSION_MINOR 51
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -73,7 +73,10 @@ enum NeiroProfile {
     NEIRO_MT32 = 7,
     /* XGlite voice lists (339 / 458), plus GM base programs and the
      * corresponding drum and SFX kits. Both use the same receiver. */
-    NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9
+    NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9,
+    /* GM2 tone selection. CC0 = 121 for instruments and 120 for drum kits.
+     * Use bank (CC0 << 7) | CC32, falling back to the same GM program. */
+    NEIRO_GM2 = 10
 };
 enum NeiroToneKind {
     NEIRO_MELODIC, NEIRO_DRUM, NEIRO_SFX, NEIRO_SFX_KIT,
@@ -95,7 +98,7 @@ enum NeiroSubstitutionReason {
 };
 
 /* Match an effective map, kind, variation and program (all zero-based).
- * Variation is GS CC0 or XG CC32, zero for kits, SG, GM and MT-32. The MT-32
+ * Variation is GS CC0 or XG/GM2 CC32, zero for kits, SG, GM1 and MT-32. The MT-32
  * rhythm address is drum program 0, in CM-32L key order. A silent rule mutes that
  * address. Otherwise bank/preset is an exact address in the loaded SF2. */
 typedef struct {

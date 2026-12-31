@@ -16,6 +16,12 @@ if "$cli" make-test-bank "$work/sine.sf2" --name "Overwrite" 2>/dev/null ||
 fi
 test ! -e "$work/invalid.sf2"
 "$cli" inspect "$work/sine.sf2" | grep -F 'Neiro Sine · 16-bit · 3 presets'
+# GM2 resolves the LSB as a variation, even when the same value
+# identifies an SC-88 map in automatic mode.
+"$cli" resolve "$work/sine.sf2" 121 2 0 --profile gm2 |
+    grep -F 'gm2 · melodic · ch 1 · 121/2/0 → 0:0 Sine · fallback (missingPreset)'
+"$cli" resolve "$work/sine.sf2" 120 0 0 --profile gm2 --channel 11 |
+    grep -F 'gm2 · drum · ch 11 · 120/0/0 → 128:0 Drums · exact'
 # A 480-tick clip with GM On, Note On, Note Off and End of Track.
 {
     printf 'MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xe0'

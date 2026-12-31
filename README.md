@@ -5,7 +5,7 @@
 
 **macOS 15・iOS 18 以降で MIDI キーボードの演奏と MIDI ファイルの再生ができるフレームワークです。** ユーザーが選んだ SoundFont 2 で音を合成し、AVAudioEngine またはアプリのミキサーに渡せます。
 
-[English guide](Docs/English.md) · [ライブ演奏と測定](Docs/Live.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GM・GS・XG・XGlite・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
+[English guide](Docs/English.md) · [ライブ演奏と測定](Docs/Live.md) · [アプリへの組み込み](Docs/Host.md) · [iOS の SwiftUI 例](Examples/iOS/) · [GM・GM2・GS・XG・XGlite・MT-32 の音色設定](Docs/MIDI.md) · [C API](Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](Examples/NP2A/)
 
 MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフェクト、ライブ入力キューを [Swift で実装](Sources/NeiroEngine/) しています。Core MIDI と音声ノードのコールバック登録には [Objective-C](Sources/NeiroAudio/) を使います。サードパーティーのライブラリへの依存はありません。
 
@@ -16,6 +16,8 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 | アプリのミキサー、MIDI バイト列、オフライン合成 | [`Synthesizer`・`MIDIRenderer`](Docs/Host.md) |
 
 **音源は同梱しません。** 手元の展開済み `.sf2` を選んでください。自動ダウンロードや音源のアップロードは行いません。音源の利用条件は各ファイルに従ってください。
+
+**0.51.0 の変更**　[GM2 の音色選択](Docs/MIDI.md#gm2-の音色選択)に対応しました。GM2 System On の後は CC32 をバリエーションとして扱い、未収録のときは同じ番号の GM 基本音を探します。NeiroPlayer でも初期モードを選べます。
 
 **0.50.0 の変更**　[手元の曲で 2 つのビルドを交互に測定](Docs/Live.md#手元の曲で-2-つのビルドを比べる)できます。フィルターを通さない音の音量計算とループ端の読み出しを見直しました。Apple Silicon では XG の初期反射を 4 フレームずつ計算できます。
 
@@ -106,7 +108,7 @@ MIDI の解釈、テンポ計算、SF2 の読み込み、波形合成、エフ�
 
 </details>
 
-**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.50.0 でも従来の保存状態を読み込めます。SG のボード割り当てを保存した場合は、復元に 0.36.0 以降が必要です。VL の音域別の音量や明るさを変更した保存状態の復元には 0.31.0 以降が必要です。VL 独自の調律やピッチエンベロープ、AD1・AD2 へのエフェクトの割り当てを含む保存状態の復元には 0.23.0 以降が必要です。ほかの設定ごとの対応版は[保存形式と互換性](Docs/Host.md#保存形式と互換性)を参照してください。
+**更新時の注意**　0.8.0 以降の最低対応 OS は macOS 15 と iOS 18 です。0.51.0 でも従来の保存状態を読み込めます。GM2 で保存した状態の復元には 0.51.0 以降が必要です。SG のボード割り当てを保存した場合は、復元に 0.36.0 以降が必要です。VL の音域別の音量や明るさを変更した保存状態の復元には 0.31.0 以降が必要です。VL 独自の調律やピッチエンベロープ、AD1・AD2 へのエフェクトの割り当てを含む保存状態の復元には 0.23.0 以降が必要です。ほかの設定ごとの対応版は[保存形式と互換性](Docs/Host.md#保存形式と互換性)を参照してください。
 
 0.8 以前から更新し、公開 enum を `switch` で列挙するアプリでは新しいプロファイルと音色区分を追加してください。C のホストでは SwiftPM の `NeiroCore` プロダクトか XCFramework をリンクしてください。ライブ演奏には最適化を有効にした Release ビルドを使います。
 
@@ -162,7 +164,7 @@ swift run -c release neiro make-test-bank "/path/to/other.sf2" --name "Bank B"
 Swift 6.2 以降を使い、`Package.swift` の `dependencies` にパッケージを追加します。ライブラリ製品は macOS・iOS 共通です。`NeiroPlayer` と CLI の `neiro` は Mac 用です。
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.50.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.51.0")
 ```
 
 ホストのターゲットに必要なプロダクトを指定します。
@@ -359,6 +361,7 @@ MIDI 入力の時刻までの音声を合成してから、その入力をシン
 | MIDI ストリーム | A／B 各 16 チャンネル、32 パート、ピッチベンド、RPN・NRPN、ペダル、ポルタメント、アフタータッチ |
 | ライブ演奏 | Core MIDI の MIDI 1.0 と SysEx7、MIDI 2.0 の演奏データの変換、時刻付きイベント、複数入力、AVAudioSourceNode、手動レンダー、全消音 |
 | MT-32・CM-32L・CM-64 の LA 部 | 専用バンクと GM 代替音色、リズムと効果音、受信チャンネル、12 半音のベンド幅、音量とリバーブ。転送音色は無視します。[対応範囲](Docs/MIDI.md#mt-32cm-32lcm-64) |
+| GM2 | [初期化、音色の選択と GM 基本音への代替](Docs/MIDI.md#gm2-の音色選択)、チャンネルごとのドラムキット |
 | GM・GS・XG・XGlite | モード変更、SC-55・SC-88・SC-88Pro・XG の音色選択、効果音、ドラムの共有とキー別編集、主要なマスター／パート設定、SF2 ごとの上書き |
 | SoundFont | 非圧縮 SF2 の 16／24 ビット PCM、プリセットと楽器のゾーン、ループ、エンベロープ、LFO、フィルター、主要なモジュレーター、排他クラス |
 | 合成 | 32 タップの帯域制限付き補間、コーラス、リバーブ、GS ディレイ、SC-88Pro の挿入 1 系統、XG の挿入 2 系統と Variation。既定はライブ 64 ボイス、通常のシンセ 256 ボイス、最大 1,024 ボイス。重なったサンプルは別々に数えます |

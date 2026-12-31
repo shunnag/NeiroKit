@@ -22,7 +22,7 @@ struct Command {
     Add --import <other.sf2> BANK:PROGRAM[,BANK:PROGRAM...] to copy specific presets
     into memory for this invocation. Later imports replace earlier presets.
     Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
-    Profiles: automatic, gm, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
+    Profiles: automatic, gm, gm2, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
 
     Make-test-bank writes an original sine fixture and never replaces an existing file.

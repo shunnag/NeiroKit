@@ -9,6 +9,7 @@ extension MIDIProfile {
         switch self {
         case .automatic: "自動"
         case .gm: "GM"
+        case .gm2: "GM2（音色選択）"
         case .sc55: "SC-55（初代）"
         case .sc55Map: "GS・SC-55 マップ"
         case .sc88: "GS・SC-88"
@@ -279,7 +280,7 @@ private struct RuleEditor: View {
                 }
             }
             HStack {
-                Text(map.isXG ? "CC32" : "CC0")
+                Text(map.isXG || map == .gm2 ? "CC32" : "CC0")
                 TextField("0", text: hasBank ? $variation : .constant("0")).frame(width: 44).disabled(!hasBank)
                 Text("PC")
                 TextField("0", text: fixedKit ? .constant("0") : $program).frame(width: 44).disabled(fixedKit)

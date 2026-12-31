@@ -1,4 +1,4 @@
-# GM・GS・XG・XGlite・MT-32 の音色設定
+# GM・GM2・GS・XG・XGlite・MT-32 の音色設定
 
 [使い方](../README.md) · [JSON の例](../Examples/Mappings/Custom.json) · [Swift API](../Sources/NeiroKit/MIDIConfiguration.swift) · [C API](../Sources/NeiroCore/include/NeiroCore.h) · [NP2A 接続例](../Examples/NP2A/)
 
@@ -20,6 +20,7 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 | --- | --- |
 | `automatic` | 初期化前は主に CC0 を SF2 バンクとして使用。CC32 が 1〜3 なら GS のマップ指定として処理。GS Reset の既定は SC-88Pro |
 | `gm` | GM1。バンク選択と NRPN の受信を停止し、通常音色はバンク 0、ドラムは 128 から選択 |
+| `gm2` | [GM2 の音色選択](#gm2-の音色選択)。CC0 が 121 なら通常音色、120 ならドラム。未収録の通常音色は同じ PC の基本音へ |
 | `sc55` | 初代 SC-55 の欠番処理を使用。CC32 によるマップ切り替えは無効 |
 | `sc55Map` | 後期 GS 機の SC-55 マップ。未定義の指定では直前の音色を維持 |
 | `sc88`、`sc88Pro` | 対応する GS マップを既定に設定。未定義の指定では直前の音色を維持 |
@@ -28,15 +29,43 @@ NeiroKit は曲が要求した音色を、選択中の SF2 のプリセットに
 | `xgLite` | PSR-E373 の XGlite 339音色と22キット |
 | `xgLiteExtended` | PSR-E473 の XGlite 458音色と28キット |
 
-バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。初期設定が `automatic` のときは GM System On や XG System On を受けるとそのモードに移ります。XGlite での扱いは[下記](#xglite)を参照してください。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
+バンク選択は次の PC まで保留します。既に発音したノートは古い音色のままです。GS Reset は設定済みの GS モデルを選び、設定が GS 以外なら SC-88Pro を使います。初期設定が `automatic` のときは GM System On、GM2 System On、XG System On を受けるとそのモードに移ります。XGlite での扱いは[下記](#xglite)を参照してください。ホスト側の `reset()` は初期モードに戻し、機器 ID、割り当てと出力ゲインを保持します。
 
 ### GM1
 
 - [General MIDI Level 1](https://midi.org/general-midi-level-1) の System On (`F0 7E id 09 01 F7`) で全パートを初期化します。`id` は `7F` または `10` ＋設定の機器番号です。XG モードには下記の例外があります。音量 100、パン 64、エクスプレッション 127、ベンド幅 ±2 半音、通常音色は PC 0、10チャンネルはドラムです。
-- GM1 動作中に System Off (`F0 7E id 09 02 F7`) を受けると、NeiroKit は発音を止め、ホストが設定した初期モードで初期化します。初期モードが `gm` なら `automatic`、GS Mode 2 なら受信側の GS グループに戻します。GM1 以外では無視します。ホストの初期設定は書き換えません。GM2 の音色表や機能は実装していません。
+- GM1 または GM2 で System Off (`F0 7E id 09 02 F7`) を受けると、NeiroKit は発音を止め、ホストが設定した初期モードで初期化します。初期モードが `gm` か `gm2` なら `automatic`、GS Mode 2 なら受信側の GS グループに戻します。GM1 と GM2 以外では無視します。ホストの初期設定は書き換えません。
 - [開発者ガイド](https://midi.org/general-midi-level-1-developer-guidelines) に合わせ、ドラムではハイハット（42・44・46）とトライアングル（80・81）を別々の排他グループとして扱います。SF2 の `exclusiveClass` も有効です。直接選んだプリセットは SF2 の設定に従います。
 - CC121 はペダル、モジュレーション、ベンド位置、プレッシャー、エクスプレッション、パラメーター選択を戻します。音色、音量、パン、ベンド幅と調律、音色調整 CC71〜74、効果量 CC91・93・94 は維持します。NRPN は音色を変更せず、直前の RPN 選択を解除します。CC123 はペダルによる保留を尊重します。
 - [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=34) に合わせ、XG モードでは GM System On とユニバーサルマスター音量は機器番号が下位 4 ビットで一致する指定と一斉指定 `7F` を受け付けます。ホストが `xg` を選んだ場合は GM System On でも XG の初期音色と受信設定を使います。`automatic` では GM1 に切り替わります。ローランド DT1 とヤマハの機種固有メッセージはそれぞれの機器番号を使います。
+
+### GM2 の音色選択
+
+[GM2 System On](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=25)（`F0 7E id 09 03 F7`）を受けると、通常音色で CC0 = 121、ドラムで CC0 = 120、どちらも CC32 = 0、PC = 0 から始めます。機器 ID は GM1 と共通です。10 チャンネルだけがドラムで始まり、11 チャンネルを含めて[各チャンネルで切り替えられます](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=9)。CC0 と CC32 の後に PC を送ると、その後の打鍵から新しい音色になります。チャンネルごとに別のキットを使えます。
+
+初期化メッセージのない曲では、NeiroPlayer の「GM2（音色選択）」、Swift の `MIDIConfiguration(profile: .gm2)`、C の `NEIRO_GM2`、または CLI の `--profile gm2` で指定します。次の例は通常音色の第 1 バリエーションと、11 チャンネルの標準ドラムを調べます。
+
+```sh
+neiro resolve /path/to/bank.sf2 121 1 0 --profile gm2
+neiro resolve /path/to/bank.sf2 120 0 0 --profile gm2 --channel 11
+```
+
+SF2 への対応付けは NeiroKit の方針です。ユーザーの割り当てを優先し、その次に 2 つのバンク番号をまとめた `CC0 × 128 + CC32` の同じ PC を探します。
+
+- 通常音色では、例えば 121/1/0 を `15489:0` から探します。見つからなければ同じ PC の基本音に戻ります。基本音は CC32 = 0 の割り当て、バンク 15488、バンク 0 の順です。基本音もなければ無音です。バンク 1 などに別の規格の音色が入っていても自動で流用しません。
+- ドラムではバンク 15360、128 の同じ PC を探し、見つからなければ標準キット（PC 0）を探します。15360 の全 128 音がバンク 0 と同じ名前・同じサンプルと設定なら、ドラム候補から外します。キットを手動で割り当てるときは `variation` を 0 にします。
+- `selection()` で、要求した番号、実際のプリセット、`fallback` や `silent` などの選択結果を読めます。SF2 に拡張音色がなくても、同じ PC に戻すことで楽器の種類を維持できます。代替時に拡張音色固有の音は再現できません。
+
+例えば、試聴してバンク 1 の PC 0 を使いたい場合は次のように指定します。対象のプリセットがある SF2 で使ってください。初期モードが `automatic` でも、GM2 System On の後にこの割り当てが有効になります。
+
+```swift
+let configuration = MIDIConfiguration(mappings: [
+    MIDIMapping(map: .gm2, variation: 1, program: 0,
+                target: SoundFontAddress(bank: 1, program: 0))
+])
+```
+
+対応範囲は [GM2](https://midi.org/general-midi-level-2-2) の初期化と音色選択です。コントローラー、エフェクト、ドラムキー配置を含む規格全体への準拠は検証していません。[音色選択のテスト](../Tests/NeiroKitTests/GM2Tests.swift) は合成した波形だけで実行できます。
 
 ### ペダルとモノ／ポリの切り替え
 
@@ -439,7 +468,7 @@ swift run -c release neiro resolve /path/to/bank.sf2 0 64 33 --profile xg --map 
 
 - `profile` の既定は `automatic`。`deviceNumber` は 0〜15 で、GS の DT1 と XG のパラメーター変更では機器 ID `10`〜`1F`、XG の一括転送では `00`〜`0F` に対応します。初期値は 0 です。
 - `mappings` 内の各規則は有効な `map`、`kind`、`variation`、`program` の組に一致します。`automatic` は初期化前の自動モード用で、全モードを対象にする指定ではありません。
-- `kind` の既定は `melodic`。`variation` の既定は 0、GS は CC0、XG 通常音色・効果音・VL 音色は CC32 です。GM、MT-32、各キットは 0 固定です。`program` と `variation` の範囲は 0〜127 です。
+- `kind` の既定は `melodic`。`variation` の既定は 0、GS は CC0、GM2 通常音色と XG 通常音色・効果音・VL 音色は CC32 です。GM1、MT-32、各キットは 0 固定です。`program` と `variation` の範囲は 0〜127 です。
 - `target` は SF2 の `bank` と `program` を持つオブジェクトです。明示的な `null` で無音を選べます。重複、範囲外、存在しない宛先、65,536 件を超える規則は拒否します。失敗しても再生中のシンセの設定やノートは変わりません。
 
 | `selection().resolution` | 意味 |
@@ -823,7 +852,7 @@ synth.send([0x80, 60, 0])
 
 エフェクト名、パラメーターと範囲は [MU100](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=10)、[日本語の用語解説](https://jp.yamaha.com/files/download/other_assets/1/316751/MU100BJ.pdf#page=104)、初期値は [XG 1.35 の表](https://data.yamaha.com/files/download/other_assets/7/321747/efctparamdeflt.pdf) も参照しました。残響の反射経路、変調波形、アンプ、歪み、フィルター、制御の深さは独自の近似です。Talking Modulator の共鳴帯域には[日本語母音の計測例](https://www.nict.go.jp/publication/journal/16/083-084/Journal_Vol16_No083-084_pp077-093.pdf#page=9)を参考にしました。
 
-**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、SC-8850 で追加された GS 挿入エフェクト、XG のマイク入力用ハーモニー、MU100 以降の機種で追加された一部のエフェクト、GM2 の音色規則には対応していません。機種の ROM やサンプルは含めていません。
+**互換性の範囲**　発音は SF2 の波形、鍵域とプリセットに依存します。音色名による推定と DSP は NeiroKit 独自の近似です。表にない機種固有の一括転送、双方向の問い合わせ、SC-8850 で追加された GS 挿入エフェクト、XG のマイク入力用ハーモニー、MU100 以降の機種で追加された一部のエフェクトには対応していません。機種の ROM やサンプルは含めていません。
 
 ### 実装時の参照資料
 

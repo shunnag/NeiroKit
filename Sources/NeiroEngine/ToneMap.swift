@@ -8,7 +8,8 @@ enum Profile {
     static let sc88 = Int(NEIRO_SC88.rawValue), pro = Int(NEIRO_SC88_PRO.rawValue)
     static let xg = Int(NEIRO_XG.rawValue), mt32 = Int(NEIRO_MT32.rawValue)
     static let lite = Int(NEIRO_XG_LITE.rawValue), liteExtended = Int(NEIRO_XG_LITE_EXTENDED.rawValue)
-    static let last = liteExtended
+    static let gm2 = Int(NEIRO_GM2.rawValue)
+    static let last = gm2
 
     static func isGS(_ p: Int) -> Bool { (sc55...pro).contains(p) }
     static func canUseGSEQ(_ p: Int) -> Bool { p == auto || (map55...pro).contains(p) }
@@ -48,6 +49,7 @@ struct Request {
 
     var variation: Int {
         if kind == Kind.drum || kind == Kind.sfxKit || map == Profile.mt32 { return 0 }
+        if map == Profile.gm2 { return msb == 121 ? lsb : 0 }
         return Profile.isXG(map) ? lsb : msb
     }
 }
@@ -98,8 +100,34 @@ struct LabelHints {
 struct ToneLayout {
     let mixed, honky2, effectAtBass: Bool
     let sharedGSKit: Int?
-    let hasDanceKit, usesTuningData: Bool
+    let hasDanceKit, usesTuningData, gm2DrumsMirrorMelody: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
+
+    // Some GM compatibility banks alias the entire melodic bank at
+    // 120 << 7. Check all 128 labels and sample zones once, before a
+    // prepared subset drops the melodic presets needed for comparison.
+    private static func mirrorsMelody(_ presets: UnsafeBufferPointer<Preset>) -> Bool {
+        for pc in 0..<128 {
+            guard let kit = Bank.find(120 << 7, pc, in: presets)?.pointee,
+                  let tone = Bank.find(0, pc, in: presets)?.pointee,
+                  strcmp(kit.name, tone.name) == 0, kit.regions.count == tone.regions.count else { return false }
+            for i in kit.regions.indices {
+                let a = kit.regions[i], b = tone.regions[i]
+                if a.poolOffset != b.poolOffset || a.length != b.length || a.pcm != b.pcm ||
+                    a.lowKey != b.lowKey || a.highKey != b.highKey ||
+                    a.lowVelocity != b.lowVelocity || a.highVelocity != b.highVelocity ||
+                    a.sampleRate != b.sampleRate || a.correction != b.correction ||
+                    a.loopBegin != b.loopBegin || a.loopEnd != b.loopEnd ||
+                    a.defaultMask != b.defaultMask || a.gen.values != b.gen.values ||
+                    a.modulators.count != b.modulators.count { return false }
+                for j in a.modulators.indices {
+                    let x = a.modulators[j], y = b.modulators[j]
+                    if x.amount != y.amount || !x.matches(y) { return false }
+                }
+            }
+        }
+        return true
+    }
 
     init(_ presets: UnsafeBufferPointer<Preset>) {
         func label(_ bank: Int, _ pc: Int) -> LabelHints? {
@@ -115,6 +143,7 @@ struct ToneLayout {
             mask |= 1 << p.bank
         }
         melodicBanks = mask
+        gm2DrumsMirrorMelody = Self.mirrorsMelody(presets)
         gsEffects = EffectAliases.matches(presets)
         gsKitKeys = PercussionMap.effectsKeys(presets)
         sharedGSKit = GSKitHints.source(presets)
@@ -232,6 +261,39 @@ struct ToneMap {
     private func basic(_ pc: Int, _ reason: UInt8 = Reason.missing) -> Choice {
         guard let p = bank.find(0, pc) ?? bank.find(0, 0) ?? firstMelodic else { return .silent(reason) }
         return Choice(p, Resolution.fallback, 0, reason)
+    }
+
+    // A flat bank 1 may be a GS or XG variation of a different instrument.
+    // Use a packed bank or an explicit rule for GM2 variations. Falling back
+    // always starts at the capital tone of the requested program.
+    private func gm2(_ r: Request) -> Choice {
+        let drum = r.kind == Kind.drum
+        let msb = drum ? 120 : 121
+        let pc = r.program
+        let recognized = r.msb == msb
+        let mirror = drum && bank.layout.gm2DrumsMirrorMelody
+        let reason = recognized ? Reason.missing : Reason.unused
+        if recognized && r.lsb != 0, let p = bank.find((msb << 7) | r.lsb, pc) {
+            return Choice(p, Resolution.exact, r.lsb)
+        }
+        if !drum && recognized && r.lsb != 0, let rule = lookup(r, 0) {
+            return Choice(rule.preset, Resolution.rule, 0, reason)
+        }
+        let capital = mirror ? nil : bank.find(msb << 7, pc)
+        if let p = capital ?? bank.find(drum ? 128 : 0, pc) {
+            if recognized && r.lsb == 0 { return Choice(p, Resolution.exact) }
+            return Choice(p, Resolution.fallback, 0, reason)
+        }
+        // With a partial GM bank, a different program (often piano) would
+        // mask the absence of the requested capital tone.
+        if !drum { return .silent(reason) }
+        if pc != 0, let kit = lookup(Request(map: Profile.gm2, kind: Kind.drum), 0) {
+            return Choice(kit.preset, Resolution.rule, 0, reason)
+        }
+        if let p = (mirror ? nil : bank.find(120 << 7, 0)) ?? bank.find(128, 0) {
+            return Choice(p, Resolution.fallback, 0, reason)
+        }
+        return .silent(reason)
     }
 
     private func gsTone(_ map: Int, _ variation: Int, _ pc: Int) -> Bool {
@@ -474,6 +536,7 @@ struct ToneMap {
             return Choice(rule.preset, Resolution.rule)
         }
         if Profile.isXG(r.map) { return xg(r, previousLSB) }
+        if r.map == Profile.gm2 { return gm2(r) }
         if gsMap {
             if let set = r.userDrumSet, userKits.mask(set) != 0 { return userKit(set, r.map) }
             if users.edited, let i = r.userInstrument, let source = users[i].source {

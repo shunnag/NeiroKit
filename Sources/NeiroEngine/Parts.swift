@@ -51,7 +51,7 @@ extension Synth {
         }
         for i in start..<end {
             voices.vlKeys[i].clear()
-            localDrums[i].reset(xg: profile == Profile.xg)
+            localDrums[i].reset(gm: profile == Profile.gm2, xg: profile == Profile.xg)
             let map = keepDefaults ? channels[i].mapZero :
                 (preferred == Profile.map55 ? 1 : preferred == Profile.sc88 ? 2 : 3)
             // All melodic parts start with the same program, receive
@@ -73,7 +73,9 @@ extension Synth {
                 ch.receive[.nonRegistered] = false
             } else if profile != Profile.auto {
                 ch.cc[91] = 40
-                if ch.gsPart {
+                if profile == Profile.gm2 {
+                    ch.cc[0] = ch.rhythm == 0 ? 121 : 120
+                } else if ch.gsPart {
                     // ASSIGN MODE is initialized from the part's default
                     // map. Subsequent bank changes are not parameter resets.
                     let early = profile == Profile.sc55 || map == 1
@@ -164,6 +166,11 @@ extension Synth {
             case 127: Kind.drum
             default: Kind.sfx
             }
+        } else if profile == Profile.gm2 {
+            // Switch parts only at Program Change. A pending bank must
+            // leave both the current voice and its percussion routing intact.
+            if msb == 120 { kind = Kind.drum }
+            if msb == 121 { kind = Kind.melodic }
         } else if (Profile.map55...Profile.pro).contains(profile) ||
                     (profile == Profile.auto && (1...3).contains(lsb)) {
             let number = (1...3).contains(lsb) ? lsb : ch.mapZero
@@ -208,7 +215,12 @@ extension Synth {
                 ch.kitProgram = program
             }
             let kit: Kit
-            if Profile.isXG(profile) {
+            if profile == Profile.gm2 {
+                // Each part owns its kit. A change on channel 11 must not
+                // replace the kit on channel 10, even when both use CC0 120.
+                ch.rhythm = 1
+                kit = localDrums + part
+            } else if Profile.isXG(profile) {
                 if ch.rhythm == 0 { ch.rhythm = 1 }
                 kit = ch.rhythm >= 2 ? sharedDrums + (ch.rhythm - 2) : localDrums + part
             } else {
@@ -228,7 +240,8 @@ extension Synth {
             let scratches = address.extendedScratches
             if sharedChange || groups != prior || newSet || (different && kit.pointee.preset != nil) ||
                 scratches != kit.pointee.tone.extendedScratches {
-                kit.pointee.resetKeys(gm: profile == Profile.gm, xg: profile == Profile.xg, gs: groups,
+                kit.pointee.resetKeys(gm: profile == Profile.gm || profile == Profile.gm2,
+                                      xg: profile == Profile.xg, gs: groups,
                                       extendedScratches: scratches)
                 if let set = address.userSet { mapping.userKits.load(set, into: kit) }
                 if profile == Profile.xg && ch.rhythm >= 2 { voiceFilters.pointee.reset(ch.rhythm - 2) }
@@ -251,7 +264,7 @@ extension Synth {
                     }
                 }
             }
-        } else if Profile.isXG(profile) {
+        } else if Profile.isXG(profile) || profile == Profile.gm2 {
             ch.rhythm = 0
         }
     }
@@ -310,11 +323,15 @@ extension Synth {
         ch.user = GSUserTone()
         ch.tone = ToneAddress(source: .direct, bank: b, program: program)
         ch.program = Int(UInt8(truncatingIfNeeded: program))
-        ch.rhythm = b == 128 ? 1 : 0
+        ch.rhythm = b == 128 || (profile == Profile.gm2 && b >> 7 == 120) ? 1 : 0
         ch.drum = ch.rhythm != 0 ? localDrums + part : nil
-        ch.drum?.pointee.reset()
+        ch.drum?.pointee.reset(gm: profile == Profile.gm2)
         ch.cc[0] = xg && ch.rhythm != 0 ? 127 : (b < 128 && !xg ? b : 0)
         ch.cc[32] = b < 128 && xg ? b : 0
+        if profile == Profile.gm2 {
+            ch.cc[0] = ch.rhythm == 0 ? 121 : 120
+            ch.cc[32] = b >> 7 == ch.cc[0] ? b & 127 : 0
+        }
         ch.selection = Request(map: profile, kind: ch.rhythm != 0 ? Kind.drum : Kind.melodic,
                                msb: ch.cc[0], lsb: ch.cc[32], program: program).selection(Resolution.direct)
         channels[part] = ch

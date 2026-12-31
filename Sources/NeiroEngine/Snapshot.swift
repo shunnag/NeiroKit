@@ -70,6 +70,12 @@ private struct Snapshot {
         filters = try storage.buffer(repeating: XGVoiceEQ(), count: XGVoiceEQ.total).baseAddress!
     }
 
+    // The legacy profile field ends at MT-32. Either GS group may
+    // independently receive GM2 System On while dual mode is active.
+    static func needsExtendedProfile(_ first: Int, _ second: Int, _ dual: Bool) -> Bool {
+        first == Profile.gm2 || (dual ? second == Profile.gm2 : Profile.isLite(first))
+    }
+
     static func usesBoard(_ channels: UnsafeMutablePointer<Channel>) -> Bool {
         // Both VL and SG are outside the version 1 range, even when
         // they need no extra control data in the snapshot.
@@ -232,8 +238,8 @@ private struct Snapshot {
                 try codec.require(profile == Profile.auto || profile == Profile.pro)
                 try codec.require(!dual || insertion.parts >> 16 == 0)
             } else {
-                try codec.require(mask != 0 || (!dual && (Profile.isLite(profile) ||
-                    (profile == Profile.xg && Snapshot.usesBoard(channels)))))
+                try codec.require(mask != 0 || Snapshot.needsExtendedProfile(profile, modules[1].profile, dual) ||
+                    (!dual && profile == Profile.xg && Snapshot.usesBoard(channels)))
             }
             if profile != Profile.xg { try codec.require(modules[0].variation == VariationSettings()) }
         } else {
@@ -396,7 +402,7 @@ public func snapshotSize(_ handle: OpaquePointer?) -> Int {
                                       Instrument(handle).pointee.vlBoards.mask != 0,
                                       Instrument(handle).pointee.sgBoards != nil)
     if mask != 0 { return SnapshotCodec.bytes(mask) }
-    if Profile.isLite(module[0].profile) ||
+    if Snapshot.needsExtendedProfile(module[0].profile, module[1].profile, Instrument(handle).pointee.dual) ||
         (module[0].profile == Profile.xg && Snapshot.usesBoard(Instrument(handle).pointee.channels)) {
         return SnapshotCodec.extendedSize
     }

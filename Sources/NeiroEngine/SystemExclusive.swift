@@ -62,12 +62,14 @@ extension Synth {
                     let target = Profile.isLite(profile) ? profile : Profile.xg
                     resetXG(port, target, preserveTuning: true)
                 } else {
-                    initialize(port, s[3] == 1 ? Profile.gm : Profile.auto, keepDefaults: true)
+                    initialize(port, s[3] == 1 ? Profile.gm : Profile.gm2, keepDefaults: true)
                 }
-            } else if s[0] == 0x7e && n == 4 && s[2] == 9 && s[3] == 2 && profile == Profile.gm {
-                // GM Off leaves an active GM1 receiver. Restore the host's
-                // starting profile or the relevant GS group in mode 2.
-                let target = dual ? gsProfile : (preferred == Profile.gm ? Profile.auto : preferred)
+            } else if s[0] == 0x7e && n == 4 && s[2] == 9 && s[3] == 2 &&
+                        (profile == Profile.gm || profile == Profile.gm2) {
+                // Leaving GM restores the host's non-GM profile, or the
+                // corresponding GS group in dual mode.
+                let defaultGM = preferred == Profile.gm || preferred == Profile.gm2
+                let target = dual ? gsProfile : (defaultGM ? Profile.auto : preferred)
                 initialize(port, target, keepDefaults: true)
             } else if s[0] == 0x7f && n == 6 && s[2] == 4 && s[3] == 1 {
                 // The GS maps on SC-88/88Pro and the MU series use
