@@ -70,6 +70,41 @@ if (mixed) {
 }
 ```
 
+### 別の番号に追加する
+
+単体の楽器を収めた SF2 では、いくつものファイルが `0:0` を使う場合があります。以下ではピアノを残して、同じ大正琴を 2 か所で選べるようにします。バンクとプログラムはどちらも 0 始まりの SF2 の番号です。指定した適用先に別のプリセットがある場合は、その音色が置き換わります。
+
+```swift
+import NeiroKit
+
+func addingKoto(to base: SoundFont, from donor: SoundFont) throws -> SoundFont {
+    let source = SoundFontAddress(bank: 0, program: 0)
+    let entries = [SoundFontImport(source: source, destination: .init(bank: 8, program: 107)),
+                   SoundFontImport(source: source, destination: .init(bank: 96, program: 107))]
+    return try base.importing(presets: entries, from: donor)
+}
+```
+
+- [GS](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=161) では CC0 が 8、[XG](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=85) では CC0 が 0、CC32 が 96 のときの PC 107 に対応します。[GM2](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=34) の 121/1/107 では、専用音色がなく名称の条件を満たすときに `8:107` の Taisho Koto を試します。機種ごとに選択結果を `Synthesizer.selection()` で確認できます。
+- `try SoundFontImport.parseList("0:0=8:107,0:0=96:107")` でも同じ指定を作れます。NeiroPlayer の「番号で選択」と CLI の `--import` もこの書式です。従来の `0:4` は `0:4=0:4` と同じ意味です。1 回の指定内で同じ適用先に異なる追加元を指定すると失敗します。同じ組は 1 回と数えます。入力は重複を含めて 1〜65,536 組です。
+- 同一の追加元を 2 か所に展開しても、1 回の呼び出しの中では波形を共有します。展開する領域やモジュレーターの総数には SF2 読み込み時と同じ上限があります。各指定は呼び出し開始時の追加元を参照するため、同じ音源の中での音色の交換にも使えます。
+- C では次のように指定します。エラー確認、ハンドルの寿命、上限の扱いは上の例と同じです。
+
+```c
+NeiroPresetImport entries[] = {
+    {{0, 0}, {8, 107}},
+    {{0, 0}, {96, 107}}
+};
+NeiroErrorInfo info = {0};
+NeiroBank *mixed = neiro_bank_import_mapped_presets(base, other, entries, 2, 64u << 20, &info);
+if (mixed) {
+    // Use the combined bank.
+    neiro_bank_free(mixed);
+}
+```
+
+NeiroPlayer は従来の同一番号の設定も読み込みます。別の番号に割り当てた設定は旧版から読み込めません。旧版に戻す場合は、番号を変えた行を解除して「適用」してください。音源の組み合わせは MIDI 設定の JSON には含まれません。
+
 ## プライバシーマニフェスト
 
 NeiroKit はユーザーが選んだファイルやアプリ内の SF2 を開くとき、`fstat` で通常ファイルかどうかとサイズを確認します。再生用ライブラリはファイルの内容やメタデータを外部へ送信しません。[Apple の利用目的の分類](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)に従い、[マニフェスト](../Sources/NeiroEngine/PrivacyInfo.xcprivacy)にユーザーがアクセスを認めたファイルの `3B52.1` とアプリのコンテナ内のファイルの `C617.1` を記載しています。

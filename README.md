@@ -274,10 +274,13 @@ func alternatePiano(base: SoundFont, other: SoundFont) throws -> SoundFont {
 
 NeiroPlayer の「音色の組み合わせ」で追加元を選んでから「番号で選択」を押すと、`0:0,0:4` のように複数の音色をまとめて選べます。Swift では `try SoundFontAddress.parseList("0:0,0:4")` で同じ指定を読み取れます。
 
-準備は読み込み用のスレッドで行います。戻り値を `Synthesizer` や `MIDIPlayer` に渡せます。ライブ演奏では組み合わせた後に必要な音色を [事前に展開](Docs/Host.md#複数の音源から音色を選ぶ)してください。SF2 の番号を変えたいときは、組み合わせた後に [MIDI の割り当て](Docs/MIDI.md#割り当てと確認)で指定します。
+**同じ番号の 2 音色を両方使う**には、`追加元=適用先` と書きます。たとえば追加元の大正琴がピアノと同じ `0:0` にあるときは、`0:0=8:107,0:0=96:107` と入力します。元のピアノを残して 2 か所に同じ大正琴を割り当てられます。「選択分のみ」で適用先を確認し、不要な行のチェックを外してください。[Swift と C での使い方](Docs/Host.md#別の番号に追加する)もあります。
+
+準備は読み込み用のスレッドで行います。戻り値を `Synthesizer` や `MIDIPlayer` に渡せます。ライブ演奏では組み合わせた後に必要な音色を [事前に展開](Docs/Host.md#複数の音源から音色を選ぶ)してください。特定の機種や MIDI の指定に対してだけ音色を変更したい場合は、組み合わせた後に [MIDI の割り当て](Docs/MIDI.md#割り当てと確認)を指定します。
 
 ```sh
 swift run -c release neiro verify-live base.sf2 song.mid --import other.sf2 0:0,0:4
+swift run -c release neiro resolve base.sf2 121 1 107 --profile gm2 --import koto.sf2 0:0=8:107,0:0=96:107
 ```
 
 `--import` は繰り返し指定でき、同じ番号は後の指定を優先します。必要な音色が追加元にない場合はエラーになります。メモリ使用量を抑えるには、同じ音源の音色をカンマ区切りでまとめます。

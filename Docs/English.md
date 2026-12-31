@@ -290,6 +290,17 @@ func useAlternatePiano(_ base: SoundFont, from other: SoundFont) throws -> Sound
 
 The new bank keeps the base alive and copies only the requested presets from the other bank. Same-numbered presets are replaced. GS and XG substitutions can change as the loader infers the layout again. Both files stay untouched. In the CLI, use e.g. `neiro verify-live base.sf2 song.mid --import other.sf2 0:0,0:4`. Repeat the flag to select presets from a third bank. Later selections take priority.
 
+To keep the base piano when a second instrument also uses `0:0`, specify `source=destination` in **番号で選択** or in the CLI. For example, `--import koto.sf2 0:0=8:107,0:0=96:107` keeps the piano and places the same instrument at two addresses. Both destinations share the decoded PCM. Review the destination column before applying, since any preset already in either slot will be replaced. Uncheck a destination to remove it.
+
+```swift
+func placeKoto(_ source: SoundFont, in base: SoundFont) throws -> SoundFont {
+    let slots = try SoundFontImport.parseList("0:0=8:107,0:0=96:107")
+    return try base.importing(presets: slots, from: source)
+}
+```
+
+`SoundFontImport` holds two zero-based SF2 addresses. Within one call, specifying two different sources for a single destination is an error. Duplicate identical entries count once. The C entry point is `neiro_bank_import_mapped_presets`. A host that only needs an override for a specific MIDI profile can use `MIDIMapping` after importing. The app keeps reading earlier same-address selections. Earlier app versions cannot read selections with explicit address changes.
+
 Call `importing` on a loading thread before choosing a live subset. The default Swift limit of 64 MiB covers all retained decoded PCM, including earlier imports. Check `decodedSampleBytes` for the total and use `preparing` to compact a subset. A zero `preparedSampleBytes` means the bank still needs its original SF2 pool. The corresponding C calls are `neiro_bank_import_presets`, `neiro_bank_decoded_bytes` and `neiro_bank_prepare`.
 
 ## Live performance
