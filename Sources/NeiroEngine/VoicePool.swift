@@ -271,6 +271,7 @@ struct VoicePool {
 
     mutating func trigger(_ ch: Channel, _ tone: Tone, _ part: Int, _ key: Int,
                           _ sampleKey: Int, _ velocity: Int, _ serial: UInt64, _ rate: Double) {
+        var instant = false, delayed = false
         var limitPrior = ch.assignment == .limited && !ch.mono
         tone.pointee.play(key: sampleKey, velocity: velocity) { layer in
             // A velocity or key gap in an SF2 does not count as a strike.
@@ -285,8 +286,22 @@ struct VoicePool {
             slots[i].start(ch, tone: tone, layer: layer, part: part, key: key,
                            sampleKey: sampleKey, velocity: velocity, serial: serial, rate: rate,
                            expression: expressions + i)
+            // Preserve the shared SF2 default lead-in. From then on, a
+            // longer volume delay gates the wave without restarting it.
+            if slots[i].onsetFrame == 0 { instant = true }
+            else if !instant {
+                slots[i].sampleLead = UInt16((rate / 1024).rounded())
+                delayed = true
+            }
             include(i)
             return true
+        }
+        // A zero-delay region can occur after its companions in the SF2.
+        // Revisit only mixed starts, never an older strike of the same key.
+        if instant && delayed {
+            matching(part, key) { v in
+                if v.pointee.note == serial { v.pointee.sampleLead = 0 }
+            }
         }
     }
 }

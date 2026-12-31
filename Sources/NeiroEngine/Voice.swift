@@ -38,6 +38,8 @@ struct Voice {
     var vl = false, sg = false
     var expression: UnsafeMutablePointer<VLVoice>?
     var drumVelocity: UInt8 = 0
+    // Common sample start for layers of this strike. At most 375 frames.
+    var sampleLead: UInt16 = 0
     // The two-millisecond seek fade is at most 768 frames at 384 kHz.
     var fadeFrame: UInt16 = 0, fadeLength: UInt16 = 0
     var position = 0.0, stride = 1.0, cents = 0.0

@@ -32,13 +32,32 @@ extension Voice {
         sampleMode == 1 || (sampleMode == 3 && !releasing)
     }
 
+    // Stop at the common sample start, a control tick or a wrap. A zero
+    // result delegates that frame to tick(), including one-shot endings.
+    // Use the same additions as the resampler even when no PCM is read.
+    @inline(__always)
+    private mutating func silentSpan(_ layer: Layer, _ count: Int) -> Int {
+        if volume.stage == .delay && age < UInt64(sampleLead) {
+            return min(count, Int(sampleLead) - Int(age))
+        }
+        if dirtied || (!steady && age & 15 == 0) { return 0 }
+        let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.length)
+        var moved = 0
+        while moved < count && position < end {
+            position += stride
+            moved += 1
+        }
+        return moved
+    }
+
     // A nil bank advances the same modulation clock without reading PCM.
     @inline(__always)
     mutating func tick(_ bank: Bank?, _ rate: Double) -> Float {
         var amplitude = volume.next()
         if volume.stage == .done { region = nil; return 0 }
         let env = modulation.next()
-        if volume.stage == .delay { age &+= 1; return 0 }
+        let delayed = volume.stage == .delay
+        if delayed && age < UInt64(sampleLead) { age &+= 1; return 0 }
         if dirtied || age & 15 == 0 { control(rate, env, audible: bank != nil) }
         else if bank != nil && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
         age &+= 1
@@ -51,7 +70,7 @@ extension Voice {
             position = begin + fmod(position - begin, length)
         }
         if position >= Double(layer.pointee.length) { region = nil; return 0 }
-        guard let bank else { position += stride; return 0 }
+        guard let bank, !delayed else { position += stride; return 0 }
         let sample = resampler.sample(bank, layer, position, loop, wrapped)
         position += stride
         amplitude = fminf(amplitude, lfoCeiling)
@@ -90,6 +109,12 @@ extension Voice {
             if available >= 1 && volume.stage != .done && fadeFrame == fadeLength {
                 count = available
                 if volume.stage == .delay {
+                    count = silentSpan(layer, count)
+                    if count == 0 {
+                        samples[n] = tick(bank, rate)
+                        n += 1
+                        continue
+                    }
                     (samples + n).update(repeating: 0, count: count)
                     volume.move(count)
                     modulation.move(count)
@@ -193,17 +218,8 @@ extension Voice {
         var frames = frames
         while frames != 0, let layer = region {
             if volume.stage == .done { region = nil; break }
-            var n = dirtied || age & 15 == 0 ? 0 : min(frames, 16 - Int(age & 15))
-            n = modulation.limit(volume.limit(n))
-            if n != 0 && volume.stage != .delay {
-                let end = Double(loops ? layer.pointee.loopEnd : layer.pointee.length)
-                var moved = 0
-                while moved < n && position < end {
-                    position += stride
-                    moved += 1
-                }
-                n = moved
-            }
+            let count = min(frames, 16 - Int(age & 15))
+            let n = silentSpan(layer, modulation.limit(volume.limit(count)))
             if n != 0 {
                 volume.move(n)
                 modulation.move(n)
