@@ -6,14 +6,16 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
+**New in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
+
+**Added in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
 
 **Added in 0.50.0.** [Compare two builds with your own MIDI file](#compare-two-builds-with-a-song). NeiroKit scales unfiltered voices as it reads them and copies continuous ranges at sample loop boundaries. On Apple silicon it can also compute early reflections for four XG reverb frames at a time.
 
-**Added in 0.49.0.** When parts had different levels in the preceding block, Apple Silicon can now save filtered samples before applying gain on the first pass. Use [the offline test](#measure-chord-latency-on-a-mac) to check the CPU cost of a chord at a chosen rate and block size.
-
 <details>
-<summary>Changes in 0.9.0 through 0.48.0</summary>
+<summary>Changes in 0.9.0 through 0.49.0</summary>
+
+**Added in 0.49.0.** When parts had different levels in the preceding block, Apple Silicon can now save filtered samples before applying gain on the first pass. Use [the offline test](#measure-chord-latency-on-a-mac) to check the CPU cost of a chord at a chosen rate and block size.
 
 **Added in 0.48.0.** Apple Silicon can process two steady voices together when a MIDI event leaves fewer than 16 frames to render. [Time chord attacks from the app’s MIDI input](#measure-chord-latency-on-a-mac) with `--input-timing`.
 
@@ -173,7 +175,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.51.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.52.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -633,6 +635,8 @@ For kits, NeiroKit tries banks 15360 and 128 at the requested program, then the 
 ### GS and XG sound selection
 
 GS drum maps have [kit-specific exclusive groups](../Sources/NeiroEngine/GSDrumGroups.swift). The orchestral kit puts hi-hats at 27–29 and leaves the timpani at 42, 44 and 46 independent. The original SC-55 and the later SC-55 map also differ on guiros. Assign or clear a group with DT1 `41 m3 rr`. Each part chokes its own notes. Direct preset selection uses only SF2 exclusive classes.
+
+Some SF2 files store sound effects in bank 125 with no SFX prefix. For MSB 64, LSB 0, program 37, a preset named Feed at 125:37 can now be an `alias`. NeiroKit checks each program and the [entire normalized name](../Sources/NeiroEngine/EffectAliases.swift) when opening the bank. It skips unmarked candidates with the same name at the same program in bank 0. If **both** names identify a reversal of Wind and Stream at programs 34 and 35, NeiroKit follows the [MU100 order](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74). It keeps this decision when only the chosen preset is prepared. Bank 64 can have unrelated melodic sounds, so the check for unmarked names applies only to bank 125.
 
 For XG effects in bank 64, LSB 0, explicit mappings, native presets and XG aliases have priority. A missing preset can use a [matching GS effect](../Sources/NeiroEngine/EffectAliases.swift) when the GS address and the normalized preset name both match. For example, program 85 can use Train at 6:125. Scratch Split (68) prefers Scratch 2 at 7:124 and can use Scratch at 4:124 if the original bank lacks the second variant. The selection reports `fallback` with reason `missingPreset`. The bank is inspected only when opened. XGlite still checks its program list first.
 

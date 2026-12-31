@@ -188,6 +188,10 @@ synth.send([0x80, 69, 0])
 
 通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
 
+SF2 のバンク 125 には、名前に「SFX」を付けずに効果音を収録しているものがあります。たとえば `64 / 0 / 37`（Feed）で専用音色やバンク 64 の効果音が見つからない場合、`125:37` の名前が Feed なら `alias` として選びます。判定は読み込み時に行い、[対応する名前](../Sources/NeiroEngine/EffectAliases.swift)全体と番号を照合します。バンク 0 の同じ PC と同名の候補は除きます。バンク 64 の通常音色にこの推定は使いません。
+
+[MU100 の効果音表](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74)では風が PC 34、小川が PC 35 です（0 始まり）。SF2 のバンク 125 で両方の名前が逆の配置だと確認できた場合だけ、選択先を入れ替えます。手動の割り当て、専用の結合バンク、バンク 64 で明示された効果音の順で優先します。XGlite の自動選択では機種の音色リストも確認します。
+
 `64 / 0 / PC` の専用音色が見つからないときは、[41種類の対応表](../Sources/NeiroEngine/EffectAliases.swift) で GS の単体効果音を探します。たとえば `64 / 0 / 32` に `1:122` の Rain、`64 / 0 / 85` に `6:125` の Train を使用できます。Scratch Split（PC 68）は `7:124` の Scratch 2 を優先し、元の音源にないときは `4:124` の Scratch でも代用できます。指定のバンクとプログラムにあり、音色名全体が候補と一致する場合だけ `fallback`、理由 `missingPreset` として使います。これは [MU100 の前半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=74) と [後半](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=88)、[SC-88Pro の音色表](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) をもとにした NeiroKit 独自の代替です。XGlite では各機種が受信する番号だけを対象にします。検出は SF2 読み込み時に行い、演奏中は名前を検索しません。明示した上書き規則と消音が最優先です。
 
 XG でパート A10 または B10 がリズムのとき、[XG 1.35 のドラム保護](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=6)に従い、CC0 の 126 と 127 で効果音キットとドラムキットを切り替えられます。通常音色への切り替えと CC32 は引き続き無視します。SysEx によるパートの直接設定は別です。
