@@ -88,6 +88,34 @@ public final class SoundFont: @unchecked Sendable {
         return SoundFont(source: self, bank: result, retainsSource: true)
     }
 
+    /// Import donor presets at explicit zero-based SF2 addresses. The base
+    /// is replaced only at the destinations. Several destinations can share
+    /// one source, including its decoded samples. Conflicting inputs for
+    /// the same destination are rejected. Run before preparing for playback.
+    /// The byte limit includes retained PCM from all earlier imports.
+    public func importing(presets: [SoundFontImport], from donor: SoundFont,
+                          maximumSampleBytes: Int = 64 * 1024 * 1024) throws -> SoundFont {
+        guard (1...65_536).contains(presets.count), maximumSampleBytes > 0 else {
+            throw NeiroError.invalidSoundFont("Expected 1-65536 imports and a positive PCM byte limit.")
+        }
+        if presets.allSatisfy({ $0.source == $0.destination }) {
+            return try importing(presets.map(\.source), from: donor, maximumSampleBytes: maximumSampleBytes)
+        }
+        func address(_ a: SoundFontAddress) -> NeiroPresetAddress {
+            NeiroPresetAddress(bank: a.bank, program: a.program)
+        }
+        let list = presets.map { NeiroPresetImport(source: address($0.source), destination: address($0.destination)) }
+        var info = NeiroErrorInfo()
+        let result = withExtendedLifetime(donor) {
+            list.withUnsafeBufferPointer {
+                neiro_bank_import_mapped_presets(handle, donor.handle, $0.baseAddress, $0.count,
+                                                 maximumSampleBytes, &info)
+            }
+        }
+        guard let result else { throw NeiroError.invalidSoundFont(Self.message(info)) }
+        return SoundFont(source: self, bank: result, retainsSource: true)
+    }
+
     /// Returns the presets needed to replay a file with this configuration.
     /// Includes initial selections, rule targets, program changes, SysEx and
     /// per-note substitutions. Run this scan on a loading thread.

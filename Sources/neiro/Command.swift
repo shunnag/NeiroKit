@@ -20,7 +20,8 @@ struct Command {
     Add --vl-breath to assign breath to VL pressure at full XG initialization.
     Add --extend-range to transpose the outer samples of pitched melodic presets.
     Add --import <other.sf2> BANK:PROGRAM[,BANK:PROGRAM...] to copy specific presets
-    into memory for this invocation. Later imports replace earlier presets.
+    into memory for this invocation. Use SOURCE=DESTINATION (e.g. 0:0=8:107) to
+    assign another slot. Later imports replace earlier presets at their destinations.
     Play, render and verify-live accept --polyphony <1...1024> (default 256 SF2 layers).
     Profiles: automatic, gm, gm2, sc55, sc55Map, sc88, sc88Pro, xg, mt32, xgLite, xgLiteExtended.
     MIDI bank and program numbers are decimal and zero-based.
@@ -57,10 +58,10 @@ struct Command {
                 print("Created a test SF2 with a 440 Hz sine at A4, an octave preset and a drum kit.")
                 return
             }
-            var imports: [(URL, [SoundFontAddress])] = []
+            var imports: [(URL, [SoundFontImport])] = []
             while let i = args.firstIndex(of: "--import") {
                 guard i + 2 < args.count, !args[i + 1].hasPrefix("--") else { throw NeiroError.output(usage) }
-                let addresses = try SoundFontAddress.parseList(args[i + 2])
+                let addresses = try SoundFontImport.parseList(args[i + 2])
                 imports.append((URL(fileURLWithPath: args[i + 1]), addresses))
                 args.removeSubrange(i...(i + 2))
             }
@@ -105,7 +106,7 @@ struct Command {
             }
             var bank = try SoundFont(url: URL(fileURLWithPath: args[1]))
             for (url, addresses) in imports {
-                bank = try bank.importing(addresses, from: SoundFont(url: url))
+                bank = try bank.importing(presets: addresses, from: SoundFont(url: url))
             }
             if repeatOption == nil {
                 print("\(bank.name) · \(bank.bitDepth)-bit · \(bank.presets.count) presets")

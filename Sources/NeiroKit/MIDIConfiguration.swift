@@ -65,21 +65,25 @@ public struct SoundFontAddress: Hashable, Codable, Sendable {
         guard fields.count <= maximum else {
             throw NeiroError.invalidMapping("Expected up to 65,536 SoundFont addresses.")
         }
+        var seen = Set<Self>(), result: [Self] = []
+        for (i, field) in fields.enumerated() {
+            let address = try parse(field, at: i)
+            if seen.insert(address).inserted { result.append(address) }
+        }
+        return result
+    }
+
+    static func parse(_ field: Substring, at i: Int) throws -> Self {
         func number(_ string: Substring) -> UInt16? {
             let value = string.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty && value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
             return UInt16(value)
         }
-        var seen = Set<Self>(), result: [Self] = []
-        for (i, field) in fields.enumerated() {
-            let pair = field.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-            guard pair.count == 2, let bank = number(pair[0]), let pc = number(pair[1]) else {
-                throw NeiroError.invalidMapping("Expected BANK:PROGRAM at entry \(i + 1).")
-            }
-            let address = Self(bank: bank, program: pc)
-            if seen.insert(address).inserted { result.append(address) }
+        let pair = field.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard pair.count == 2, let bank = number(pair[0]), let pc = number(pair[1]) else {
+            throw NeiroError.invalidMapping("Expected BANK:PROGRAM at entry \(i + 1).")
         }
-        return result
+        return Self(bank: bank, program: pc)
     }
 }
 

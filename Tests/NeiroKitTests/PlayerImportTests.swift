@@ -144,4 +144,68 @@ import Testing
         #expect(saved.bank?.presets == full.presets && saved.activeImports == library.imports)
     }
 }
+
+@Test @MainActor func playerImportDestinationsSurviveReloadAndKeepLegacyRecordsReadable() async throws {
+    try await withPlayerBanks { library, defaults, urls in
+        let files = try urls.map { try Data(contentsOf: $0) }
+        let base = try #require(library.bank)
+        let key = "soundFontImports." + library.references[0].id.uuidString
+        let piano = SoundFontAddress(bank: 0, program: 0)
+        let first = SoundFontAddress(bank: 8, program: 107)
+        let second = SoundFontAddress(bank: 96, program: 107)
+        let direct = SoundFontAddress(bank: 8, program: 3)
+        let id = library.references[2].id
+        let other = library.references[1].id
+        let assignments: Library.Assignments = [first: .init(id: id, address: piano),
+                                                second: .init(id: id, address: piano),
+                                                direct: .init(id: other, address: direct)]
+        try await library.applyAssignments(assignments, to: base)
+        let full = try #require(library.bank)
+        #expect(full.presets.count == 6 && full.decodedSampleBytes == 800)
+        #expect(full.presets.first == base.presets.first)
+        #expect(full.presets.filter { $0.name == "Different" }.count == 2)
+        #expect(library.activeImports == [first: id, second: id, direct: other])
+        let copy = Library(defaults: defaults)
+        try await waitForBanks(copy)
+        let reopened = try #require(copy.bank)
+        #expect(copy.assignments == assignments && copy.error == nil)
+        #expect(reopened.presets == full.presets)
+        try await copy.applyAssignments([direct: .init(id: other, address: direct)], to: reopened)
+        let old = try #require(defaults.data(forKey: key))
+        #expect(try JSONDecoder().decode(Library.Imports.self, from: old) == [direct: other])
+        let legacy = Library(defaults: defaults)
+        try await waitForBanks(legacy)
+        #expect(legacy.assignments[direct]?.address == direct)
+        #expect(legacy.assignments.count == 1 && legacy.error == nil)
+        #expect(try urls.map { try Data(contentsOf: $0) } == files)
+    }
+}
+
+@Test @MainActor func playerImportDestinationsRejectMissingSourcesWithoutLosingSettings() async throws {
+    try await withPlayerBanks { library, defaults, _ in
+        let base = try #require(library.bank)
+        let key = "soundFontImports." + library.references[0].id.uuidString
+        let piano = SoundFontAddress(bank: 0, program: 0)
+        let flute = SoundFontAddress(bank: 0, program: 75)
+        let id = library.references[2].id
+        let assignments: Library.Assignments = [flute: .init(id: id, address: piano)]
+        try await library.applyAssignments(assignments, to: base)
+        let combined = try #require(library.bank)
+        let saved = try #require(defaults.data(forKey: key))
+        let rules = MIDIConfiguration(mappings: [MIDIMapping(map: .xg, program: 75, target: flute)])
+        try library.apply(rules, to: combined)
+        for plan: Library.Assignments in [[flute: .init(id: id, address: flute)], [:]] {
+            do {
+                try await library.applyAssignments(plan, to: combined)
+                Issue.record("Accepted an unavailable donor sound or an invalidated mapping")
+            } catch {
+                #expect(library.bank === combined && library.assignments == assignments)
+                #expect(library.configuration == rules && defaults.data(forKey: key) == saved)
+            }
+        }
+        let copy = Library(defaults: defaults)
+        try await waitForBanks(copy)
+        #expect(copy.configuration == rules && copy.assignments == assignments && copy.error == nil)
+    }
+}
 #endif

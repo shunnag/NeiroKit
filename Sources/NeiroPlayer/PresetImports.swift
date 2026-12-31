@@ -4,8 +4,10 @@ import SwiftUI
 
 struct PresetImports: View {
     private struct Row: Identifiable {
-        let id: SoundFontAddress
+        let id: SoundFontImport
         let name: String
+        var source: SoundFontAddress { id.source }
+        var destination: SoundFontAddress { id.destination }
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -13,7 +15,7 @@ struct PresetImports: View {
     let bank: SoundFont
     private let originals: Set<SoundFontAddress>
     private let sources: [SoundFontReference]
-    @State private var draft: Library.Imports
+    @State private var draft: Library.Assignments
     @State private var sourceID: UUID?
     @State private var rows: [Row] = []
     @State private var query = ""
@@ -31,21 +33,39 @@ struct PresetImports: View {
         let options = library.references.filter { $0.id != library.selected }
         sources = options
         let active = Set(library.imports.values)
-        _draft = State(initialValue: library.imports)
+        _draft = State(initialValue: library.assignments)
         _sourceID = State(initialValue: options.first { active.contains($0.id) }?.id ?? options.first?.id)
     }
 
     private var lost: Set<UUID> {
-        Set(draft.values).subtracting(sources.map(\.id))
+        Set(draft.values.map(\.id)).subtracting(sources.map(\.id))
+    }
+
+    private func selected(_ row: Row) -> Bool {
+        guard let owner = draft[row.destination] else { return false }
+        return owner.id == sourceID && row.source == owner.address
     }
 
     private var matches: [Row] {
-        rows.filter { row in
-            if onlyChecked && draft[row.id] != sourceID { return false }
-            return query.isEmpty || row.name.localizedCaseInsensitiveContains(query) ||
-                String(row.id.bank) == query || String(row.id.program) == query ||
-                "\(row.id.bank):\(row.id.program)" == query
+        var aliases = [SoundFontAddress: [SoundFontAddress]]()
+        for (target, owner) in draft where owner.id == sourceID && owner.address != target {
+            aliases[owner.address, default: []].append(target)
         }
+        var visible: [Row] = []
+        for row in rows {
+            let destinations = aliases[row.source, default: []].sorted { ($0.bank, $0.program) < ($1.bank, $1.program) }
+            for destination in [row.source] + destinations {
+                let item = Row(id: .init(source: row.source, destination: destination), name: row.name)
+                if onlyChecked && !selected(item) { continue }
+                if query.isEmpty || item.name.localizedCaseInsensitiveContains(query) ||
+                    [item.source, destination].contains(where: {
+                        String($0.bank) == query || String($0.program) == query || "\($0.bank):\($0.program)" == query
+                    }) {
+                    visible.append(item)
+                }
+            }
+        }
+        return visible
     }
 
     private func load() async {
@@ -65,38 +85,46 @@ struct PresetImports: View {
             var seen = Set<SoundFontAddress>()
             rows = list.compactMap { preset in
                 let pair = SoundFontAddress(bank: preset.bank, program: preset.program)
-                return seen.insert(pair).inserted ? Row(id: pair, name: preset.name) : nil
+                return seen.insert(pair).inserted ? Row(id: .init(source: pair, destination: pair), name: preset.name) : nil
             }
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 
-    private func check(_ pair: SoundFontAddress) -> Binding<Bool> {
-        Binding(get: { draft[pair] == sourceID }, set: { include in
-            if include { draft[pair] = sourceID }
-            else if draft[pair] == sourceID { draft.removeValue(forKey: pair) }
+    private func check(_ row: Row) -> Binding<Bool> {
+        Binding(get: { selected(row) }, set: { include in
+            if include, let sourceID {
+                draft[row.destination] = .init(id: sourceID, address: row.source)
+            } else if selected(row) {
+                draft.removeValue(forKey: row.destination)
+            }
         })
+    }
+
+    @ViewBuilder private func target(_ row: Row) -> some View {
+        let label = "\(row.destination.bank):\(row.destination.program)"
+        if let owner = draft[row.destination], !selected(row) {
+            let name = sources.first { $0.id == owner.id }?.filename ?? "追加元なし"
+            Text("\(name) \(owner.address.bank):\(owner.address.program)")
+                .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+        } else if originals.contains(row.destination) {
+            Text("\(label) を置き換え").foregroundStyle(.orange)
+        } else {
+            Text("\(label) に追加").foregroundStyle(.secondary)
+        }
     }
 
     private var list: some View {
         Table(matches) {
             TableColumn("使用") { row in
-                Toggle("使用 \(row.name)", isOn: check(row.id)).labelsHidden().toggleStyle(.checkbox)
+                Toggle("使用 \(row.name) → \(row.destination.bank):\(row.destination.program)", isOn: check(row))
+                    .labelsHidden().toggleStyle(.checkbox)
             }.width(40)
-            TableColumn("Bank") { row in Text(String(row.id.bank)).monospacedDigit() }.width(54)
-            TableColumn("PC") { row in Text(String(row.id.program)).monospacedDigit() }.width(40)
+            TableColumn("Bank") { row in Text(String(row.source.bank)).monospacedDigit() }.width(54)
+            TableColumn("PC") { row in Text(String(row.source.program)).monospacedDigit() }.width(40)
             TableColumn("音色") { row in Text(row.name).lineLimit(1) }
-            TableColumn("適用先") { row in
-                if let id = draft[row.id], id != sourceID {
-                    Text(sources.first { $0.id == id }?.filename ?? "追加元なし")
-                        .truncationMode(.middle).foregroundStyle(.secondary)
-                } else if originals.contains(row.id) {
-                    Text("元の音色を置き換え").foregroundStyle(.orange)
-                } else {
-                    Text("追加").foregroundStyle(.secondary)
-                }
-            }.width(min: 126, ideal: 140)
+            TableColumn("適用先") { row in target(row) }.width(min: 146, ideal: 180)
         }
         .overlay {
             if loading { ProgressView() }
@@ -116,7 +144,7 @@ struct PresetImports: View {
         saveTask = Task {
             defer { saving = false }
             do {
-                try await library.applyImports(requested, to: bank)
+                try await library.applyAssignments(requested, to: bank)
                 dismiss()
             } catch {
                 if !Task.isCancelled { failure = error.localizedDescription }
@@ -140,10 +168,12 @@ struct PresetImports: View {
                 Button("番号で選択…") { showAddresses = true }
                     .disabled(loading || rows.isEmpty)
                     .popover(isPresented: $showAddresses) {
-                        AddressList(available: Set(rows.map(\.id))) { requested in
+                        AddressList(available: Set(rows.map(\.source))) { requested in
                             guard let sourceID else { return }
                             var next = draft
-                            for address in requested { next[address] = sourceID }
+                            for item in requested {
+                                next[item.destination] = .init(id: sourceID, address: item.source)
+                            }
                             draft = next
                             onlyChecked = true
                             query = ""
@@ -154,18 +184,20 @@ struct PresetImports: View {
             }
             if !lost.isEmpty {
                 HStack {
-                    Text("一覧から外れた音源の音色が \(draft.values.filter(lost.contains).count) 件あります。")
+                    Text("一覧から外れた音源の音色が \(draft.values.filter { lost.contains($0.id) }.count) 件あります。")
                     Spacer()
                     Button("現在の追加元に変更") {
                         if let sourceID {
                             let missing = lost
-                            draft = draft.mapValues { missing.contains($0) ? sourceID : $0 }
+                            draft = draft.mapValues { source in
+                                missing.contains(source.id) ? .init(id: sourceID, address: source.address) : source
+                            }
                         }
                     }
                     .disabled(sourceID == nil || loading || rows.isEmpty)
                     Button("該当分を解除") {
                         let missing = lost
-                        draft = draft.filter { !missing.contains($0.value) }
+                        draft = draft.filter { !missing.contains($0.value.id) }
                     }
                 }
                 .font(.callout)
@@ -176,9 +208,9 @@ struct PresetImports: View {
                     .monospacedDigit()
                 Spacer()
                 Button("選択中の追加元を解除") {
-                    draft = draft.filter { $0.value != sourceID }
+                    draft = draft.filter { $0.value.id != sourceID }
                 }
-                .disabled(sourceID == nil || !draft.values.contains { $0 == sourceID })
+                .disabled(sourceID == nil || !draft.values.contains { $0.id == sourceID })
                 Button("すべて解除") { draft.removeAll() }.disabled(draft.isEmpty)
             }
             Text("SF2 は変更しません。組み合わせは音源ごとに保存します。適用すると再生が止まります。")
@@ -189,8 +221,8 @@ struct PresetImports: View {
                 if saving { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(library.importsPending && draft == library.imports ? "再試行" : "適用") { save() }.keyboardShortcut(.defaultAction)
-                    .disabled(!lost.isEmpty || (draft == library.imports && !library.importsPending))
+                Button(library.importsPending && draft == library.assignments ? "再試行" : "適用") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(!lost.isEmpty || (draft == library.assignments && !library.importsPending))
             }
         }
         .padding(20)
@@ -205,16 +237,19 @@ struct PresetImports: View {
 private struct AddressList: View {
     @Environment(\.dismiss) private var dismiss
     let available: Set<SoundFontAddress>
-    let choose: ([SoundFontAddress]) -> Void
+    let choose: ([SoundFontImport]) -> Void
     @State private var text = ""
     @State private var warning: String?
 
     private func select() {
-        guard let list = try? SoundFontAddress.parseList(text) else {
-            warning = "「0:0,0:4」のように Bank と PC の組をカンマで区切ってください。"
+        let list: [SoundFontImport]
+        do {
+            list = try SoundFontImport.parseList(text)
+        } catch {
+            warning = "追加元と適用先を確認してください。同じ適用先には 1 音色だけ指定できます。"
             return
         }
-        let missing = list.filter { !available.contains($0) }
+        let missing = list.map(\.source).filter { !available.contains($0) }
         if !missing.isEmpty {
             let names = missing.prefix(5).map { "\($0.bank):\($0.program)" }.joined(separator: ", ")
             warning = "この音源にない音色が \(missing.count) 件あります（\(names)）。選択は変更していません。"
@@ -227,9 +262,9 @@ private struct AddressList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("番号でまとめて選択").font(.headline)
-            Text("0 から数えた Bank:PC をカンマで区切ります。指定した番号は現在の追加元に切り替わります。")
+            Text("0 から数えた Bank:PC をカンマで区切ります。別の番号で使うときは「追加元=適用先」と書きます。0:0=8:107 と入力すると、0:0 を残して 8:107 に追加できます。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("例　0:0, 0:4, 128:0", text: $text, axis: .vertical)
+            TextField("例　0:0=8:107, 0:4, 128:0", text: $text, axis: .vertical)
                 .lineLimit(2...5).monospacedDigit()
                 .onChange(of: text) { warning = nil }
             if let warning {

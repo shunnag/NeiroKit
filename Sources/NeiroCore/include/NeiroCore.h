@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 61
+#define NEIRO_VERSION_MINOR 62
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -31,6 +31,10 @@ typedef struct NeiroLive NeiroLive;
 typedef struct {
     uint16_t bank, program;
 } NeiroPresetAddress;
+
+typedef struct {
+    NeiroPresetAddress source, destination;
+} NeiroPresetImport;
 
 /* Stable diagnostic codes for localization. Extended calls replace the optional
  * report on both success and failure. The message is for diagnostics only. */
@@ -158,6 +162,13 @@ NeiroBank *neiro_bank_prepare(const NeiroBank *source, const NeiroPresetAddress 
 NeiroBank *neiro_bank_import_presets(const NeiroBank *base, const NeiroBank *donor,
                                      const NeiroPresetAddress *presets, size_t count,
                                      size_t max_sample_bytes, NeiroErrorInfo *error);
+/* Import at explicit SF2 destinations. An input can supply several slots
+ * with shared samples. A destination must name only one source in a call.
+ * The same ownership and total PCM limit as neiro_bank_import_presets apply.
+ * count is 1..65536. Source and destination use zero-based SF2 numbers. */
+NeiroBank *neiro_bank_import_mapped_presets(const NeiroBank *base, const NeiroBank *donor,
+                                            const NeiroPresetImport *presets, size_t count,
+                                            size_t max_sample_bytes, NeiroErrorInfo *error);
 /* All retained Float32 PCM, including imports into an unprepared bank. */
 size_t neiro_bank_decoded_bytes(const NeiroBank *bank);
 /* Size of a fully prepared PCM pool. Zero if any SF2 file pool is retained. */

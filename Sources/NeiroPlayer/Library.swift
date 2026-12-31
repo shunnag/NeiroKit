@@ -10,9 +10,20 @@ import UniformTypeIdentifiers
     @Published private(set) var bank: SoundFont?
     @Published private(set) var configuration = MIDIConfiguration()
     typealias Imports = [SoundFontAddress: UUID]
-    @Published private(set) var imports: Imports = [:]
+    struct ImportSource: Codable, Equatable, Sendable {
+        let id: UUID
+        let address: SoundFontAddress
+    }
+
+    // A preset has only one owner at a destination, while an instrument
+    // from a single donor can occupy several slots in the combined bank.
+    typealias Assignments = [SoundFontAddress: ImportSource]
+    @Published private(set) var assignments: Assignments = [:] {
+        didSet { imports = assignments.mapValues(\.id) }
+    }
+    private(set) var imports: Imports = [:]
     private(set) var original: SoundFont?
-    var importsPending: Bool { !imports.isEmpty && bank === original }
+    var importsPending: Bool { !assignments.isEmpty && bank === original }
     var activeImports: Imports { importsPending ? [:] : imports }
     @Published private(set) var song: MIDIFile?
     @Published private(set) var songName = ""
@@ -86,9 +97,9 @@ import UniformTypeIdentifiers
 
     // Read the selected files themselves. Never recursively import another
     // library entry's own additions, even when two entries refer to each other.
-    private func combine(_ original: SoundFont, _ requested: Imports) async throws -> SoundFont {
+    private func combine(_ original: SoundFont, _ requested: Assignments) async throws -> SoundFont {
         guard !requested.isEmpty else { return original }
-        let ids = Set(requested.values)
+        let ids = Set(requested.values.map(\.id))
         let sources = references.filter { $0.id != selected && ids.contains($0.id) }
         guard sources.count == ids.count else {
             throw NeiroError.output("追加元の音源が見つかりません。「音色の組み合わせ」で選び直してください。")
@@ -98,11 +109,14 @@ import UniformTypeIdentifiers
             var updated: [SoundFontReference] = []
             for var entry in sources {
                 try Task.checkCancellation()
-                let needed = requested.compactMap { $0.value == entry.id ? $0.key : nil }
+                let needed = requested.compactMap { destination, source -> SoundFontImport? in
+                    guard source.id == entry.id else { return nil }
+                    return SoundFontImport(source: source.address, destination: destination)
+                }
                 do {
                     let other = try entry.open()
                     try Task.checkCancellation()
-                    result = try result.importing(needed, from: other)
+                    result = try result.importing(presets: needed, from: other)
                     updated.append(entry)
                 } catch {
                     throw NeiroError.output("\(entry.filename) から音色を追加できません。\n\(error.localizedDescription)")
@@ -118,7 +132,21 @@ import UniformTypeIdentifiers
         return result
     }
 
+    private static func direct(_ ids: Imports) -> Assignments {
+        Dictionary(uniqueKeysWithValues: ids.map { ($0.key, ImportSource(id: $0.value, address: $0.key)) })
+    }
+
+    private func loadAssignments(_ data: Data) throws -> Assignments {
+        let decoder = JSONDecoder()
+        if let ids = try? decoder.decode(Imports.self, from: data) { return Self.direct(ids) }
+        return try decoder.decode(Assignments.self, from: data)
+    }
+
     func applyImports(_ requested: Imports, to expected: SoundFont) async throws {
+        try await applyAssignments(Self.direct(requested), to: expected)
+    }
+
+    func applyAssignments(_ requested: Assignments, to expected: SoundFont) async throws {
         guard let selected, let original, bank === expected, !loading else {
             throw NeiroError.output("変更する音源を選択し直してください。")
         }
@@ -140,11 +168,14 @@ import UniformTypeIdentifiers
             throw NeiroError.invalidMapping(
                 "MIDI 音色設定の割り当てを変更してから、もう一度お試しください。\n" + error.localizedDescription)
         }
-        let data = try JSONEncoder().encode(requested)
+        // Continue writing the original record for same-address imports.
+        let encoder = JSONEncoder()
+        let data = try requested.allSatisfy({ $0.key == $0.value.address })
+            ? encoder.encode(requested.mapValues(\.id)) : encoder.encode(requested)
         stop()
         if requested.isEmpty { defaults.removeObject(forKey: importsKey(selected)) }
         else { defaults.set(data, forKey: importsKey(selected)) }
-        imports = requested
+        assignments = requested
         configuration = settings
         bank = result
     }
@@ -180,7 +211,7 @@ import UniformTypeIdentifiers
         stop()
         bank = nil
         original = nil
-        imports = [:]
+        assignments = [:]
         configuration = MIDIConfiguration()
         selected = id
         defaults.set(id?.uuidString, forKey: selectionKey)
@@ -200,8 +231,8 @@ import UniformTypeIdentifiers
                 original = file
                 var resolved = file
                 if let data = defaults.data(forKey: importsKey(ref.id)) {
-                    let requested = try JSONDecoder().decode(Imports.self, from: data)
-                    imports = requested
+                    let requested = try loadAssignments(data)
+                    assignments = requested
                     let combined = try await combine(file, requested)
                     guard !Task.isCancelled else { return }
                     resolved = combined

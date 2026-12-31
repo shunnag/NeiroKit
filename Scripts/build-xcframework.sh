@@ -126,6 +126,8 @@ precondition(restored == options)
 }
 func render(_ reference: inout SoundFontReference, _ buffer: AVAudioPCMBuffer) throws {
     let font = try reference.open(storage: .copy)
+    let patches = try SoundFontImport.parseList("0:0=8:107,0:0=96:107")
+    _ = try font.importing(presets: patches, from: font)
     _ = try font.requiredPresets(for: song, configuration: options)
     let ready = try font.preparing(for: song, configuration: options)
     let renderer = try MIDIRenderer(file: song, soundFont: ready, configuration: options)
@@ -162,6 +164,8 @@ int main(void) {
     if (neiro_bank_required_sample_bytes(NULL, NULL, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_prepare(NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_bank_import_presets(NULL, NULL, NULL, 0, 0, &info) || info.code == NEIRO_OK) return 1;
+    NeiroPresetImport patch = {{0, 0}, {8, 107}};
+    if (neiro_bank_import_mapped_presets(NULL, NULL, &patch, 1, 400, &info) || info.code != NEIRO_ERROR_ARGUMENT) return 1;
     if (neiro_bank_decoded_bytes(NULL)) return 1;
     if (neiro_live_create(NULL, NULL, &info) || info.code == NEIRO_OK) return 1;
     if (neiro_live_send(NULL, 0, 0x90, 69, 100, 0)) return 1;
