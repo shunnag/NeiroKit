@@ -19,6 +19,72 @@ import Testing
     #expect(abs(frequency(b) - 440) < 1)
 }
 
+// Two actual samples followed by the terminal record. Use synthetic data
+// so these compatibility checks do not depend on any external SoundFont.
+private func untypedBank(depth: Int = 16) throws -> (data: Data, header: Int) {
+    let zones = [
+        Fixture.Zone(generators: [(43, 0x3f00)] + Fixture.base + [(53, 0)]),
+        Fixture.Zone(generators: [(43, 0x7f40)] + Fixture.base + [(53, 1)]),
+    ]
+    var data = Fixture.sf2(depth: depth, zones: zones)
+    if depth == 16 {
+        let version = try #require(data.range(of: Data("ifil".utf8)))
+        data[version.upperBound + 6] = 1
+    }
+    let header = try #require(data.range(of: Data("shdr".utf8))).upperBound + 4
+    for i in 0...1 { data[header + 46 * i + 44] = 0 }
+    return (data, header)
+}
+
+@Test func untypedSamplesMatchMonoWhenUnambiguous() throws {
+    for depth in [16, 24] {
+        let (data, header) = try untypedBank(depth: depth)
+        var mono = data
+        for i in 0...1 { mono[header + 46 * i + 44] = 1 }
+        let source = try Fixture.bank(data)
+        let address = SoundFontAddress(bank: 0, program: 0)
+        let prepared = try source.preparing([address])
+        let reference = try Fixture.synth(mono)
+        #expect(source.presets == reference.soundFont.presets)
+        #expect(source.bitDepth == depth)
+        #expect(prepared.preparedSampleBytes == 2 * 100 * MemoryLayout<Float>.size)
+        let live = try LiveInstrument(prepared: prepared, sampleRate: 44_000, polyphony: 16)
+        let messages: [UInt8] = [0x90, 60, 64, 0x90, 69, 120]
+        reference.setGain(0.5)
+        reference.send(messages)
+        let expected = reference.render(frames: 1024)
+        #expect(peak(expected) > 0)
+        #expect(live.sendChannelMessages(messages))
+        var actual = [Float](repeating: 0, count: expected.count)
+        actual.withUnsafeMutableBufferPointer { live.render(into: $0) }
+        #expect(actual == expected)
+    }
+}
+
+@Test func untypedSamplesStaySilentInMixedBanks() throws {
+    let (data, header) = try untypedBank()
+    let address = SoundFontAddress(bank: 0, program: 0)
+    for i in 0...1 {
+        var mixed = data
+        mixed[header + i * 46 + 44] = 1
+        let bank = try Fixture.bank(mixed)
+        #expect(bank.hasRegion(at: address, key: 60) == (i == 0))
+        #expect(bank.hasRegion(at: address, key: 69) == (i == 1))
+    }
+}
+
+@Test func untypedSamplesNeedValidUnlinkedPCM() throws {
+    let (data, header) = try untypedBank()
+    // A nonzero link, empty or out-of-pool span, invalid sample rate,
+    // unknown type, ROM or compressed flag disqualifies the entire guess.
+    for (offset, value): (Int, UInt8) in [(42, 1), (43, 1), (24, 0), (20, 101), (25, 1),
+                                          (39, 1), (44, 3), (45, 0x80), (44, 0x10)] {
+        var invalid = data
+        invalid[header + offset] = value
+        #expect(throws: NeiroError.self) { try Fixture.bank(invalid) }
+    }
+}
+
 @Test func rejectsInvalidInputs() throws {
     let data = Fixture.sf2()
     for n in [0, 1, 12, 56, data.count - 1] {

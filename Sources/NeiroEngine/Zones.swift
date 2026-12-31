@@ -128,13 +128,34 @@ private struct Zones {
     }
 }
 
+// Some writers (including OpenJDK's generated bank) leave every sample
+// type and link at zero. Only infer mono for a whole untyped PCM pool.
+// Otherwise silent placeholders in an existing bank could start playing.
+private func allowsImplicitMono(_ headers: Chunk, count: Int, points: Int) throws -> Bool {
+    var untyped = true
+    for i in 0..<count {
+        let p = 46 * i
+        let type = headers.u16(p + 44)
+        guard type & 0x10 == 0 else {
+            throw Failure(NEIRO_ERROR_UNSUPPORTED, "Compressed SoundFont samples are unsupported")
+        }
+        if untyped {
+            untyped = type == 0 && headers.u16(p + 42) == 0 &&
+                headers.u32(p + 20) < headers.u32(p + 24) && headers.u32(p + 24) <= points &&
+                (1...768_000).contains(headers.u32(p + 36))
+        }
+    }
+    return untyped
+}
+
 private extension Region {
     init?(preset: Zone, instrument: Zone, header: Chunk, points: Int, velocitySwitch: Bool,
-          storage: Storage) throws {
+          implicitMono: Bool, storage: Storage) throws {
         guard let keys = instrument.intersect(.keyRange, with: preset),
               let velocities = instrument.intersect(.velRange, with: preset) else { return nil }
         switch header.u16(44) {
         case 1, 2, 4, 8: break
+        case 0 where implicitMono: break
         default: return nil
         }
         lowKey = keys.lowerBound
@@ -199,9 +220,7 @@ extension Storage {
         let ih = try Zones(tables, preset: false)
         let samples = try tables.child("shdr")
         let sampleCount = try samples.records(46) - 1
-        for i in 0..<sampleCount where samples.u16(46 * i + 44) & 0x10 != 0 {
-            throw Failure(NEIRO_ERROR_UNSUPPORTED, "Compressed SoundFont samples are unsupported")
-        }
+        let implicitMono = try allowsImplicitMono(samples, count: sampleCount, points: points)
         var expanded = 0, modCount = 0
         var presets: [Preset] = []
         var regions: [Region] = []
@@ -214,7 +233,8 @@ extension Storage {
                     expanded += 1
                     try validate(expanded <= 524_288, "Too many expanded instrument zones")
                     if let r = try Region(preset: preset, instrument: zone, header: samples.slice(46 * sample, 46),
-                                          points: points, velocitySwitch: velocitySwitch, storage: self) {
+                                          points: points, velocitySwitch: velocitySwitch,
+                                          implicitMono: implicitMono, storage: self) {
                         modCount += r.modulators.count + r.defaultMask.nonzeroBitCount
                         try validate(modCount <= 8_000_000, "Too many expanded modulators")
                         regions.append(r)
