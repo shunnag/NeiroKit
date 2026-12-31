@@ -158,3 +158,121 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
         }
     }
 }
+
+@Test func flatXGEffectsCheckBankProgramAndWholeLabel() throws {
+    let aliases: [(Int, String)] = [
+        (0, "Guitar Cut 1"), (1, "Guitar-Cut 2"), (3, "String Slap"),
+        (16, "Key Click"), (32, "Rain Ambience"), (34, "Wind Gust"), (35, "Stream"),
+        (37, "125:037 Feed"), (54, "Ghost"), (55, "Maou"), (64, "Phone Call"),
+        (65, "Door Open"), (66, "Door Close"), (80, "Car Start"), (81, "Car Brake"),
+        (89, "Roller Coaster"), (90, "UNDERWATER"), (115, "Fireworks")
+    ]
+    let bank = try effectBank(aliases.map { Wire.patch(125, $0.0, $0.1) } + [
+        Wire.patch(125, 48, "Dog Piano"), Wire.patch(125, 49, "Dog"),
+        Wire.patch(64, 90, "Poly Synth"), Wire.patch(64, 33, "Thunder"),
+        Wire.patch(125, 96, "Laugh"), Wire.patch(0, 96, "LAUGH"),
+        Wire.patch(125, 72, "Firework")
+    ])
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    for (pc, _) in aliases {
+        s.send(Wire.select(64, 0, UInt8(pc)))
+        #expect(s.selection()?.target == .init(bank: 125, program: UInt16(pc)))
+        #expect(s.selection()?.resolution == .alias)
+    }
+    for pc: UInt8 in [33, 48, 49, 72, 96] {
+        s.send(Wire.select(64, 0, pc))
+        #expect(s.selection()?.resolution == .silent)
+    }
+    s.send(Wire.select(64, 1, 90))
+    #expect(s.selection()?.reason == .unknownBank)
+    s.send(Wire.select(0, 64, 90))
+    #expect(s.selection()?.target == .init(bank: 64, program: 90))
+    s.send(Wire.select(0, 125, 90))
+    #expect(s.selection()?.target != .init(bank: 125, program: 90))
+    #expect(s.selection()?.reason == .conflictingPreset)
+    s.send(Wire.select(0, 125, 48))
+    #expect(s.selection()?.target == .init(bank: 125, program: 48))
+}
+
+@Test func flatXGEffectsPreserveNativeAndUserPrecedence() throws {
+    let bank = try effectBank([
+        Wire.patch(125, 32, "Rain"), Wire.patch(1, 122, "Rain"),
+        Wire.patch(125, 33, "Thunder"), Wire.patch(64, 33, "Sfx_Storm"),
+        Wire.patch(125, 37, "Feed"), Wire.patch(8192, 37, "Custom"),
+        Wire.patch(125, 54, "Ghost"), Wire.patch(125, 55, "Cow"),
+        Wire.patch(125, 90, "Submarin"), Wire.patch(125, 115, "Firework")
+    ])
+    for profile in [MIDIProfile.xg, .xgLite, .xgLiteExtended] {
+        let s = try Synthesizer(soundFont: bank, configuration: .init(profile: profile))
+        for (pc, expected): (UInt8, UInt16) in [(32, 125), (33, 64), (37, 8192), (90, 125), (115, 125)] {
+            s.send(Wire.select(64, 0, pc))
+            #expect(s.selection()?.target == .init(bank: expected, program: UInt16(pc)))
+        }
+        s.send(Wire.select(64, 0, 54))
+        #expect(s.selection()?.target?.bank == (profile == .xg ? 125 : nil))
+        s.send(Wire.select(64, 0, 55))
+        #expect(s.selection()?.resolution == .silent)
+        try s.configure(.init(profile: profile, mappings: [
+            .init(map: profile, kind: .sfx, program: 32, target: nil),
+            .init(map: profile, kind: .sfx, program: 33, target: .init(bank: 0, program: 1))
+        ]))
+        s.send(Wire.select(64, 0, 32))
+        #expect(s.selection()?.resolution == .rule)
+        #expect(s.selection()?.target == nil)
+        s.send(Wire.select(64, 0, 33))
+        #expect(s.selection()?.target == .init(bank: 0, program: 1))
+    }
+}
+
+@Test func flatXGEffectsKeepReversedPairInPreparedLiveAndSavedState() throws {
+    let stream = SoundFontAddress(bank: 125, program: 34)
+    let wind = SoundFontAddress(bank: 125, program: 35)
+    let donor = try effectBank([
+        Wire.patch(125, 34, "Stream"), Wire.patch(125, 35, "Wind Gust", high: true)
+    ])
+    let base = try effectBank([])
+    let first = try base.importing([stream], from: donor)
+    let incomplete = try Synthesizer(soundFont: first)
+    incomplete.send(Wire.xgOn + Wire.select(64, 0, 35))
+    #expect(incomplete.selection()?.resolution == .silent)
+    let bank = try first.importing([wind], from: donor)
+    for (pc, target): (UInt8, SoundFontAddress) in [(34, wind), (35, stream)] {
+        let messages: [[UInt8]] = [[0xb0, 0, 64], [0xb0, 32, 0], [0xc0, pc], [0x90, 60, 110]]
+        let events = ([Wire.xgOn] + messages).map { MIDIFile.Event(time: 0, bytes: $0) }
+        let file = try MIDIFile(events: events, duration: 0.1)
+        #expect(try bank.requiredPresets(for: file).contains(target))
+        let ready = try bank.preparing([target])
+        let live = try LiveInstrument(prepared: ready, sampleRate: 48_000)
+        #expect(live.sendSystemExclusive(Wire.xgOn))
+        let serial = try Synthesizer(soundFont: bank)
+        serial.send(Wire.xgOn)
+        for message in messages.dropLast() {
+            serial.send(message)
+            #expect(live.sendChannelMessages(message))
+        }
+        #expect(serial.selection()?.target == target)
+        let restored = try Synthesizer(soundFont: bank)
+        try restored.restore(serial.snapshot())
+        #expect(restored.selection() == serial.selection())
+        // A snapshot restores the MIDI controls. Issue a new Note On.
+        let note = try #require(messages.last)
+        serial.send(note)
+        restored.send(note)
+        #expect(live.sendChannelMessages(note))
+        var samples = [Float](repeating: 0, count: 1024)
+        samples.withUnsafeMutableBufferPointer { live.render(into: $0) }
+        #expect(samples.contains { $0 != 0 })
+        #expect(samples == serial.render(frames: 512))
+        #expect(samples == restored.render(frames: 512))
+        #expect(live.overruns == 0)
+    }
+}
+
+@Test func flatXGEffectsCannotBecomeDefaultMelodicVoices() throws {
+    let bank = try Fixture.bank(Fixture.sf2(patches: [Wire.patch(125, 37, "Feed")]))
+    let s = try Synthesizer(soundFont: bank, configuration: .init(profile: .xg))
+    s.send(Wire.select(0, 0, 5))
+    #expect(s.selection()?.target == nil)
+    s.send(Wire.select(64, 0, 37))
+    #expect(s.selection()?.target == .init(bank: 125, program: 37))
+}

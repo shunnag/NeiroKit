@@ -103,6 +103,7 @@ struct ToneLayout {
     let hasDanceKit, usesTuningData, gm2DrumsMirrorMelody: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
     let gm2Aliases: GM2Aliases
+    let flatXG: FlatXGEffects
 
     // Some GM compatibility banks alias the entire melodic bank at
     // 120 << 7. Check all 128 labels and sample zones once, before a
@@ -139,8 +140,9 @@ struct ToneLayout {
             (label(64, 0)?.effect == true || label(128, 100)?.xg == true)
         honky2 = label(8, 3)?.honky2 == true
         effectAtBass = label(64, 33)?.effect == true
+        flatXG = FlatXGEffects(presets)
         var mask: UInt128 = 0
-        for p in presets where p.bank < 128 && (p.bank == 0 || !p.label.effect) {
+        for p in presets where p.bank < 128 && (p.bank == 0 || !flatXG.isEffect(p)) {
             mask |= 1 << p.bank
         }
         melodicBanks = mask
@@ -208,7 +210,7 @@ struct ToneMap {
         ethnicSnap = Self.ethnicSnap(bank)
         for i in bank.presets.indices {
             let preset = bank.presets[i]
-            if preset.bank >= 128 || (preset.bank != 0 && preset.label.effect) { continue }
+            if preset.bank >= 128 || (preset.bank != 0 && bank.layout.flatXG.isEffect(preset)) { continue }
             firstMelodic = bank.presets.baseAddress! + i
             break
         }
@@ -345,7 +347,8 @@ struct ToneMap {
             if let rule = lookup(r, b) { return Choice(rule.preset, Resolution.rule, b, reason) }
         }
         var p = bank.find(b, pc)
-        if (b == 126 || b == 64 || b == 125) && p?.pointee.label.effect == true {
+        if (b == 126 || b == 64 || b == 125), let candidate = p,
+           bank.layout.flatXG.isEffect(candidate.pointee) {
             p = nil
             reason = Reason.conflict
         }
@@ -482,7 +485,9 @@ struct ToneMap {
             if b != 0 { return .silent(Reason.bank) }
             if mixed && !lite && !Programs.effect(pc) { return .silent(Reason.program) }
             if let p = bank.find(64, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
-            if let p = bank.find(125, pc), p.pointee.label.effect { return Choice(p, Resolution.alias) }
+            if let target = bank.layout.flatXG.program(pc), let p = bank.find(125, target) {
+                return Choice(p, Resolution.alias)
+            }
             // SC-55 sets have only one scratch. Use the same variant for
             // Scratch Split only if the original bank lacked Scratch 2.
             let mask = bank.layout.gsEffects
@@ -509,7 +514,7 @@ struct ToneMap {
         }
         if listed && variations & (1 << pc) == 0 {
             if reason == 0 { reason = Reason.program }
-        } else if b != 0, let p, p.pointee.label.effect ||
+        } else if b != 0, let p, bank.layout.flatXG.isEffect(p.pointee) ||
                     (mixed && p.pointee.label.numbered && gsTone(Profile.pro, b, pc)) {
             if reason == 0 { reason = Reason.conflict }
         } else if let p {
