@@ -6,14 +6,16 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
-**New in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
+**New in 0.53.0.** [GM2 percussion](#gm2-percussion) respects silent keys, kit-specific choke groups and the natural tails of unlooped hits. If the SFX kit is missing, NeiroKit also looks for individual effects.
+
+**Added in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
 
 **Added in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
 
-**Added in 0.50.0.** [Compare two builds with your own MIDI file](#compare-two-builds-with-a-song). NeiroKit scales unfiltered voices as it reads them and copies continuous ranges at sample loop boundaries. On Apple silicon it can also compute early reflections for four XG reverb frames at a time.
-
 <details>
-<summary>Changes in 0.9.0 through 0.49.0</summary>
+<summary>Changes in 0.9.0 through 0.50.0</summary>
+
+**Added in 0.50.0.** [Compare two builds with your own MIDI file](#compare-two-builds-with-a-song). NeiroKit scales unfiltered voices as it reads them and copies continuous ranges at sample loop boundaries. On Apple silicon it can also compute early reflections for four XG reverb frames at a time.
 
 **Added in 0.49.0.** When parts had different levels in the preceding block, Apple Silicon can now save filtered samples before applying gain on the first pass. Use [the offline test](#measure-chord-latency-on-a-mac) to check the CPU cost of a chord at a chosen rate and block size.
 
@@ -175,7 +177,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.52.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.53.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -630,7 +632,17 @@ For example, run `neiro resolve /path/to/bank.sf2 121 1 0 --profile gm2`. NeiroK
 
 If no matching variation exists, NeiroKit falls back to the same program's variation-zero rule, then bank 15488 or 0. If none exists, it stays silent. To use a specific preset such as 1:0 for 121/1/0, add an explicit `MIDIMapping(map: .gm2, variation: 1, program: 0, target: .init(bank: 1, program: 0))`.
 
-For kits, NeiroKit tries banks 15360 and 128 at the requested program, then the standard kit. It skips bank 15360 if all 128 entries duplicate the melodic bank's names, samples and regions. Use `selection()` to see the requested and selected addresses. These [tests](../Tests/NeiroKitTests/GM2Tests.swift) cover tone selection. Full GM2 controllers, effects and drum layouts remain outside that scope.
+For kits, NeiroKit tries banks 15360 and 128 at the requested program, then the standard kit. It skips bank 15360 if all 128 entries duplicate the melodic bank's names, samples and regions. Use `selection()` to see the requested and selected addresses. These [tests](../Tests/NeiroKitTests/GM2Tests.swift) cover tone selection. Full GM2 controller and effect support remains unverified.
+
+### GM2 percussion
+
+Use CC0 = 120, CC32 = 0 and a zero-based Program Change. For the [nine GM2 kits](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=36), NeiroKit observes the silent slots in the published range of keys 27–88. Kits 0, 8, 16, 24, 25, 32 and 40 use 27–87, Orchestra (48) uses 27–88 and SFX (56) uses 39–84.
+
+[Choke groups and Note Off](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=8) follow the input key. For example, 42 closes 46 on Standard, while both timpani can ring on Orchestra. Unlooped hits decay naturally except Orchestra key 88 and SFX keys 47–84. Looped layers still accept Note Off to prevent stuck voices. SF2 exclusive classes also apply.
+
+With a standard kit but no dedicated SFX kit, NeiroKit substitutes the corresponding percussion and individual effects. Missing effects remain silent. Orchestra can use the GM timpani and applause. For [recognized XG kits](../Sources/NeiroEngine/GM2Percussion.swift) in bank 128, NeiroKit also adapts the low keys, castanets and surdos. Both the label and discrete range are checked during loading. These are approximations. Direct SF2 selections and explicit mappings keep their own keys.
+
+Use `selection(channel: 9)` for the kit and `noteTarget(key: 79, velocity: 100, channel: 9)` for the actual destination of the rain effect in the SFX kit on channel 10. [Percussion tests](../Tests/NeiroKitTests/GM2PercussionTests.swift) use only synthetic inputs.
 
 ### GS and XG sound selection
 

@@ -66,7 +66,32 @@ let configuration = MIDIConfiguration(mappings: [
 ])
 ```
 
-音色番号は [AMEI の GM2 仕様書の付録 A](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=29) と [Roland の GM2 マップ](https://www.rolandcloud.com/getmedia/90b7ffb0-5a2d-4f2c-a7ba-8ec5d620f1c2/SC-VA-Manual-J.pdf#page=93)を参照しました。対応範囲は [GM2](https://midi.org/general-midi-level-2-2) の初期化と音色選択です。コントローラー、エフェクト、ドラムキー配置を含む規格全体への準拠は検証していません。[音色選択のテスト](../Tests/NeiroKitTests/GM2Tests.swift) は合成した波形だけで実行できます。
+音色番号は [AMEI の GM2 仕様書の付録 A](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=29) と [Roland の GM2 マップ](https://www.rolandcloud.com/getmedia/90b7ffb0-5a2d-4f2c-a7ba-8ec5d620f1c2/SC-VA-Manual-J.pdf#page=93)を参照しました。[GM2](https://midi.org/general-midi-level-2-2) の初期化、音色選択とドラムの一部に対応しています。コントローラーやエフェクトを含めた規格全体への準拠は検証していません。[音色選択のテスト](../Tests/NeiroKitTests/GM2Tests.swift) は合成した波形だけで実行できます。
+
+### GM2 のドラム
+
+GM2 モードで CC0 = 120、CC32 = 0 を送り、PC でキットを選びます。以下の PC は 0 始まりです。[GM2 仕様書の付録 B](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=36)の 9 キットが対象です。
+
+| PC | キット | 27〜88 のうち発音する鍵 | Note Off で止める鍵 |
+| --- | --- | --- | --- |
+| 0、8、16、24、25、32、40 | 標準、ルームなど | 27〜87 | なし |
+| 48 | オーケストラ | 27〜88 | 88 |
+| 56 | SFX | 39〜84 | 47〜84 |
+
+- [仕様書 2.8.1](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=8)に合わせ、例えば標準キットのオープンハイハット（46）はクローズ（42）で短く減衰します。オーケストラでは 42 と 46 はティンパニなので同時に鳴ります。そのほかの組は[実装とテスト](../Tests/NeiroKitTests/GM2PercussionTests.swift)を参照してください。
+- Note Off の対象外の打音は自然に減衰させます。ループする SF2 のレイヤーは鳴り続けるのを防ぐため Note Off を受け付けます。SF2 自身の排他設定も有効です。
+- 専用キットがないときは標準キットを基にします。SFX では 39〜46 を対応する打音に、47〜84 を GM2、GM、XG などの個別音色に振り分けます。対応する効果音がない鍵は無音になります。オーケストラはハイハットを移し、41〜53 にティンパニ、88 に拍手を探します。
+- バンク 128 に [XG の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)を持つ特定のキットでは、カスタネットやスルドなどの位置も補います。読み込み時に[音色名と 13〜84 の全鍵の配置](../Sources/NeiroEngine/GM2Percussion.swift)を照合します。音色の代替は近似です。ユーザーが直接指定したプリセットと明示的な割り当ては元の鍵配置を保ちます。
+
+`selection()` はチャンネルが選んだキットを返します。1 鍵ごとの実際の SF2 音色とキーを調べる場合は `noteTarget` を使います。次の例はチャンネル 10 で SFX の雨を調べます。チャンネルの引数も 0 始まりです。
+
+```swift
+let synth = try Synthesizer(soundFont: bank, configuration: .init(profile: .gm2))
+synth.send([0xb9, 0, 120, 32, 0, 0xc9, 56])
+if let note = synth.noteTarget(key: 79, velocity: 100, channel: 9) {
+    print(note.preset, note.key)
+}
+```
 
 ### ペダルとモノ／ポリの切り替え
 

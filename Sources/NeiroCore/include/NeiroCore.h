@@ -7,7 +7,7 @@
 
 /* Compile-time header version. Link a matching or newer compatible binary. */
 #define NEIRO_VERSION_MAJOR 0
-#define NEIRO_VERSION_MINOR 52
+#define NEIRO_VERSION_MINOR 53
 #define NEIRO_VERSION_PATCH 0
 
 #ifdef __cplusplus
@@ -76,7 +76,8 @@ enum NeiroProfile {
     NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9,
     /* GM2 tone selection. CC0 = 121 for instruments and 120 for drum kits.
      * Check bank (CC0 << 7) | CC32 and verified SF2 aliases before
-     * falling back to the same GM program. */
+     * falling back to the same GM program. Use neiro_synth_note_target
+     * for key-dependent GM2 percussion substitutions. */
     NEIRO_GM2 = 10
 };
 enum NeiroToneKind {
