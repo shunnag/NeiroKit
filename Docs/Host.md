@@ -105,6 +105,46 @@ if (mixed) {
 
 NeiroPlayer は従来の同一番号の設定も読み込みます。別の番号に割り当てた設定は旧版から読み込めません。旧版に戻す場合は、番号を変えた行を解除して「適用」してください。音源の組み合わせは MIDI 設定の JSON には含まれません。
 
+### 一部の鍵だけを差し替える
+
+例として、追加元の 0:0 の鍵 48 にキック、50 にスネアがある場合を考えます。標準キット 128:0 の 36 と 38 だけにこの 2 音を使い、他の鍵は残せます。ここで指定するのは SF2 内の鍵番号です。追加元の配列を確認してから指定してください。
+
+```swift
+import NeiroKit
+
+func customizeKit(base: SoundFont, donor: SoundFont) throws -> SoundFont {
+    let slots = try SoundFontImport.parseList("0:0=128:0")
+    let keys = try SoundFontKeyMapping.parseList("48=36,50=38")
+    return try base.overlaying(presets: slots, from: donor, keys: keys)
+}
+
+func customizeBass(base: SoundFont, donor: SoundFont) throws -> SoundFont {
+    let slots = try SoundFontImport.parseList("0:0=0:38")
+    return try base.overlaying(presets: slots, from: donor)
+}
+```
+
+- `keys` を省くと、追加元の鍵域とベロシティ範囲に重なる部分だけを差し替えます。重なるレイヤーは追加元のものをすべて使います。範囲内の波形が無音でも元の音には戻りません。
+- 指定する場合は 1〜128 組で、それぞれ 0〜127 の `追加元=適用先` です。`48` は `48=48` と同じです。移動した音は元の音程と、音源側で指定された固定キーを保ちます。演奏やノートオフには適用先の鍵を使います。音源の排他クラスや各機種のドラム設定は別に働きます。
+- 同時に指定した全音色に同じ鍵の指定を適用します。どれか一つに指定した鍵の発音領域がない場合や、同じ適用先に異なる追加元がある場合はエラーになります。複数の適用先に同じ波形を使う場合は 1 回の呼び出しで共有できます。
+- 既存の音色名は残ります。空き番号に追加すると、その番号には指定範囲の音だけが入ります。それまでは別のキットに代替できた音が鳴らなくなることがあります。たとえば 128:24 が空なら、必要に応じて `base.importing(presets: SoundFontImport.parseList("128:0=128:24"), from: base)` を `try` で先に実行してください。代替の判定は組み合わせた後の音色構成に基づきます。
+- 読み込み時に範囲を確定します。オーディオコールバックでは実行しないでください。追加分は指定した鍵が使う波形だけを展開し、保持中の PCM を合わせて既定 64 MiB が上限です。ライブ用に必要な範囲を `requiredSampleBytes(for:)` で確認し、`preparing(_:maximumSampleBytes:)` で準備すると、元のファイルを使わず演奏できます。再準備中は両方の PCM がメモリにあることに注意してください。
+
+C でも寿命と上限の扱いは通常の追加と同じです。収録範囲のみを差し替える場合は、鍵の配列と件数に `NULL, 0` を渡します。
+
+```c
+NeiroPresetImport slot = {{0, 0}, {128, 0}};
+NeiroKeyMapping keys[] = {{48, 36}, {50, 38}};
+NeiroErrorInfo info = {0};
+NeiroBank *mixed = neiro_bank_overlay_presets(base, other, &slot, 1, keys, 2, 64u << 20, &info);
+if (mixed) {
+    // Prepare the desired presets before live playback.
+    neiro_bank_free(mixed);
+}
+```
+
+NeiroPlayer の「音色の組み合わせ」から「番号で選択」を開くと、既定の「音色全体」のほかに「収録範囲のみ」「鍵を指定」を使えます。適用先ごとに 1 つの追加元を保存できます。元の音源に 128:0 があり、空いているドラム番号を選んだ場合は「空きドラムに元の標準キット（128:0）を複製」を使えます。チェックすると標準キットを複製してから指定範囲を差し替えます。既存のキットはこの複製の対象外です。旧版に戻す場合は、部分的な差し替えを解除して「適用」してください。
+
 ## プライバシーマニフェスト
 
 NeiroKit はユーザーが選んだファイルやアプリ内の SF2 を開くとき、`fstat` で通常ファイルかどうかとサイズを確認します。再生用ライブラリはファイルの内容やメタデータを外部へ送信しません。[Apple の利用目的の分類](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitype)に従い、[マニフェスト](../Sources/NeiroEngine/PrivacyInfo.xcprivacy)にユーザーがアクセスを認めたファイルの `3B52.1` とアプリのコンテナ内のファイルの `C617.1` を記載しています。

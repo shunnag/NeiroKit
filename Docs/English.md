@@ -303,6 +303,24 @@ func placeKoto(_ source: SoundFont, in base: SoundFont) throws -> SoundFont {
 
 Call `importing` on a loading thread before choosing a live subset. The default Swift limit of 64 MiB covers all retained decoded PCM, including earlier imports. Check `decodedSampleBytes` for the total and use `preparing` to compact a subset. A zero `preparedSampleBytes` means the bank still needs its original SF2 pool. The corresponding C calls are `neiro_bank_import_presets`, `neiro_bank_decoded_bytes` and `neiro_bank_prepare`.
 
+### Replace a few drum keys or part of a melodic range
+
+Suppose a local donor has kick and snare on keys 48 and 50 of preset 0:0. To keep the rest of your standard kit, select **番号で選択** in NeiroPlayer, enter `0:0=128:0`, choose **鍵を指定** and enter `48=36,50=38`. Use **収録範囲のみ** to use all recorded regions in place. The default **音色全体** still replaces the entire preset. NeiroPlayer remembers one donor per destination. When the original bank has a standard kit at 128:0, a checkbox lets you copy it into empty drum slots before overlaying the selected sounds. This preserves unselected keys on those slots. Remove partial replacements before opening the same settings in older versions.
+
+```swift
+func replaceDrums(_ base: SoundFont, from donor: SoundFont) throws -> SoundFont {
+    let slots = try SoundFontImport.parseList("0:0=128:0")
+    let keys = try SoundFontKeyMapping.parseList("48=36,50=38")
+    return try base.overlaying(presets: slots, from: donor, keys: keys)
+}
+```
+
+Omit `keys` to cover the donor's complete key and velocity ranges. All donor layers play within their regions. The original preset keeps its name and supplies the remaining regions. A silent sample still counts as a region. An empty slot receives only the selected sounds, which can change fallback behavior. If a kit was missing, consider copying a complete standard kit into that slot first.
+
+A list accepts 1–128 pairs of keys in 0–127. Each source key must exist in every donor preset selected in the call. Duplicate destinations must agree. A moved key preserves the source pitch, including any fixed SF2 key. Send note releases to the destination key. Existing drum controls and exclusive classes still apply.
+
+Use `--overlay bass.sf2 0:0=0:38` or `--overlay-keys kit.sf2 0:0=128:0 48=36,50=38` in the CLI. They apply in argument order alongside `--import`. In C use `neiro_bank_overlay_presets` with an array of `NeiroKeyMapping` pairs, or `NULL, 0` for the full donor ranges. Resolve ranges on a loading thread. Only selected donor samples are decoded. The same PCM limit applies as for ordinary imports. Prepare your live subset after combining banks. The original and new PCM pools coexist during preparation.
+
 ## Live performance
 
 Use `LiveInstrument` for keyboards or other interactive MIDI input on both macOS and iOS. The host owns the engine, session and device selection. For an example with MIDI device discovery, hot unplugging and an on-screen keyboard, see [Examples/Live](../Examples/Live/). Add these Swift files to the iOS example and define `NEIRO_LIVE_EXAMPLE` in the app target to enable the performance sheet. On the Mac, select a preset and click **演奏**.
