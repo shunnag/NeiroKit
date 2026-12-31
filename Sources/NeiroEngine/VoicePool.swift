@@ -340,7 +340,16 @@ extension Synth {
                 tone = target
             } else if ch.tone.percussion != .native {
                 guard let pc = ch.tone.percussion.effectProgram(key) else { return nil }
-                if let mapped = PercussionMap.effectKey(pc, mapping.bank.layout.gsKitKeys) {
+                let layout = mapping.bank.layout
+                let kit = tone.pointee.program
+                // A recognized flat XG kit plays its own keys first.
+                // Do not fill velocity gaps on a key it already owns.
+                let keys = kit == 98 ? layout.flatKits.first : (kit == 99 ? layout.flatKits.second : 0)
+                if keys & (1 << key) != 0 {
+                    sampleKey = key
+                } else if let mapped = PercussionMap.effectKey(pc, layout.gsKitKeys),
+                          let gs = kit == 56 ? tone : mapping.bank.find(128, 56) {
+                    tone = gs
                     sampleKey = mapped
                 } else {
                     guard let effect = mapping.kitEffect(ch.tone.request.map, pc) else { return nil }

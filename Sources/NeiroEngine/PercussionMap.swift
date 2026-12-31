@@ -1,5 +1,48 @@
 // SPDX-License-Identifier: MIT
 
+// Compare all keys at load time. A range covering several notes is
+// not enough evidence of a drum layout, even if it fills every slot.
+extension Preset {
+    var discreteKitKeys: UInt128 {
+        var keys: UInt128 = 0
+        for r in regions where r.highVelocity > 0 {
+            guard r.lowKey == r.highKey else { return 0 }
+            keys |= 1 << r.lowKey
+        }
+        return keys
+    }
+}
+
+// The flat SF2 locations are conventions, not Yamaha MIDI addresses.
+// Match complete key sets as well as the names. Keep this evidence when
+// preparing a subset. Imported banks are classified after the merge.
+struct FlatXGKits {
+    let standard2: Bool
+    let first, second: UInt128
+
+    init(_ presets: UnsafeBufferPointer<Preset>) {
+        if let kit = Bank.find(128, 1, in: presets)?.pointee, kit.normalizedLabel == "standardkit2" {
+            standard2 = kit.discreteKitKeys == PercussionMap.standardXGKeys
+        } else {
+            standard2 = false
+        }
+        first = Self.keys(98, "soundeffects1", .liteEffects1, presets)
+        second = Self.keys(99, "soundeffects2", .liteEffects2, presets)
+    }
+
+    // PSR-E373/E473 effect keys. The first kit sometimes includes
+    // the extra MU100 voice at 90, which is not part of XGlite.
+    private static func keys(_ pc: Int, _ name: String, _ route: PercussionMap,
+                             _ presets: UnsafeBufferPointer<Preset>) -> UInt128 {
+        guard let p = Bank.find(128, pc, in: presets)?.pointee, p.normalizedLabel == name else { return 0 }
+        var expected: UInt128 = 0
+        for k in 36...91 where route.effectProgram(k) != nil { expected |= 1 << k }
+        let present = p.discreteKitKeys
+        if present == expected || (pc == 98 && present == (expected | (1 << 90))) { return present }
+        return 0
+    }
+}
+
 // A mapping belongs to the selected part, never to the shared SoundFont.
 // Only the lookup key changes. MIDI releases, pressure and drum edits still
 // address the original key. Rebuild this derived value on snapshot restore.
@@ -65,7 +108,14 @@ enum PercussionMap: UInt8 {
     static func effectsKeys(_ presets: UnsafeBufferPointer<Preset>) -> UInt128 {
         guard let tone = Bank.find(128, 56, in: presets) else { return 0 }
         let p = tone.pointee
-        guard ["sfx", "sfxkit", "sfxset", "gssfx", "gssfxkit", "gssfxset"].contains(p.normalizedLabel) else {
+        let name = p.normalizedLabel
+        // AMEI RP-024 Appendix B. The GM2 Sound Effects kit shares
+        // the GS slots 39...84. Require that complete discrete layout.
+        if name == "soundeffects" {
+            let keys = p.discreteKitKeys
+            return keys == ((UInt128(1) << 85) - (1 << 39)) ? keys : 0
+        }
+        guard ["sfx", "sfxkit", "sfxset", "gssfx", "gssfxkit", "gssfxset"].contains(name) else {
             return 0
         }
         var keys: UInt128 = 0
@@ -138,18 +188,20 @@ extension ToneMap {
                 sampleKey = fingerSnap.pointee.percussionKey
                 return fingerSnap
             }
-            sampleKey = 25
-            return ethnicSnap
-        }
-        if bank.layout.gsKitKeys & (1 << (sampleKey - 1)) != 0, let kit = bank.find(128, 56) {
+            if let ethnicSnap {
+                sampleKey = 25
+                return ethnicSnap
+            }
+        } else if bank.layout.gsKitKeys & (1 << (sampleKey - 1)) != 0, let kit = bank.find(128, 56) {
             sampleKey -= 1
             return kit
-        }
-        if let beep {
+        } else if let beep {
             sampleKey = beep.pointee.percussionKey
             return beep
         }
-        return nil
+        // Use the original snap or sequencer key on a full XG kit.
+        sampleKey = key
+        return flatStandard
     }
 
     func xgDrum(_ selected: Tone, _ sampleKey: inout Int) -> Tone? {

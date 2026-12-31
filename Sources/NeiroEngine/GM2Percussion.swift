@@ -4,6 +4,8 @@
 // assignment, never a direct SF2 selection, extension or user rule.
 // Like the XG routes, this is derived from the MIDI address on restore.
 extension PercussionMap {
+    static var standardXGKeys: UInt128 { (UInt128(1) << 85) - (1 << 13) }
+
     // MU100 Sound List, Drum Map. Some banks place XG keys in GM kit
     // slots. Require an identified Standard kit and the full sequence
     // of discrete keys 13…84, with no GM2 tail, in each selected kit.
@@ -24,12 +26,7 @@ extension PercussionMap {
             default: label == "classickit"
             }
             guard named else { continue }
-            var mask: UInt128 = 0
-            for r in p.regions where r.highVelocity != 0 {
-                if r.lowKey != r.highKey { mask = 0; break }
-                mask |= 1 << r.lowKey
-            }
-            if mask == ((UInt128(1) << 85) - (1 << 13)) {
+            if p.discreteKitKeys == standardXGKeys {
                 kits |= 1 << pc
             }
         }

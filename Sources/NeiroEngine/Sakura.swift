@@ -17,6 +17,8 @@ extension ToneMap {
         return p
     }
 
+    var sakuraStandard: Tone? { standard ?? standardXG ?? sharedGS ?? flatStandard }
+
     func sakura(_ sampleKey: inout Int) -> Tone? {
         let key = sampleKey
         if let asia, key != 46 {
@@ -61,6 +63,6 @@ extension ToneMap {
         case 54...58: sampleKey = 56
         default: return nil
         }
-        return standard ?? standardXG ?? sharedGS
+        return sakuraStandard
     }
 }

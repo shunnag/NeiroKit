@@ -105,6 +105,7 @@ struct ToneLayout {
     let gm2XGKits: UInt64
     let gm2Aliases: GM2Aliases
     let flatXG: FlatXGEffects
+    let flatKits: FlatXGKits
 
     // Some GM compatibility banks alias the entire melodic bank at
     // 120 << 7. Check all 128 labels and sample zones once, before a
@@ -142,6 +143,7 @@ struct ToneLayout {
         honky2 = label(8, 3)?.honky2 == true
         effectAtBass = label(64, 33)?.effect == true
         flatXG = FlatXGEffects(presets)
+        flatKits = FlatXGKits(presets)
         var mask: UInt128 = 0
         for p in presets where p.bank < 128 && (p.bank == 0 || !flatXG.isEffect(p)) {
             mask |= 1 << p.bank
@@ -179,7 +181,7 @@ struct ToneMap {
     var vlSlots = VLSlots()
     var users: GSUserTones
     var userKits: GSUserKits
-    let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG: Tone?
+    let standard, jazz, brushes, reverse, fingerSnap, beep, ethnicSnap, standardXG, flatStandard: Tone?
     let sharedGS, electronic, tr808, asia, taiko: Tone?
     private var mixed: Bool { bank.layout.mixed }
 
@@ -197,6 +199,8 @@ struct ToneMap {
         tr808 = drum(25)
         let xg = bank.find(128, 100)
         standardXG = xg?.pointee.standardXG == true ? xg : nil
+        let primary = bank.layout.gm2XGKits & 1 != 0 ? bank.find(128, 0) : nil
+        flatStandard = primary ?? (bank.layout.flatKits.standard2 ? bank.find(128, 1) : nil)
         jazz = drum(32)
         brushes = drum(40)
         func individual(_ b: Int, _ p: Int, _ label: String) -> Tone? {
@@ -480,13 +484,18 @@ struct ToneMap {
                 if p.pointee.label.effect || p.pointee.label.xg { return Choice(p, Resolution.alias) }
                 return .silent(Reason.conflict)
             }
-            if !lite && pc == 32, let kit = asia ?? standard ?? standardXG ?? sharedGS {
+            if !lite && pc == 32, let kit = asia ?? sakuraStandard {
                 return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: .sakura)
             }
-            guard pc < 2, bank.layout.gsKitKeys != 0, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
+            guard pc < 2 else { return .silent(Reason.missing) }
             let route: PercussionMap = pc == 0
                 ? (lite ? .liteEffects1 : .effects1)
                 : (lite ? .liteEffects2 : .effects2)
+            let keys = pc == 0 ? bank.layout.flatKits.first : bank.layout.flatKits.second
+            if keys != 0, let kit = bank.find(128, 98 + pc) {
+                return Choice(kit, Resolution.alias, percussion: route)
+            }
+            guard bank.layout.gsKitKeys != 0, let kit = bank.find(128, 56) else { return .silent(Reason.missing) }
             return Choice(kit, Resolution.fallback, 0, Reason.missing, percussion: route)
         }
         if r.kind == Kind.sfx {
