@@ -6,14 +6,16 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**New in 0.55.0.** [Check PCM size](#check-pcm-size) before preparing presets. The keyboard in NeiroPlayer and the iOS example can prepare a single preset of up to 128 MiB.
+
 **New in 0.54.0.** [Delayed layers](#delayed-layers) follow the same sample clock as the other layers of the strike. This reduces unintended cancellation when two copies of a sample have different volume delays.
 
 **New in 0.53.0.** [GM2 percussion](#gm2-percussion) respects silent keys, kit-specific choke groups and the natural tails of unlooped hits. If the SFX kit is missing, NeiroKit also looks for individual effects.
 
-**Added in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
-
 <details>
-<summary>Changes in 0.9.0 through 0.51.0</summary>
+<summary>Changes in 0.9.0 through 0.52.0</summary>
+
+**Added in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
 
 **Added in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
 
@@ -179,7 +181,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.54.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.55.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -220,6 +222,12 @@ File synthesis and queue refills run independently of UI updates. The player [re
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
 The default `SoundFont(url:)` maps the source file read-only until the last user releases it. For small files that the provider may replace, use `try SoundFont(url: url, storage: .copy)` or `try entry.open(storage: .copy)`. This reads the entire bank into memory and releases file access after loading. Consider the device's memory budget before choosing this option.
+
+### Check PCM size
+
+On a loading thread, call `try font.requiredSampleBytes(for: addresses)` or `neiro_bank_required_sample_bytes` before preparing a selection. The result counts each shared range once, including partial overlaps. For file playback, get the selection from `requiredPresets(for:configuration:)` after applying any imports. The C query returns zero on error.
+
+The query uses temporary metadata and reserves no PCM. Allow room for banks already in memory, metadata and synth working space. Preparation can still fail, so handle errors and pass an explicit `maximumSampleBytes` to enforce the host budget. Swift defaults to 64 MiB. The keyboard example allows up to 128 MiB for a single preset and reports oversized selections before changing the output settings.
 
 ### Delayed layers
 

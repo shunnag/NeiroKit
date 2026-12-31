@@ -281,6 +281,23 @@ GS と XG の音色を収めた SF2 では、元のバンクの判定情報を�
 
 デコード後の PCM は共有範囲を一度だけ保持します。`maximumSampleBytes` は既定で 64 MiB です。`preparedSampleBytes` で実際の PCM 容量を確認できます。メタデータ、エフェクト、ボイス用領域、展開前の SF2 はこの上限に含みません。上限を超えると初期化エラーになります。リリース中の音や重なったレイヤーも 1 ボイスずつ使うため、既定の 64 ボイスで足りないときは `polyphony` を増やしてください。
 
+### 展開前に PCM 容量を調べる
+
+0.55.0 以降は `requiredSampleBytes(for:)` で、これから作る音源の Float32 波形に必要なバイト数を確認できます。事前の計算では音源の管理情報を読み、波形は展開しません。同じ音色を複数回指定した場合や、レイヤー間でサンプルの一部が重なる場合も、共有する範囲は 1 回だけ数えます。別の SF2 から音色を追加した場合は、追加後の音源で計算してください。
+
+```swift
+func prepareIfPossible(_ font: SoundFont, presets: [SoundFontAddress],
+                       budget: Int) throws -> SoundFont? {
+    let bytes = try font.requiredSampleBytes(for: presets)
+    guard bytes <= budget else { return nil }
+    return try font.preparing(presets, maximumSampleBytes: budget)
+}
+```
+
+演奏中のメモリ消費を見積もるときは、すでに保持している音源と波形、管理情報やミキサーの領域も考慮してください。計算ではメモリを予約しないため、上限内でも実際の展開時にエラーが起こることがあります。計算と展開は読み込み用のスレッドで行います。C では `neiro_bank_required_sample_bytes` が同じバイト数を返し、失敗時は 0 とエラー情報を返します。
+
+NeiroPlayer と iOS 例の鍵盤は、選択した音色 1 つに限って 128 MiB を上限にします。実際に展開するのは必要な分だけです。これを超える場合は、出力設定を変更する前に必要量を表示します。Swift API の既定値は引き続き 64 MiB です。
+
 ### C / C++ のホスト
 
 ```c
