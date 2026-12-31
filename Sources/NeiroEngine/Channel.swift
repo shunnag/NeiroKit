@@ -95,12 +95,28 @@ struct DrumSetup {
         }
     }
 
+    // Compute the same groups for choking old voices and for the new
+    // voice. An older snapshot may still have the generic GM1 groups.
+    func hit(_ address: borrowing ToneAddress, _ note: Int) -> DrumKey {
+        var key = keys[note]
+        if address.percussion.isGM2 {
+            key.group = PercussionMap.gm2Group(address.request.program, note)
+        }
+        return key
+    }
+
     func settings(_ ch: borrowing Channel, _ note: Int, _ mode: UInt8) -> DrumKey {
-        var settings = keys[note]
+        var settings = hit(ch.tone, note)
         // A looped SF2 layer still needs an endpoint. Respect explicit
         // edits and the original layout of direct or custom selections.
         let layout = ch.tone.percussion
         var shared = false
+        if layout.isGM2 {
+            if mode & 1 == 0, (27...88).contains(note), !PercussionMap.gm2Gated(ch.tone.request.program, note) {
+                settings.noteOff = false
+            }
+            return settings
+        }
         if layout == .partialStandard, let source = ch.preset {
             shared = source.pointee.sharedXGKeys & (1 << note) != 0
         }

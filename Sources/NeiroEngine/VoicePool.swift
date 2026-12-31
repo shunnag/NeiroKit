@@ -320,6 +320,9 @@ extension Synth {
             } else if ch.tone.percussion == .sakura {
                 guard let target = mapping.sakura(&sampleKey) else { return nil }
                 tone = target
+            } else if ch.tone.percussion.isGM2 {
+                guard let target = mapping.gm2Drum(ch.tone, tone, &sampleKey) else { return nil }
+                tone = target
             } else if ch.tone.percussion != .native {
                 guard let pc = ch.tone.percussion.effectProgram(key) else { return nil }
                 if let mapped = PercussionMap.effectKey(pc, mapping.bank.layout.gsKitKeys) {
@@ -358,7 +361,7 @@ extension Synth {
     @inline(never)
     private mutating func startNote(_ ch: inout Channel, _ part: Int, _ key: Int, _ input: Int) {
         guard let (tone, sampleKey, velocity) = noteTarget(ch, part, key, input) else { return }
-        let drum = ch.drum?.pointee.keys[key]
+        let drum = ch.drum?.pointee.hit(ch.tone, key)
         let assigned = vlBoards.mask & (1 << part) != 0 && ch.usesVL
         let remember = ch.mono && ch.usesVL
         let sg = ch.usesSG

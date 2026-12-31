@@ -102,6 +102,7 @@ struct ToneLayout {
     let sharedGSKit: Int?
     let hasDanceKit, usesTuningData, gm2DrumsMirrorMelody: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
+    let gm2XGKits: UInt64
     let gm2Aliases: GM2Aliases
     let flatXG: FlatXGEffects
 
@@ -147,6 +148,7 @@ struct ToneLayout {
         }
         melodicBanks = mask
         gm2DrumsMirrorMelody = Self.mirrorsMelody(presets)
+        gm2XGKits = PercussionMap.gm2XGKits(presets)
         gsEffects = EffectAliases.matches(presets)
         gm2Aliases = GM2Aliases(presets, gsEffects: gsEffects)
         gsKitKeys = PercussionMap.effectsKeys(presets)
@@ -288,7 +290,10 @@ struct ToneMap {
         }
         let capital = mirror ? nil : bank.find(msb << 7, pc)
         if let p = capital ?? bank.find(drum ? 128 : 0, pc) {
-            if recognized && r.lsb == 0 { return Choice(p, Resolution.exact) }
+            if recognized && r.lsb == 0 {
+                let layout: PercussionMap = drum ? .gm2(pc, substitute: false) : .native
+                return Choice(p, Resolution.exact, percussion: layout)
+            }
             return Choice(p, Resolution.fallback, 0, reason)
         }
         // With a partial GM bank, a different program (often piano) would
@@ -298,7 +303,8 @@ struct ToneMap {
             return Choice(kit.preset, Resolution.rule, 0, reason)
         }
         if let p = (mirror ? nil : bank.find(120 << 7, 0)) ?? bank.find(128, 0) {
-            return Choice(p, Resolution.fallback, 0, reason)
+            let layout: PercussionMap = recognized && r.lsb == 0 ? .gm2(pc, substitute: true) : .native
+            return Choice(p, Resolution.fallback, 0, reason, percussion: layout)
         }
         return .silent(reason)
     }
