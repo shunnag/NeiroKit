@@ -52,11 +52,12 @@ neiro resolve /path/to/bank.sf2 120 0 0 --profile gm2 --channel 11
 
 SF2 への対応付けは NeiroKit の方針です。ユーザーの割り当てを優先し、その次に 2 つのバンク番号をまとめた `CC0 × 128 + CC32` の同じ PC を探します。
 
-- 通常音色では、例えば 121/1/0 を `15489:0` から探します。見つからなければ同じ PC の基本音に戻ります。基本音は CC32 = 0 の割り当て、バンク 15488、バンク 0 の順です。基本音もなければ無音です。バンク 1 などに別の規格の音色が入っていても自動で流用しません。
+- 通常音色では、例えば 121/1/0 を `15489:0` から探します。見つからなければ一部の楽器と効果音について、[別バンクの番号と音色名](../Sources/NeiroEngine/GM2Aliases.swift)を照合した結果を使います。例えば 121/2/25 ではバンク 16 の同じ PC にあるマンドリン、121/1/122 では `1:122` の雨が候補です。一致すると `alias` になります。名前は読み込み時に調べます。バンク番号だけの一致では選びません。
+- 対応する音色がなければ同じ PC の基本音に戻ります。基本音は CC32 = 0 の割り当て、バンク 15488、バンク 0 の順です。基本音もなければ無音です。
 - ドラムではバンク 15360、128 の同じ PC を探し、見つからなければ標準キット（PC 0）を探します。15360 の全 128 音がバンク 0 と同じ名前・同じサンプルと設定なら、ドラム候補から外します。キットを手動で割り当てるときは `variation` を 0 にします。
 - `selection()` で、要求した番号、実際のプリセット、`fallback` や `silent` などの選択結果を読めます。SF2 に拡張音色がなくても、同じ PC に戻すことで楽器の種類を維持できます。代替時に拡張音色固有の音は再現できません。
 
-例えば、試聴してバンク 1 の PC 0 を使いたい場合は次のように指定します。対象のプリセットがある SF2 で使ってください。初期モードが `automatic` でも、GM2 System On の後にこの割り当てが有効になります。
+音色名による判定は近似です。例えば、試聴してバンク 1 の PC 0 を使いたい場合は次のように指定します。対象のプリセットがある SF2 で使ってください。初期モードが `automatic` でも、GM2 System On の後にこの割り当てが有効になります。
 
 ```swift
 let configuration = MIDIConfiguration(mappings: [
@@ -65,7 +66,7 @@ let configuration = MIDIConfiguration(mappings: [
 ])
 ```
 
-対応範囲は [GM2](https://midi.org/general-midi-level-2-2) の初期化と音色選択です。コントローラー、エフェクト、ドラムキー配置を含む規格全体への準拠は検証していません。[音色選択のテスト](../Tests/NeiroKitTests/GM2Tests.swift) は合成した波形だけで実行できます。
+音色番号は [AMEI の GM2 仕様書の付録 A](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=29) と [Roland の GM2 マップ](https://www.rolandcloud.com/getmedia/90b7ffb0-5a2d-4f2c-a7ba-8ec5d620f1c2/SC-VA-Manual-J.pdf#page=93)を参照しました。対応範囲は [GM2](https://midi.org/general-midi-level-2-2) の初期化と音色選択です。コントローラー、エフェクト、ドラムキー配置を含む規格全体への準拠は検証していません。[音色選択のテスト](../Tests/NeiroKitTests/GM2Tests.swift) は合成した波形だけで実行できます。
 
 ### ペダルとモノ／ポリの切り替え
 

@@ -15,7 +15,8 @@ public enum MIDIProfile: String, CaseIterable, Codable, Sendable {
     /// The larger PSR-E473 XGlite voice list with the same MIDI receiver.
     case xgLiteExtended
     /// GM2 tone selection. CC0 121 selects melodic voices and 120 selects kits.
-    /// CC32 selects a variation. Missing voices fall back to their GM program.
+    /// CC32 selects a variation. The receiver checks packed banks and named
+    /// equivalents before falling back to the same GM program.
     case gm2
 
     /// Uses CC32 for melodic variations and supports SFX and SFX-kit mappings.

@@ -102,6 +102,7 @@ struct ToneLayout {
     let sharedGSKit: Int?
     let hasDanceKit, usesTuningData, gm2DrumsMirrorMelody: Bool
     let melodicBanks, gsEffects, gsKitKeys: UInt128
+    let gm2Aliases: GM2Aliases
 
     // Some GM compatibility banks alias the entire melodic bank at
     // 120 << 7. Check all 128 labels and sample zones once, before a
@@ -145,6 +146,7 @@ struct ToneLayout {
         melodicBanks = mask
         gm2DrumsMirrorMelody = Self.mirrorsMelody(presets)
         gsEffects = EffectAliases.matches(presets)
+        gm2Aliases = GM2Aliases(presets, gsEffects: gsEffects)
         gsKitKeys = PercussionMap.effectsKeys(presets)
         sharedGSKit = GSKitHints.source(presets)
         hasDanceKit = Bank.find(128, 26, in: presets) != nil
@@ -264,8 +266,8 @@ struct ToneMap {
     }
 
     // A flat bank 1 may be a GS or XG variation of a different instrument.
-    // Use a packed bank or an explicit rule for GM2 variations. Falling back
-    // always starts at the capital tone of the requested program.
+    // After explicit rules and packed banks, only use flat variations
+    // that were recognized by name and address when the bank loaded.
     private func gm2(_ r: Request) -> Choice {
         let drum = r.kind == Kind.drum
         let msb = drum ? 120 : 121
@@ -276,8 +278,11 @@ struct ToneMap {
         if recognized && r.lsb != 0, let p = bank.find((msb << 7) | r.lsb, pc) {
             return Choice(p, Resolution.exact, r.lsb)
         }
-        if !drum && recognized && r.lsb != 0, let rule = lookup(r, 0) {
-            return Choice(rule.preset, Resolution.rule, 0, reason)
+        if !drum && recognized && r.lsb != 0 {
+            if let b = bank.layout.gm2Aliases.bank(pc, r.lsb), let p = bank.find(b, pc) {
+                return Choice(p, Resolution.alias, r.lsb)
+            }
+            if let rule = lookup(r, 0) { return Choice(rule.preset, Resolution.rule, 0, reason) }
         }
         let capital = mirror ? nil : bank.find(msb << 7, pc)
         if let p = capital ?? bank.find(drum ? 128 : 0, pc) {

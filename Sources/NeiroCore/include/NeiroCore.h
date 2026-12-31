@@ -75,7 +75,8 @@ enum NeiroProfile {
      * corresponding drum and SFX kits. Both use the same receiver. */
     NEIRO_XG_LITE = 8, NEIRO_XG_LITE_EXTENDED = 9,
     /* GM2 tone selection. CC0 = 121 for instruments and 120 for drum kits.
-     * Use bank (CC0 << 7) | CC32, falling back to the same GM program. */
+     * Check bank (CC0 << 7) | CC32 and verified SF2 aliases before
+     * falling back to the same GM program. */
     NEIRO_GM2 = 10
 };
 enum NeiroToneKind {

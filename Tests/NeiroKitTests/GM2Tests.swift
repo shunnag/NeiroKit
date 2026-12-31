@@ -234,3 +234,137 @@ private func gm2Bank() throws -> SoundFont {
         #expect(live.overruns == 0)
     }
 }
+
+@Test func gm2OnlyUsesMatchingFlatVoicesAndEffects() throws {
+    let regular = [14, 24, 25, 38, 80, 120, 122, 123, 124, 127]
+    let base = regular.map { Wire.patch(0, $0, "Base \($0)") }
+    let patches = [
+        Wire.patch(8, 14, "Bells"),
+        Wire.patch(8, 24, "Ukulele", high: true),
+        Wire.patch(8, 25, "12-String Guitar", high: true),
+        Wire.patch(16, 25, "Mandolin", high: true),
+        Wire.patch(8, 38, "Synth Bass 3", high: true),
+        Wire.patch(8, 80, "Sine Wave", high: true),
+        Wire.patch(1, 120, "Gtr. Cut Noise"),
+        Wire.patch(1, 122, "Rain", high: true),
+        Wire.patch(2, 122, "Thunder (custom)"),
+        Wire.patch(4, 123, "Kitty"),
+        Wire.patch(7, 124, "Scratch 2"),
+        Wire.patch(3, 127, "Explosion", high: true)
+    ]
+    let font = try Fixture.bank(Fixture.sf2(patches: base + patches))
+    let s = try Synthesizer(soundFont: font)
+    s.send(gm2On)
+    let shared: [(UInt8, UInt8, UInt16)] = [
+        (24, 1, 8), (25, 1, 8), (25, 2, 16), (38, 2, 8), (80, 2, 8),
+        (120, 1, 1), (122, 1, 1), (127, 3, 3)
+    ]
+    for (pc, lsb, bank) in shared {
+        let target = SoundFontAddress(bank: bank, program: UInt16(pc))
+        s.send(Wire.select(121, lsb, pc))
+        #expect(s.selection()?.resolution == .alias)
+        #expect(s.selection()?.target == target)
+        #expect(s.selection()?.lsb == lsb)
+        let saved = try s.snapshot()
+        s.reset()
+        try s.restore(saved)
+        #expect(s.selection()?.target == target)
+        #expect(s.selection()?.resolution == .alias)
+    }
+    // Matching the bank alone, a word inside a longer label, or a GS-only
+    // effect in a neighboring bank must not select an unrelated voice.
+    let unsupported: [(UInt8, UInt8)] = [
+        (14, 1), (24, 2), (38, 1), (80, 1), (122, 2), (123, 4), (124, 7), (127, 127)
+    ]
+    for (pc, lsb) in unsupported {
+        s.send(Wire.select(121, lsb, pc))
+        #expect(s.selection()?.resolution == .fallback)
+        #expect(s.selection()?.target == SoundFontAddress(bank: 0, program: UInt16(pc)))
+    }
+}
+
+@Test func gm2RuleOverridesPackedPresetWhichOverridesAlias() throws {
+    let flat = SoundFontAddress(bank: 1, program: 122)
+    let packed = SoundFontAddress(bank: 15489, program: 122)
+    let font = try Fixture.bank(Fixture.sf2(patches: [
+        Wire.patch(0, 122, "Water"), Wire.patch(1, 122, "Rain"),
+        Wire.patch(Int(packed.bank), 122, "New rain", high: true)
+    ]))
+    let s = try Synthesizer(soundFont: font)
+    let msg = gm2On + Wire.select(121, 1, 122)
+    s.send(msg)
+    #expect(s.selection()?.target == packed)
+    #expect(s.selection()?.resolution == .exact)
+    try s.configure(.init(mappings: [.init(map: .gm2, variation: 1, program: 122, target: flat)]))
+    s.send(msg)
+    #expect(s.selection()?.target == flat)
+    #expect(s.selection()?.resolution == .rule)
+    let ready = try font.preparing([flat])
+    let subset = try Synthesizer(soundFont: ready)
+    subset.send(msg)
+    #expect(subset.selection()?.target == flat)
+    #expect(subset.selection()?.resolution == .alias)
+}
+
+@Test func gm2RejectsIdenticalLabelsInTheMelodicBank() throws {
+    let font = try Fixture.bank(Fixture.sf2(patches: [
+        Wire.patch(0, 14, "Church Bell"), Wire.patch(8, 14, "Church Bell")
+    ]))
+    let s = try Synthesizer(soundFont: font, configuration: .init(profile: .gm2))
+    s.send(Wire.select(121, 1, 14))
+    #expect(s.selection()?.target == SoundFontAddress(bank: 0, program: 14))
+    #expect(s.selection()?.resolution == .fallback)
+}
+
+@Test func gm2ChecksTheWholeDrumMirrorBeforeSkippingIt() throws {
+    var patches = [Fixture.drum]
+    for bank in [0, kits] {
+        for pc in 0..<128 {
+            patches.append(Wire.patch(bank, pc, "Voice \(pc)", high: bank == kits && pc == 127))
+        }
+    }
+    let s = try Fixture.synth(Fixture.sf2(patches: patches))
+    s.send(gm2On)
+    #expect(s.selection(channel: 9)?.target == SoundFontAddress(bank: 15360, program: 0))
+}
+
+@Test func gm2PackedSelectionUsesTheFullBankForEveryProgram() throws {
+    var patches = [Fixture.piano, Fixture.drum]
+    for bank in [kits] + Array(instruments...(instruments + 9)) {
+        for pc in 0..<128 {
+            patches.append(Wire.patch(bank, pc, "Packed \(bank) \(pc)"))
+        }
+    }
+    let s = try Fixture.synth(Fixture.sf2(patches: patches))
+    s.send(gm2On)
+    for msb in UInt8(120)...121 {
+        for lsb in UInt8(0)...(msb == 120 ? 0 : 9) {
+            let bank = UInt16(msb) << 7 | UInt16(lsb)
+            for pc in UInt8(0)...127 {
+                s.send(Wire.select(msb, lsb, pc))
+                let selection = try #require(s.selection())
+                #expect(selection.kind == (msb == 120 ? .drum : .melodic))
+                #expect(selection.target == SoundFontAddress(bank: bank, program: UInt16(pc)))
+                #expect(selection.resolution == .exact)
+            }
+        }
+    }
+}
+
+@Test func gm2NewAssignmentsLeaveSoundingVoicesAndControlsIntact() throws {
+    let bank = try gm2Bank()
+    let a = try Synthesizer(soundFont: bank)
+    let b = try Synthesizer(soundFont: bank)
+    for s in [a, b] {
+        s.send(gm2On + [0xb0, 7, 84, 10, 41, 11, 105, 0xe0, 0, 78, 0x90, 63, 106])
+    }
+    #expect(a.render(frames: 277) == b.render(frames: 277))
+    a.send(Wire.select(121, 1, 0))
+    #expect(a.render(frames: 512) == b.render(frames: 512))
+    a.send(Wire.select(120, 0, 8))
+    #expect(a.render(frames: 384) == b.render(frames: 384))
+    a.send(Wire.select(121, 3, 0))
+    for s in [a, b] { s.send([0x90, 71, 96]) }
+    #expect(a.render(frames: 512) == b.render(frames: 512))
+    #expect(a.activeVoices == 2)
+}
