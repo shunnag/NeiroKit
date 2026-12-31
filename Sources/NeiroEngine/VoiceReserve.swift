@@ -82,12 +82,19 @@ struct VoiceReserve {
     // of the layer's release state and note age. Higher scores leave first.
     @inline(__always)
     func priorities(_ incoming: Int, _ population: borrowing VoicePopulation) -> SIMD32<UInt8> {
-        let counts = SIMD32<UInt8>(clamping: population.counts)
-        let order = SIMD16<UInt8>(1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 10, 11, 12, 13, 14, 15)
-        var result = SIMD32<UInt8>(lowHalf: priorityGroups & 1 != 0 ? order : .zero,
-                                   highHalf: priorityGroups & 2 != 0 ? order : .zero)
-        result.replace(with: result &+ 32, where: counts .> limits)
-        if counts[incoming] == limits[incoming] && counts[incoming] > 0 { result[incoming] &+= 32 }
+        // Preserve all 16 bits of a part's count. Each half covers one
+        // MIDI port. Swift can select these fixed lanes in parallel.
+        let counts = population.counts
+        let required = SIMD32<UInt16>(truncatingIfNeeded: limits)
+        let a = SIMD16<UInt16>.zero.replacing(with: 32, where: counts.lowHalf .> required.lowHalf)
+        let b = SIMD16<UInt16>.zero.replacing(with: 32, where: counts.highHalf .> required.highHalf)
+        var result = SIMD32<UInt8>(truncatingIfNeeded: SIMD32(lowHalf: a, highHalf: b))
+        if counts[incoming] > 0 && counts[incoming] == limits[incoming] { result[incoming] = 32 }
+        if priorityGroups != 0 {
+            let order = SIMD16<UInt8>(1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 10, 11, 12, 13, 14, 15)
+            if priorityGroups & 1 != 0 { result.lowHalf &+= order }
+            if priorityGroups & 2 != 0 { result.highHalf &+= order }
+        }
         return result
     }
 
@@ -156,9 +163,10 @@ struct VoicePopulation {
 }
 
 // During a burst of Note Ons, a saturated instrument may have to
-// replace many layers without rendering a frame. Every group of 16
-// consecutive slots contributes one candidate. Earlier slots win ties,
-// so visiting the groups in order makes the same choice as a full scan.
+// replace many layers without rendering a frame. Cache one candidate
+// per 16 slots and one per eight consecutive candidates. A replacement
+// invalidates only its two entries. Both levels visit lower slots first,
+// so ties still resolve exactly as in a full scan.
 struct ReplacementIndex {
     private struct Choice {
         var slot = -1
@@ -176,12 +184,16 @@ struct ReplacementIndex {
     }
 
     private let best: UnsafeMutablePointer<Choice>
+    private let groups: UnsafeMutablePointer<Choice>
     private var cached = false
     private var searches: UInt8 = 0
     private var ranks = SIMD32<UInt8>()
 
     init(_ count: Int, _ storage: Storage) throws {
-        best = try storage.buffer(repeating: Choice(), count: (count + 15) / 16).baseAddress!
+        // Keep both levels in one allocation owned by the pool.
+        let n = (count + 15) / 16
+        best = try storage.buffer(repeating: Choice(), count: n + (n + 7) / 8).baseAddress!
+        groups = best + n
     }
 
     // Removal and rendering can change every group. A control message,
@@ -203,7 +215,10 @@ struct ReplacementIndex {
 
     @inline(__always)
     func invalidate(_ i: Int) {
-        if cached { best[i >> 4].slot = -1 }
+        if cached {
+            best[i >> 4].slot = -1
+            groups[i >> 7].slot = -1
+        }
     }
 
     @inline(__always)
@@ -227,15 +242,26 @@ struct ReplacementIndex {
         }
         var first = 0, result = Choice()
         while first < slots.count {
-            let index = first >> 4
-            let end = min(first &+ 16, slots.count)
-            var item = best[index]
-            if refill || item.slot < 0 {
-                item = scan(slots, first, end, scores)
-                best[index] = item
+            let group = first >> 7
+            let stop = min(first &+ 128, slots.count)
+            var winner = groups[group]
+            if refill || winner.slot < 0 {
+                winner = Choice()
+                repeat {
+                    let index = first >> 4
+                    let end = min(first &+ 16, stop)
+                    var item = best[index]
+                    if refill || item.slot < 0 {
+                        item = scan(slots, first, end, scores)
+                        best[index] = item
+                    }
+                    winner.consider(item.slot, item.priority, item.note)
+                    first = end
+                } while first < stop
+                groups[group] = winner
             }
-            result.consider(item.slot, item.priority, item.note)
-            first = end
+            result.consider(winner.slot, winner.priority, winner.note)
+            first = stop
         }
         return result
     }

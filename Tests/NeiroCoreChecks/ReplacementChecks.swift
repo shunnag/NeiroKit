@@ -2,10 +2,79 @@
 // Compare every saturated attack against a fresh scan, including after
 // changes that can promote or retire the winner in a different block.
 enum ReplacementChecks {
+    // Several voices can share a note serial. Keep their order across
+    // block boundaries, even when a different block wins the next search.
+    private static func ties(_ storage: Storage) {
+        let slots = try! VoicePool(513, storage: storage).slots
+        var index = try! ReplacementIndex(slots.count, storage)
+        for i in slots.indices {
+            slots[i].note = 100
+            slots[i].volume.stage = .sustain
+        }
+        let equal = [15, 16, 127, 128, 255, 256, 383, 384, 511, 512]
+        for i in equal { slots[i].note = 1 }
+        for i in equal {
+            precondition(index.oldest(slots) == i)
+            slots[i].note = 101
+        }
+        precondition(index.oldest(slots) == 0)
+        for i in [512, 128, 16] {
+            slots[i].volume.stage = .release
+            index.invalidate(i)
+            precondition(index.oldest(slots) == i)
+        }
+        slots[16].volume.stage = .sustain
+        precondition(index.oldest(slots) == 128)
+        slots[0].note = 0
+        slots[0].volume.stage = .release
+        index.clear()
+        precondition(index.oldest(slots) == 0)
+    }
+
+    // Compare every lane with the scalar rule, especially when 256 or
+    // more voices on one part cannot fit in a byte. Test lane limits
+    // independently of the aggregate MIDI reservation limit.
+    private static func scores() {
+        for ports in 0..<4 {
+            var reserve = VoiceReserve()
+            for port in 0..<2 where ports & (1 << port) != 0 {
+                reserve.reset(Profile.sc55, 16 * port, 16 * port + 16)
+            }
+            var population = VoicePopulation()
+            for minimum in 0...64 {
+                for i in 0..<32 { reserve.limits[i] = UInt8((minimum + 7 * i) % 65) }
+                for n in [0, 1, 2, 63, 64, 65, 127, 255, 256, 257, 512, 1023, 1024] {
+                    for i in 0..<32 {
+                        population.counts[i] = i.isMultiple(of: 2) ? UInt16(n) : UInt16(reserve.limits[i])
+                    }
+                    for incoming in 0..<32 {
+                        population.counts[incoming] = UInt16(reserve.limits[incoming])
+                        let vector = reserve.priorities(incoming, population)
+                        for i in 0..<32 {
+                            let count = Int(population.counts[i])
+                            let limit = Int(reserve.limits[i])
+                            let surplus = count > limit || (i == incoming && count == limit && count > 0)
+                            let part = i % 16
+                            let rank = part == 9 ? 0 : (part < 9 ? part + 1 : part)
+                            let ordered = ports & (1 << (i / 16)) != 0
+                            precondition(vector[i] == (surplus ? 32 : 0) + (ordered ? rank : 0))
+                        }
+                        population.counts[incoming] = UInt16(n)
+                    }
+                }
+            }
+        }
+    }
+
     static func run(_ tone: Tone, _ storage: Storage) {
+        scores()
+        ties(storage)
         let ch = Channel()
         var attacks = 0, edited = 0, moved = 0
-        for n in [1, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 79, 80, 81, 127, 128, 129, 257, 511, 1023, 1024] {
+        let sizes = [1, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 79, 80, 81,
+                     127, 128, 129, 255, 256, 257, 383, 384, 385, 511, 512, 513,
+                     639, 640, 641, 767, 768, 769, 895, 896, 897, 1023, 1024]
+        for n in sizes {
             var pool = try! VoicePool(n, storage: storage)
             let slots = pool.slots
             let rate = n.isMultiple(of: 2) ? 48_000.0 : 96_000.0

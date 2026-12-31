@@ -50,8 +50,8 @@ enum FilterControlChecks {
                     }
                     func render(_ count: Int, silent: Bool = false) {
                         for _ in 0..<count {
-                            let a = voice.tick(silent ? nil : bank, rate)
-                            let b = full.tick(silent ? nil : bank, rate)
+                            let a = voice.tick(bank, rate, audible: !silent)
+                            let b = full.tick(bank, rate, audible: !silent)
                             precondition(a.isFinite && a.bitPattern == b.bitPattern)
                             precondition(voice.region != nil && voice.position == full.position)
                             precondition(voice.controlCutoff == full.controlCutoff)

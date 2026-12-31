@@ -50,16 +50,18 @@ extension Voice {
         return moved
     }
 
-    // A nil bank advances the same modulation clock without reading PCM.
+    // A seek and a sounding frame advance the same sample clock. Keep
+    // the routing metadata out of this per-frame path. Only the audible
+    // branch needs a reference to the sample pool.
     @inline(__always)
-    mutating func tick(_ bank: Bank?, _ rate: Double) -> Float {
-        var amplitude = volume.next()
-        if volume.stage == .done { region = nil; return 0 }
+    private mutating func advanceClock(_ rate: Double, audible: Bool) -> Float? {
+        let amplitude = volume.next()
+        if volume.stage == .done { region = nil; return nil }
         let env = modulation.next()
         let delayed = volume.stage == .delay
-        if delayed && age < UInt64(sampleLead) { age &+= 1; return 0 }
-        if dirtied || age & 15 == 0 { control(rate, env, audible: bank != nil) }
-        else if bank != nil && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
+        if delayed && age < UInt64(sampleLead) { age &+= 1; return nil }
+        if dirtied || age & 15 == 0 { control(rate, env, audible: audible) }
+        else if audible && fadeLength != 0 && fadeFrame == 0 { prepareOutput(rate) }
         age &+= 1
         let layer = region!
         let loop = loops
@@ -69,9 +71,15 @@ extension Voice {
             let length = Double(layer.pointee.loopEnd - layer.pointee.loopBegin)
             position = begin + fmod(position - begin, length)
         }
-        if position >= Double(layer.pointee.length) { region = nil; return 0 }
-        guard let bank, !delayed else { position += stride; return 0 }
-        let sample = resampler.sample(bank, layer, position, loop, wrapped)
+        if position >= Double(layer.pointee.length) { region = nil; return nil }
+        guard audible, !delayed else { position += stride; return nil }
+        return amplitude
+    }
+
+    @inline(__always)
+    mutating func tick(_ bank: borrowing Bank, _ rate: Double, audible: Bool = true) -> Float {
+        guard var amplitude = advanceClock(rate, audible: audible) else { return 0 }
+        let sample = resampler.sample(bank, region!, position, loops, wrapped)
         position += stride
         amplitude = fminf(amplitude, lfoCeiling)
         if fadeFrame < fadeLength {
@@ -81,7 +89,7 @@ extension Voice {
         return filter.process(sample) * gain * amplitude * modGain
     }
 
-    mutating func render(_ bank: Bank, _ rate: Double, _ samples: UnsafeMutablePointer<Float>,
+    mutating func render(_ bank: borrowing Bank, _ rate: Double, _ samples: UnsafeMutablePointer<Float>,
                          _ frames: Int, scratch: UnsafeMutablePointer<Float>) -> Int {
         // Group the exact control ticks of this request. A MIDI event always
         // ends the request, so cached pitch steps cannot pass a controller.
@@ -226,7 +234,7 @@ extension Voice {
                 age &+= UInt64(n)
                 frames -= n
             } else {
-                _ = tick(nil, rate)
+                _ = advanceClock(rate, audible: false)
                 frames -= 1
             }
         }
