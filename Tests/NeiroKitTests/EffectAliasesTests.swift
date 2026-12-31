@@ -276,3 +276,35 @@ private func effectBank(_ patches: [Fixture.Patch]) throws -> SoundFont {
     s.send(Wire.select(64, 0, 37))
     #expect(s.selection()?.target == .init(bank: 125, program: 37))
 }
+
+@Test func descriptiveGSEffectsMatchOnlyAtTheirPublishedAddresses() throws {
+    let pairs: [(UInt8, UInt8, UInt8, String)] = [
+        (16, 1, 121, "Key Click"), (32, 1, 122, "Rain Ambience"), (35, 4, 122, "River"),
+        (48, 1, 123, "Dog Bark"), (65, 2, 124, "Door Open"), (66, 3, 124, "Door Close"),
+        (67, 4, 124, "Record Scratch"), (80, 1, 125, "Car Start"), (81, 2, 125, "Car Brake"),
+        (84, 5, 125, "Siren Warning"), (85, 6, 125, "Train Ambience"), (96, 1, 126, "Girl's Laugh")
+    ]
+    let patches = pairs.map { Wire.patch(Int($0.1), Int($0.2), $0.3, high: true) }
+    let bank = try effectBank(patches + [
+        Wire.patch(1, 120, "Key Click"), Wire.patch(3, 122, "River"),
+        Wire.patch(9, 125, "Glitch Noise"), Wire.patch(3, 127, "Boom"),
+        Wire.patch(3, 123, "Bird Single"), Wire.patch(1, 124, "Traditional Phone"),
+        Wire.patch(2, 126, "Laughing Orchestra")
+    ])
+    let s = try Synthesizer(soundFont: bank)
+    for (pc, msb, program, _) in pairs {
+        let target = SoundFontAddress(bank: UInt16(msb), program: UInt16(program))
+        s.send(Wire.xgOn + Wire.select(64, 0, pc))
+        #expect(s.selection()?.target == target)
+        #expect(s.selection()?.resolution == .fallback)
+        s.send([0xf0, 0x7e, 0x7f, 9, 3, 0xf7] + Wire.select(121, msb, program))
+        #expect(s.selection()?.target == target)
+        #expect(s.selection()?.resolution == .alias)
+        s.send([0x90, 60, 100])
+        #expect(s.render(frames: 512).contains { $0 != 0 })
+    }
+    for pc: UInt8 in [0, 34, 50, 70, 88, 97, 114] {
+        s.send(Wire.xgOn + Wire.select(64, 0, pc))
+        #expect(s.selection()?.resolution == .silent)
+    }
+}
