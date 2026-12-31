@@ -229,6 +229,8 @@ XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キット�
 
 GS に同じ効果音が単鍵で収録されていない場合、MSB 64 に対応する単体音色も探します。たとえばキット 2 の 60（Burst）では PC 88 の音色、または GS `9:125` の Burst Noise を使えます。GS キットの 72 は銃声なので代替には使いません。選択結果の `selection()` はキットを指し、`noteTarget(key:velocity:)` は個々の音色と発音する鍵を返します。
 
+同じドラム名でも SF2 の鍵配置が異なることがあります。XG と XGlite の MSB 127 で、バンク 128 の PC 16 の Rock Kit、24 の Electro Kit、25 の Analog Kit が [GM2 付録 B](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=36) の 27〜87 番をすべて単鍵で持ち、ほかに発音域がない場合は、下の読み替えを使います。PC は 0 始まりです。たとえば 15 番の High Q は 27 番を使います。13〜84 番の [XG 配列](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=101)や独自の鍵域はそのままです。名前だけでほかのキットに切り替えることはありません。専用キット、手動割り当て、直接指定、GM2 と GS の選択にはこの追加判定を適用しません。
+
 XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC にあるバンク 128 の音色が GS 配列なら、次のように鍵を読み替えます。キットの名前、低い鍵の有無、27〜34 の単鍵領域と主要な楽器の配置を SF2 読み込み時に確認します。[MU100 の標準キット](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=100)・[電子ドラム](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=101)・[ジャズなど](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=102)、[MU80](https://uk.yamaha.com/files/download/other_assets/9/320949/MU80E2.pdf#page=38)、[SC-88Pro の通常キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=166)と[オーケストラ](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=169)の配置に基づく近似です。
 
 | XG のキー | GS 配列の SF2 を使う場合の例 |
