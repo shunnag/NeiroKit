@@ -6,6 +6,8 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**New in 0.61.0.** XG can find two effect kits in the SF2 drum bank and use a complete GM2 Sound Effects layout. A verified XG Standard kit can also supply finger snaps, sequencer clicks and percussion for Sakura.
+
 **New in 0.60.0.** XG and XGlite can use GM2 drum keys on presets named Rock Kit, Electro Kit or Analog Kit. These names also occur on XG banks. Only the matching program with discrete keys covering exactly 27 through 87 qualifies. Dedicated XG presets, explicit rules and direct SF2 selection keep priority.
 
 **New in 0.59.0.** Releasing an XG snare roll played through a fallback kit now gives the same reverb return across buffer sizes. A short sample stops contributing to the shared insert send as soon as its layer ends. Held rolls keep the original intervals between hits.
@@ -191,7 +193,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.60.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.61.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -697,7 +699,7 @@ Some SF2 files store sound effects in bank 125 with no SFX prefix. For MSB 64, L
 
 For XG effects in bank 64, LSB 0, explicit mappings, native presets and XG aliases have priority. A missing preset can use a [matching GS effect](../Sources/NeiroEngine/EffectAliases.swift) when the GS address and the normalized preset name both match. For example, program 85 can use Train at 6:125. Scratch Split (68) prefers Scratch 2 at 7:124 and can use Scratch at 4:124 if the original bank lacks the second variant. The selection reports `fallback` with reason `missingPreset`. The bank is inspected only when opened. XGlite still checks its program list first.
 
-For XG SFX kits 1 and 2, a missing dedicated kit can use the [GS kit at 128:56](../Sources/NeiroEngine/PercussionMap.swift) after a label and key-range check. Unmapped notes stay silent. For example, kit 2 routes key 37 to key 59. Note Off and drum edits still use key 37. When that kit lacks a matching key, the individual MSB 64 effect can fill the gap. For instance, key 60 (Burst) can use program 88 or GS Burst Noise at 9:125. The kit stays selected and `noteTarget(key:velocity:)` returns the preset that will play. XG follows the MU100 list and XGlite uses the PSR-E373 and PSR-E473 lists. Direct selections and user mappings keep their own key layout.
+For XG SFX kits 1 and 2 the packed bank and bank 126 take precedence. NeiroKit also recognizes Sound Effects 1 at `128:98` and Sound Effects 2 at `128:99` if their individual keys follow the XGlite layouts. The first kit may have the extra XG key 90. XGlite leaves it silent. A missing key can use the [GS kit at 128:56](../Sources/NeiroEngine/PercussionMap.swift). The GM2 name Sound Effects requires the full 39–84 layout. A velocity gap on an existing key stays silent. Unmapped notes stay silent. For example, kit 2 routes key 37 to key 59. Note Off and drum edits still use key 37. When that kit lacks a matching key, the individual MSB 64 effect can fill the gap. For instance, key 60 (Burst) can use program 88 or GS Burst Noise at 9:125. The kit stays selected and `noteTarget(key:velocity:)` returns the preset that will play. XG follows the MU100 list and XGlite uses the PSR-E373 and PSR-E473 lists. Direct selections and user mappings keep their own key layout.
 
 XG, XGlite and the GS profiles for the SC-88 family (including the SC-55 map) take the high seven bits of Universal Master Volume. A zero high byte mutes sounding voices even if the low byte is nonzero. Other profiles keep the full 14-bit response. In XG mode, MIDI Master Tuning (Yamaha model 27h) sets the reference restored by XG System On. Selecting `.xg` as the initial profile keeps XG defaults on GM System On. With `.automatic` that message selects GM1.
 

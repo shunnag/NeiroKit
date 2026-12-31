@@ -210,7 +210,7 @@ synth.send([0x80, 69, 0])
 | 81 | `vl` | CC32 が 112〜119 の VL-XG 音色。既定では GM 代替なし |
 | 82 | `sg` | CC32 が 0 の歌声パート。XG でのみ手動規則かバンク 10496 を使用 |
 | 97 | `vl` | CC32 が 112〜119 の VL-XG 音色。同じ PC の基本音に代替可能 |
-| 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補の順。PC 0・1 は GS SFX、PC 32 は XG でのみ下記の Sakura を試す |
+| 126 | `sfxKit` | バンク 16128、バンク 126 の効果音キット候補の順。PC 0・1 は下記の効果音キット、PC 32 は XG でのみ下記の Sakura を試す |
 | 127 | `drum` | バンク 16256、バンク 128 の XG 用キット候補、バンク 128 の同じ PC の順。未対応なら直前のキットを維持 |
 
 通常音色の `0 / 64 / 33` と効果音の `64 / 0 / 33` は別の指定です。効果音と通常音色が同じ SF2 番号で衝突するときは、効果音名のプリセットが通常音色に混ざるのを防ぎます。効果音やキットの候補がない場合と、未使用の MSB では無音になります。詳しくは [MU80 の Bank Select と欠番処理](https://data.yamaha.com/files/download/other_assets/8/320948/MU80E1.pdf#page=126) を参照してください。
@@ -223,9 +223,11 @@ SF2 のバンク 125 には、名前に「SFX」を付けずに効果音を収�
 
 XG でパート A10 または B10 がリズムのとき、[XG 1.35 のドラム保護](https://jp.yamaha.com/files/download/other_assets/1/321741/spec.pdf#page=6)に従い、CC0 の 126 と 127 で効果音キットとドラムキットを切り替えられます。通常音色への切り替えと CC32 は引き続き無視します。SysEx によるパートの直接設定は別です。
 
-XG の Sakura キット `126 / 0 / 32` で専用キットが見つからない場合は、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104)を基に [GS の Asia キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)や標準キットの近い打楽器を選びます。対象は 36〜58 の鍵です。XGlite と手動で割り当てたキットにはこの読み替えを使いません。
+XG の Sakura キット `126 / 0 / 32` で専用キットが見つからない場合は、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104)を基に [GS の Asia キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)や標準キットの近い打楽器を選びます。対象は 36〜58 の鍵です。ほかの代替先がなければ、13〜84 の全鍵が単鍵でそろったバンク 128 の Standard Kit 1（PC 0）や Standard Kit 2（PC 1）を使います。XGlite と手動で割り当てたキットにはこの読み替えを使いません。
 
-XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:56` の GS SFX キットを探します。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=171) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=5) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
+XG の効果音キット `126 / 0 / 0` と `126 / 0 / 1` は、専用キットもバンク 126 の同じ PC もない場合に、`128:98` の Sound Effects 1 と `128:99` の Sound Effects 2 を探します。音色名に加えて、XGlite のキットと同じ鍵だけが単鍵でそろっているかを読み込み時に確認します。キット 1 は XG 用の 90 を含む配置にも対応します。XGlite で 90 は鳴りません。手動で指定したキットは元の鍵配置で鳴ります。
+
+見つからないキットや未収録の鍵は `128:56` の GS SFX キットで補います。Sound Effects という名前の場合は、[GM2 の付録 B](https://amei.or.jp/midistandardcommittee/Recommended_Practice/GM2_japanese.pdf#page=38) と同じ 39〜84 の全鍵が単鍵でそろうことが条件です。既存の鍵でベロシティが対象外のときは無音を保ちます。SFX 用の音色名と複数の単鍵領域がそろった場合だけ、[MU100 の鍵配置](https://data.yamaha.com/files/download/other_assets/9/318079/MU100E2.pdf#page=104) と [SC-88Pro の鍵配置](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=171) に基づいて[対応する鍵](../Sources/NeiroEngine/PercussionMap.swift)を選びます。たとえばキット 2 のドアのきしみは 37 → 59 です。対応のない音は無音です。キット 2 の 73（拍手）は [PSR-E373](https://data.yamaha.com/files/download/other_assets/2/1342562/psre373_en_fr_es_de_dkl_b0.pdf#page=5) と [PSR-E473](https://data.yamaha.com/files/download/other_assets/4/1544204/psre473_en_fr_es_de_ja_dl_b0.pdf#page=15) では空欄なので、XG の場合に限って代替します。発音を止める鍵とドラム編集の鍵は元のままです。手動の規則や直接指定した SF2 の鍵は変換しません。
 
 GS に同じ効果音が単鍵で収録されていない場合、MSB 64 に対応する単体音色も探します。たとえばキット 2 の 60（Burst）では PC 88 の音色、または GS `9:125` の Burst Noise を使えます。GS キットの 72 は銃声なので代替には使いません。選択結果の `selection()` はキットを指し、`noteTarget(key:velocity:)` は個々の音色と発音する鍵を返します。
 
@@ -236,8 +238,8 @@ XG の通常ドラム（MSB 127）で、専用キットがなく、同じ PC に
 | XG のキー | GS 配列の SF2 を使う場合の例 |
 | --- | --- |
 | 13・14 | スルドの 86・87 |
-| 19 | フィンガースナップの 26、[単体の音色](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) `24:115`、[Ethnic キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)の 25 の順 |
-| 23・24 | シーケンサーのクリック。22・23、SFX キットの 21・22、[単体の MC-500 Beep](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=163) `11:124` の順 |
+| 19 | フィンガースナップの 26、[単体の音色](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=162) `24:115`、[Ethnic キット](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=170)の 25、XG 標準キットの 19 の順 |
+| 23・24 | シーケンサーのクリック。22・23、SFX キットの 21・22、[単体の MC-500 Beep](https://static.roland.com/assets/media/pdf/SC-88PRO_OM.pdf#page=163) `11:124`、XG 標準キットの 23・24 の順 |
 | 25〜28 | Brush キットの 38・39・40。電子ドラムの 28 は Reverse Cymbal を優先 |
 | 29 | スネアロールの 25。なければスネアを押鍵中に繰り返す |
 | 33・34 | キックの 35 とリムの 37 |
