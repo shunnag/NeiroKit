@@ -312,6 +312,14 @@ NeiroLive *instrument(NeiroBank *bank, double rate, NeiroErrorInfo *error) {
 
 **iOS** ではホスト側で `AVAudioSession` のカテゴリを選び、アクティブ化の前に [希望する入出力バッファ時間](https://developer.apple.com/documentation/avfaudio/avaudiosession/setpreferrediobufferduration%28_%3A%29) を設定します。アクティブ化後に実際の `sampleRate` と `ioBufferDuration` を読み直してください。機器やほかのアプリの状況によって異なる値になることがあります。[Apple の設定手順](https://developer.apple.com/library/archive/qa/qa1631/_index.html) と [サンプルの設定コード](../Examples/Live/OutputBuffer.swift) を参照してください。経路変更や割り込みの後は、出力を再確認してから音声グラフを組み直します。
 
+### レイヤーの立ち上がり
+
+0.54.0 から、同じ鍵のレイヤーは音量がゼロの間も共通の時点から波形を進めます。[SF2 のジェネレーター 33](https://www.synthfont.com/sfspec24.pdf#page=34) は音量エンベロープの立ち上がりを遅らせます。たとえば、同じ波形を 2 層で鳴らし、後の層だけを約 10 ms 遅らせる場合、後の層が途中から加わっても位相が揃います。ピッチベンドやループの境界も無音中に処理します。短い非ループ波形が待ち時間内に終われば、その層は鳴りません。
+
+NeiroKit では短い打楽器の先頭と従来の低遅延演奏を保つため、SF2 既定の約 1 ms は共通の待ち時間として扱います。同じ発音の中に即時開始の層があれば、全層とも待ち時間はゼロです。48 kHz で先頭が既定の 47 フレーム、後の層が 480 フレームなら、後の層は 433 フレーム分進んだ位置から聞こえます。実際に進むサンプル数はピッチと元のサンプルレートによって変わります。
+
+`trimDefaultDelay` を有効にすると、この例では両方の発音を 47 フレーム早めます。層どうしの間隔は 433 フレームのままです。各レイヤーの強さ、定位、アタックの長さは SF2 で決まります。
+
 ### 演奏中に出力機器を外したとき
 
 接続を変えると、音声を出す前でもエンジンが停止することがあります。[鍵盤のサンプル](../Examples/Live/Performance.swift)は [AVAudioEngineConfigurationChange](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange) を監視し、監視を始めた時点でもエンジンの動作を確認します。通知の中でエンジンを直接破棄せず、メインアクターに処理を移し、現在の演奏に対応する通知だけを扱います。

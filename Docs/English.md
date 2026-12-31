@@ -6,14 +6,16 @@ NeiroKit plays [live Core MIDI input](#live-performance) and Standard MIDI Files
 
 Supply your own **uncompressed .sf2** file. The project includes no instrument bank, music or recordings. The library opens files locally. Extract any archives before selecting a bank.
 
+**New in 0.54.0.** [Delayed layers](#delayed-layers) follow the same sample clock as the other layers of the strike. This reduces unintended cancellation when two copies of a sample have different volume delays.
+
 **New in 0.53.0.** [GM2 percussion](#gm2-percussion) respects silent keys, kit-specific choke groups and the natural tails of unlooped hits. If the SFX kit is missing, NeiroKit also looks for individual effects.
 
 **Added in 0.52.0.** NeiroKit recognizes XG sound effects such as Feed and Fireworks in SF2 bank 125. It also recognizes more descriptive GS effect names when selecting sounds for XG and GM2.
 
-**Added in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
-
 <details>
-<summary>Changes in 0.9.0 through 0.50.0</summary>
+<summary>Changes in 0.9.0 through 0.51.0</summary>
+
+**Added in 0.51.0.** [GM2 tone selection](#gm2-tone-selection) uses CC32 for variations after GM2 System On. A missing variation falls back to its GM program. Select GM2 directly for live input or a file without a mode message.
 
 **Added in 0.50.0.** [Compare two builds with your own MIDI file](#compare-two-builds-with-a-song). NeiroKit scales unfiltered voices as it reads them and copies continuous ranges at sample loop boundaries. On Apple silicon it can also compute early reflections for four XG reverb frames at a time.
 
@@ -177,7 +179,7 @@ The final line gives the median per-block CPU cost and the median p99 elapsed ti
 Add this dependency to your Swift package.
 
 ```swift
-.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.53.0")
+.package(url: "https://github.com/shunnag/NeiroKit.git", from: "0.54.0")
 ```
 
 Choose a product in your target's dependencies.
@@ -218,6 +220,12 @@ File synthesis and queue refills run independently of UI updates. The player [re
 To keep a bank available across launches, create a `SoundFontReference` from the file URL the user selects. Save the Codable reference in local settings. Restore it into a variable, call `try entry.open()`, then save it again if it changed. On iOS pass the picker URL directly to `SoundFontReference(url:)`. Ask the user to reselect the file if access has been revoked. On sandboxed macOS pass `securityScoped: true` and configure [file and bookmark access](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox).
 
 The default `SoundFont(url:)` maps the source file read-only until the last user releases it. For small files that the provider may replace, use `try SoundFont(url: url, storage: .copy)` or `try entry.open(storage: .copy)`. This reads the entire bank into memory and releases file access after loading. Consider the device's memory budget before choosing this option.
+
+### Delayed layers
+
+[SF2 generator 33](https://www.synthfont.com/sfspec24.pdf#page=34) delays the volume attack. Since 0.54.0, NeiroKit advances the sample position, pitch and loop while a layer waits for that attack. A short one-shot can finish before its volume rises.
+
+NeiroKit preserves the shared default lead-in of 1/1,024 second to retain short transients. An immediate layer in the same strike sets the common start to zero. At 48 kHz, two layers with delays of 47 and 480 frames are 433 frames apart. The second sample has already advanced through those 433 frames when it becomes audible. Enabling `trimDefaultDelay` moves both attacks 47 frames earlier and retains that interval.
 
 ### Resume after an output change
 
